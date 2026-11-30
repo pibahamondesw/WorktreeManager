@@ -1,19 +1,21 @@
 import { useShortcutLabels } from "../../shortcuts/runtime";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useMouseReorder } from "../../hooks/useMouseReorder";
 import { Task, VaultConfig, Workspace } from "../../types";
 import { AddWorkspaceModal } from "./AddWorkspaceModal";
 import { EditWorkspaceModal } from "./EditWorkspaceModal";
 import { RemoveWorkspaceModal } from "./RemoveWorkspaceModal";
 import { PlusIcon, GearIcon, GripIcon, SidebarIcon, AutomationIcon } from "../ui/Icons";
+import { ContextMenu, MenuPosition } from "../ui/ContextMenu";
+import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, useSidebarWidth } from "../../hooks/useSidebarWidth";
 import { DeleteOptions, OperationResult } from "../../services/operations";
 import { CheckSeverity } from "../../services/doctor";
 import { WorkspaceAction } from "../../search/commands";
 import { TerminalStatus } from "../../services/terminal";
 import {
   AgentActivities,
+  INDICATOR_RANK,
   TaskIndicator,
-  strongestIndicator,
   taskIndicator,
 } from "../../services/agentActivity";
 import { TaskIndicatorDot } from "../ui/TaskIndicatorDot";
@@ -21,13 +23,17 @@ import { EmptyState } from "../ui/EmptyState";
 import { isTaskActive } from "../../utils";
 import { useNow } from "../../hooks/useNow";
 
-const WORKSPACE_INDICATOR_LABELS: Record<TaskIndicator, string> = {
-  error: "An agent in this workspace has an error that requires attention",
-  input: "An agent in this workspace needs your input",
-  idle: "Active agent session in this workspace",
-  working: "An agent in this workspace is working",
-  ended: "",
-};
+const RESIZE_STEP_PX = 16;
+
+interface TaskDot {
+  taskId: string;
+  indicator: TaskIndicator;
+}
+
+interface WorkspaceMenu {
+  workspace: Workspace;
+  position: MenuPosition;
+}
 
 interface WorkspaceListProps {
   workspaces: Workspace[];
@@ -89,7 +95,9 @@ export function WorkspaceList({
 }: WorkspaceListProps) {
   const shortcutLabel = useShortcutLabels();
   const [showAdd, setShowAdd] = useState(false);
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [menu, setMenu] = useState<WorkspaceMenu | null>(null);
+  const dismissMenu = useCallback(() => setMenu(null), []);
+  const sidebarWidth = useSidebarWidth();
   const [editWorkspace, setEditWorkspace] = useState<Workspace | null>(null);
   const [removeWorkspace, setRemoveWorkspace] = useState<Workspace | null>(null);
   const indexOf = (id: string) => workspaces.findIndex((w) => w.id === id);
@@ -106,15 +114,17 @@ export function WorkspaceList({
     return m;
   }, [tasks, now]);
 
-  const indicatorByWorkspaceId = useMemo(() => {
-    const byWorkspace = new Map<string, TaskIndicator | null>();
+  const taskDotsByWorkspaceId = useMemo(() => {
+    const byWorkspace = new Map<string, TaskDot[]>();
     for (const task of tasks) {
       const indicator = taskIndicator(agentActivities[task.id], agentSessions[task.id]);
-      if (indicator === "ended") continue;
-      byWorkspace.set(
-        task.workspaceId,
-        strongestIndicator([byWorkspace.get(task.workspaceId) ?? null, indicator])
-      );
+      if (!indicator || indicator === "ended") continue;
+      const dots = byWorkspace.get(task.workspaceId) ?? [];
+      dots.push({ taskId: task.id, indicator });
+      byWorkspace.set(task.workspaceId, dots);
+    }
+    for (const dots of byWorkspace.values()) {
+      dots.sort((a, b) => INDICATOR_RANK[b.indicator] - INDICATOR_RANK[a.indicator]);
     }
     return byWorkspace;
   }, [tasks, agentActivities, agentSessions]);
@@ -143,7 +153,27 @@ export function WorkspaceList({
   };
 
   return (
-    <aside className="w-60 h-full bg-bg-secondary border-r border-border flex flex-col">
+    <aside
+      style={{ width: sidebarWidth.width }}
+      className="relative h-full bg-bg-secondary border-r border-border flex flex-col"
+    >
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize sidebar"
+        aria-valuenow={sidebarWidth.width}
+        aria-valuemin={MIN_SIDEBAR_WIDTH}
+        aria-valuemax={MAX_SIDEBAR_WIDTH}
+        tabIndex={0}
+        title="Resize sidebar"
+        onPointerDown={sidebarWidth.startResize}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+          event.preventDefault();
+          sidebarWidth.nudgeWidth(event.key === "ArrowLeft" ? -RESIZE_STEP_PX : RESIZE_STEP_PX);
+        }}
+        className="absolute top-0 -right-1 z-10 h-full w-2 cursor-col-resize hover:bg-accent/30 focus-visible:bg-accent/30 focus:outline-none transition-colors"
+      />
       {/* Header */}
       <div
         className="flex items-center justify-between px-4 h-12 border-b border-border flex-shrink-0"
@@ -171,7 +201,7 @@ export function WorkspaceList({
       </div>
 
       {/* Workspace list */}
-      <div className="flex-1 overflow-y-auto py-2 space-y-0.5">
+      <div className="flex-1 overflow-y-auto">
         {workspaces.length === 0 && (
           <EmptyState
             className="px-4 py-8"
@@ -200,17 +230,19 @@ export function WorkspaceList({
               key={workspace.id}
               {...reorder.itemProps(workspace.id)}
               onClick={() => onSelect(workspace.id)}
-              onMouseEnter={() => setHoveredId(workspace.id)}
-              onMouseLeave={() => setHoveredId(null)}
-              className={`group relative flex items-center justify-between gap-2 pl-6 pr-4 py-2.5 mx-2 rounded-lg cursor-pointer transition-colors ${
+              onContextMenu={(event) => {
+                event.preventDefault();
+                setMenu({ workspace, position: { left: event.clientX, top: event.clientY } });
+              }}
+              className={`group relative flex items-center gap-2 pl-5 pr-3 py-2 cursor-pointer transition-colors ${
                 isDragging ? "opacity-50" : ""
               } ${
                 dropAbove
-                  ? "before:absolute before:left-2 before:right-2 before:-top-px before:h-0.5 before:rounded-full before:bg-accent before:content-['']"
+                  ? "before:absolute before:inset-x-0 before:-top-px before:h-0.5 before:bg-accent before:content-['']"
                   : ""
               } ${
                 dropBelow
-                  ? "after:absolute after:left-2 after:right-2 after:-bottom-px after:h-0.5 after:rounded-full after:bg-accent after:content-['']"
+                  ? "after:absolute after:inset-x-0 after:-bottom-px after:h-0.5 after:bg-accent after:content-['']"
                   : ""
               } ${
                 isSelected
@@ -225,24 +257,22 @@ export function WorkspaceList({
                 <GripIcon size={12} />
               </span>
               {isSelected && (
-                <span
-                  className="absolute -left-2 top-1/2 -translate-y-1/2 h-6 w-[3px] rounded-r-full bg-accent"
-                  aria-hidden="true"
-                />
+                <span className="absolute left-0 inset-y-0 w-[3px] bg-accent" aria-hidden="true" />
               )}
               <div className="flex flex-col min-w-0 flex-1">
-                <div className="flex items-center gap-2 min-w-0">
-                  <p className="text-sm font-medium truncate">{workspace.name}</p>
-                  {indicatorByWorkspaceId.get(workspace.id) && (
-                    <TaskIndicatorDot
-                      indicator={indicatorByWorkspaceId.get(workspace.id)!}
-                      title={WORKSPACE_INDICATOR_LABELS[indicatorByWorkspaceId.get(workspace.id)!]}
-                    />
-                  )}
+                <p className="text-sm font-medium truncate">{workspace.name}</p>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <p className="text-[0.625rem] text-text-muted flex-shrink-0">
+                    {activeTaskCount} task{activeTaskCount !== 1 ? "s" : ""}
+                  </p>
+                  <div className="flex items-center gap-1 min-w-0 overflow-hidden">
+                    {(taskDotsByWorkspaceId.get(workspace.id) ?? []).map(
+                      ({ taskId, indicator }) => (
+                        <TaskIndicatorDot key={taskId} indicator={indicator} />
+                      )
+                    )}
+                  </div>
                 </div>
-                <p className="text-[0.625rem] text-text-muted truncate">
-                  {activeTaskCount} task{activeTaskCount !== 1 ? "s" : ""}
-                </p>
               </div>
 
               {index <= 9 && (
@@ -253,23 +283,6 @@ export function WorkspaceList({
                   {shortcutLabel(`workspace.${index}`)}
                 </span>
               )}
-
-              <div
-                className={`flex items-center flex-shrink-0 ${
-                  hoveredId === workspace.id ? "opacity-100" : "opacity-0 pointer-events-none"
-                }`}
-              >
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setEditWorkspace(workspace);
-                  }}
-                  className="w-6 h-6 flex items-center justify-center rounded text-text-muted hover:text-text-primary transition-colors cursor-pointer"
-                  title="Edit workspace"
-                >
-                  <GearIcon size={12} />
-                </button>
-              </div>
             </div>
           );
         })}
@@ -313,6 +326,20 @@ export function WorkspaceList({
           )}
         </button>
       </div>
+
+      {menu && (
+        <ContextMenu
+          label={menu.workspace.name}
+          position={menu.position}
+          actions={[{ label: "Edit workspace", run: () => setEditWorkspace(menu.workspace) }]}
+          onPick={({ run }) => {
+            setMenu(null);
+            run();
+          }}
+          onDismiss={dismissMenu}
+          onClose={dismissMenu}
+        />
+      )}
 
       <AddWorkspaceModal
         open={addOpen}
