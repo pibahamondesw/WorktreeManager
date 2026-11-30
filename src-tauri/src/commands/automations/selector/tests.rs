@@ -358,7 +358,19 @@ fn the_selector_receives_capacity_active_items_busy_files_cursor_and_run() {
             cursor: Some(json!({"page": 2})),
         }),
     );
-    set_item_status(&store, &first, "a", ItemStatus::Blocked);
+    let blocked = RunEvent::ItemStatus {
+        item: "a".into(),
+        status: ItemStatus::Blocked,
+        phase: Some("review".into()),
+        stage: None,
+        cause: Some("pr_closed".into()),
+        counter: None,
+    };
+    store
+        .writer(NAME)
+        .unwrap()
+        .append(&first, &blocked)
+        .unwrap();
     let run_id = claim(&store, false);
     let selector = FakeSelector::returning(SelectorOutput::Nothing {
         reason: Some("all done".into()),
@@ -378,6 +390,8 @@ fn the_selector_receives_capacity_active_items_busy_files_cursor_and_run() {
             active: vec![ActiveItem {
                 id: "a".into(),
                 version: "1".into(),
+                status: ItemStatus::Blocked,
+                phase: Some("review".into()),
                 data: json!({"files": ["a.rb"]}).as_object().unwrap().clone(),
             }],
             busy_files: vec!["b.rb".into(), "c.rb".into()],
