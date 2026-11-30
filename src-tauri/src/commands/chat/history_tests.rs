@@ -1783,6 +1783,7 @@ fn start_headless(
         HeadlessRequest {
             folders,
             resume: None,
+            fork: None,
             output_schema: None,
             env: vec![("TEST_ENV_NUMBER".into(), "13".into())],
             name: None,
@@ -1949,6 +1950,7 @@ fn start_codex_headless(
             HeadlessRequest {
                 folders: fixture.repositories.folders.clone(),
                 resume: None,
+                fork: None,
                 output_schema,
                 env: Vec::new(),
                 name: None,
@@ -2039,6 +2041,7 @@ fn an_automation_resume_uses_its_own_codex_selection_and_history() {
             HeadlessRequest {
                 folders: fixture.repositories.folders.clone(),
                 resume: Some("parent".into()),
+                fork: None,
                 output_schema: None,
                 env: Vec::new(),
                 name: None,
@@ -2353,7 +2356,7 @@ fn a_hand_over_starts_the_named_chat_in_a_new_tab_that_opening_it_attaches_to() 
     );
     assert_eq!(
         hand_over(&fixture, json!({ "agent": "claude", "tab": "gone" })).map(|_| ()),
-        Err("No chat tab gone is open in this task".into())
+        Err("No chat tab gone in this task".into())
     );
 }
 
@@ -2402,6 +2405,41 @@ fn a_hand_over_held_to_a_schema_replies_with_its_json_and_closes_for_a_clean_res
 }
 
 #[test]
+fn a_hand_over_to_a_closed_tab_reopens_it_and_resumes_its_conversation() {
+    let fixture = Fixture::new();
+    remember_codex_selection(&fixture);
+    let opened = hand_over(&fixture, json!({ "agent": "codex" })).unwrap();
+    let slot = tabs::slot("codex", Some(&opened.tab));
+    wait_until("the handed-over turn did not finish", || {
+        fixture.snapshot(&slot).status == ChatStatus::Idle
+    });
+    let registry = fixture.app.state::<ChatRegistry>();
+    let close = tabs::close_tab(
+        fixture.app.handle(),
+        &registry,
+        "task",
+        "codex",
+        &opened.tab,
+    );
+    tauri::async_runtime::block_on(close).unwrap();
+
+    let reopened = hand_over(&fixture, json!({ "agent": "codex", "tab": opened.tab })).unwrap();
+    assert!(reopened.continued);
+    assert_eq!(reopened.tab, opened.tab);
+    assert_eq!(reopened.conversation_id, opened.conversation_id);
+    let open_tabs = tabs::tab_store(fixture.app.handle())
+        .unwrap()
+        .list("task", None)
+        .unwrap();
+    assert!(open_tabs.iter().any(|tab| tab.id == opened.tab));
+    let resumed = fixture
+        .logged("requests.jsonl")
+        .into_iter()
+        .any(|request| request["method"] == "thread/resume");
+    assert!(resumed);
+}
+
+#[test]
 fn codex_hand_overs_stay_unnamed_and_a_busy_chat_or_a_running_one_with_a_schema_is_refused() {
     let fixture = Fixture::new();
     remember_codex_selection(&fixture);
@@ -2447,7 +2485,8 @@ fn codex_hand_overs_stay_unnamed_and_a_busy_chat_or_a_running_one_with_a_schema_
         })
         .unwrap();
     let replacement = hand_over(&fixture, json!({ "agent": "codex", "tab": tab })).unwrap();
-    assert!(!replacement.continued);
+    assert!(replacement.continued);
+    assert_eq!(replacement.conversation_id, opened.conversation_id);
     assert_eq!(replacement.tab, opened.tab);
     assert_ne!(replacement.session_id, opened.session_id);
     let controls = fixture.snapshot(&slot).controls;

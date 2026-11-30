@@ -39,7 +39,8 @@ task chat <id> --agent <id> --message <text|@file> [--model <m>] [--effort <e>]
                                      the task's main tab while it has no conversation
                                      nor running chat, else in a new chat tab; or in
                                      the tab --tab names, continuing its chat if it is
-                                     still running.
+                                     still running, else resuming its conversation, even
+                                     after the tab was closed (which reopens it).
                                      Sends only the message by default. --with-template
                                      prepends the first-prompt template when one is
                                      set; ignored with --tab.

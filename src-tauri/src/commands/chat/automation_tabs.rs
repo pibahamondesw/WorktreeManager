@@ -216,6 +216,7 @@ mod tests {
             let request = HeadlessRequest {
                 folders: vec![self.cwd()],
                 resume: resume.map(String::from),
+                fork: None,
                 output_schema: None,
                 env: Vec::new(),
                 name: None,

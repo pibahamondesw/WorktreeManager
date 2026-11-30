@@ -1,7 +1,7 @@
 //! A chat started on the owner's behalf by `wtm task chat` or an automation's `wtm.chat_open`. It
 //! opens in the task's main tab while unused, else in a new chat tab, or continues the tab it
 //! names, and is sent the message as the owner would type it, so opening the task shows it. A live
-//! tab is continued, not replaced.
+//! tab is continued, not replaced; an idle or closed one resumes the conversation its slot keeps.
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -9,7 +9,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Manager, Runtime, State};
 use tokio::sync::OwnedMutexGuard;
 
-use super::conversations::ConversationStore;
+use super::conversations::{Conversation, ConversationStore};
 use super::headless::HeadlessRequest;
 use super::model::ChatStatus;
 use super::subagents::{self, subagent_store, LaunchedChat, ParentChat};
@@ -21,6 +21,7 @@ use crate::commands::agents::{AgentDescriptor, Agents};
 const DEFAULT_MODEL: &str = "default";
 const START_WAIT: Duration = Duration::from_secs(60);
 const REPLY_WAIT: Duration = Duration::from_secs(60 * 60);
+const SCHEMA_NEEDS_NEW: &str = "A schema needs a new conversation; leave out the tab";
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,7 +62,7 @@ pub struct HandedOver {
     pub session_id: String,
     pub conversation_id: String,
     pub tab: String,
-    /// The message went to the tab's live chat instead of a new conversation.
+    /// The message went to the tab's live chat or kept conversation instead of a new one.
     pub continued: bool,
 }
 
@@ -87,6 +88,16 @@ fn check(descriptor: &AgentDescriptor, request: &HandOver) -> Result<(), String>
         )),
         None => Ok(()),
     }
+}
+
+/// The conversation the tab's slot keeps for the task's primary folder.
+fn kept_conversation<R: Runtime>(
+    app: &AppHandle<R>,
+    request: &HandOver,
+    slot: &str,
+) -> Result<Option<Conversation>, String> {
+    let cwd = primary_folder(&request.folders)?;
+    Ok(conversation_store(app)?.entry(&request.task_id, slot, &cwd))
 }
 
 fn model(request: &HandOver) -> Option<&str> {
@@ -115,7 +126,8 @@ impl ChatRegistry {
         })
     }
 
-    /// Continues the tab's live chat or starts a new one in it, and sends the message.
+    /// Continues the tab's live chat, resumes the conversation it keeps or starts a new one in it,
+    /// and sends the message.
     fn hand_over<R: Runtime>(
         &self,
         app: &AppHandle<R>,
@@ -135,20 +147,28 @@ impl ChatRegistry {
                 .map(|(id, session)| (id.clone(), session.status()))
                 .filter(|(_, status)| status.is_live())
         };
+        let kept = kept_conversation(app, request, &slot)?;
         let effort = request.effort.as_deref();
         let (session_id, continued) = match live {
             Some((_, ChatStatus::Busy)) => {
                 return Err("The chat tab has a turn in progress; send to it there".into())
             }
-            Some(_) if request.schema.is_some() => {
-                return Err("A schema needs a new conversation; leave out the tab".into())
-            }
+            Some(_) if request.schema.is_some() => return Err(SCHEMA_NEEDS_NEW.into()),
             Some((session_id, _)) => (session_id, true),
+            None if kept.is_some() && request.schema.is_some() => {
+                return Err(SCHEMA_NEEDS_NEW.into())
+            }
             None => {
                 let owner = ChatOwner::user(&request.task_id, &request.agent, Some(tab));
+                let resumed = kept.is_some();
+                let (resume, fork) = match kept {
+                    Some(kept) => (Some(kept.conversation_id), kept.fork),
+                    None => (None, None),
+                };
                 let session = HeadlessRequest {
                     folders: request.folders.clone(),
-                    resume: None,
+                    resume,
+                    fork,
                     output_schema: request.schema.clone(),
                     env: Vec::new(),
                     name: request.name.clone(),
@@ -156,7 +176,7 @@ impl ChatRegistry {
                 let policy = PermissionPolicy::Interactive;
                 let session_id = self.start_unattached(app, owner, session, policy)?;
                 self.wait_started(&session_id, deadline)?;
-                (session_id, false)
+                (session_id, resumed)
             }
         };
         self.configure_agent(&session_id, model(request), effort)?;
@@ -244,15 +264,11 @@ pub async fn chat_hand_over<R: Runtime>(
     let store = tab_store(&app)?;
     let (tab, opened, _opening) = match &request.tab {
         Some(tab) => {
-            existing_tab(
-                &store.list(&request.task_id, Some(&main_agent))?,
-                tab,
-                &request.agent,
-            )?;
             let opening = registry
                 .lock_tab(&request.task_id, &request.agent, tab)
                 .await;
-            (tab.clone(), false, opening)
+            let reopened = named_tab(&app, &store, &request, &main_agent, tab)?;
+            (tab.clone(), reopened, opening)
         }
         None => {
             registry
@@ -317,14 +333,41 @@ async fn stop_main_chat(registry: &ChatRegistry, task_id: &str, agent: &str) {
     }
 }
 
-/// The tab to continue must be open in the task and run the requested agent.
-fn existing_tab(open: &[ChatTab], tab: &str, agent: &str) -> Result<(), String> {
+/// Checks the tab to continue, reopening it when it was closed with a conversation kept, and
+/// whether it was reopened.
+fn named_tab<R: Runtime>(
+    app: &AppHandle<R>,
+    store: &TabStore,
+    request: &HandOver,
+    main_agent: &str,
+    tab: &str,
+) -> Result<bool, String> {
+    let (task_id, agent) = (&request.task_id, &request.agent);
+    let open = store.list(task_id, Some(main_agent))?;
+    if existing_tab(&open, tab, agent)? {
+        return Ok(false);
+    }
+    let slot = tabs::slot(agent, Some(tab));
+    if tabs::extra_tab(Some(tab)).is_none() || kept_conversation(app, request, &slot)?.is_none() {
+        return Err(format!("No chat tab {tab} in this task"));
+    }
+    let closed = ChatTab {
+        id: tab.into(),
+        agent: agent.clone(),
+    };
+    let reopened = store.reopen(task_id, main_agent, closed)?;
+    announce(app, task_id);
+    Ok(reopened)
+}
+
+/// Whether the tab to continue is open; an open one must run the requested agent.
+fn existing_tab(open: &[ChatTab], tab: &str, agent: &str) -> Result<bool, String> {
     match open.iter().find(|entry| entry.id == tab) {
-        None => Err(format!("No chat tab {tab} is open in this task")),
+        None => Ok(false),
         Some(entry) if entry.agent != agent => {
             Err(format!("Chat tab {tab} runs {}, not {agent}", entry.agent))
         }
-        Some(_) => Ok(()),
+        Some(_) => Ok(true),
     }
 }
 
@@ -350,7 +393,6 @@ pub async fn chat_await_reply<R: Runtime>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::conversations::Conversation;
     use super::super::tests::spawn;
     use super::*;
     use crate::commands::agents::codex::Codex;
@@ -386,7 +428,7 @@ mod tests {
         tauri::async_runtime::block_on(chat_hand_over(handle, registry, request))
     }
 
-    fn remember_main_conversation(app: &tauri::App<MockRuntime>) {
+    fn remember_conversation(app: &tauri::App<MockRuntime>, slot: &str) {
         let conversation = Conversation {
             conversation_id: "c1".into(),
             cwd: primary_folder(&request().folders).unwrap(),
@@ -394,8 +436,12 @@ mod tests {
         };
         conversation_store(app.handle())
             .unwrap()
-            .remember("task", "claude", conversation)
+            .remember("task", slot, conversation)
             .unwrap();
+    }
+
+    fn remember_main_conversation(app: &tauri::App<MockRuntime>) {
+        remember_conversation(app, "claude");
     }
 
     fn start_main_chat(app: &tauri::App<MockRuntime>) {
@@ -495,6 +541,25 @@ mod tests {
             .is_none());
     }
 
+    #[test]
+    fn a_schema_does_not_resume_a_kept_conversation() {
+        remember_availability(EXITING_AGENT, true);
+        let codex = Codex::new(EXITING_AGENT, Some(temp_dir()), Some(temp_dir()));
+        let app = app_with(Agents::with_adapters(vec![Arc::new(codex)]));
+        remember_conversation(&app, "codex");
+        tab_store(app.handle())
+            .unwrap()
+            .list("task", Some("codex"))
+            .unwrap();
+        let request = HandOver {
+            agent: "codex".into(),
+            tab: Some(MAIN_TAB.into()),
+            schema: Some(json!({ "type": "object" })),
+            ..request()
+        };
+        assert_eq!(hand_over(&app, request), Err(SCHEMA_NEEDS_NEW.into()));
+    }
+
     fn request() -> HandOver {
         HandOver {
             task_id: "task".into(),
@@ -571,20 +636,61 @@ mod tests {
     }
 
     #[test]
-    fn a_continued_tab_must_be_open_and_run_the_agent() {
+    fn an_open_continued_tab_must_run_the_agent() {
         let open = [ChatTab {
             id: "a1".into(),
             agent: "claude".into(),
         }];
-        assert_eq!(existing_tab(&open, "a1", "claude"), Ok(()));
-        assert_eq!(
-            existing_tab(&open, "b2", "claude"),
-            Err("No chat tab b2 is open in this task".into())
-        );
+        assert_eq!(existing_tab(&open, "a1", "claude"), Ok(true));
+        assert_eq!(existing_tab(&open, "b2", "claude"), Ok(false));
         assert_eq!(
             existing_tab(&open, "a1", "codex"),
             Err("Chat tab a1 runs claude, not codex".into())
         );
+    }
+
+    fn name_tab(app: &tauri::App<MockRuntime>, tab: &str) -> Result<bool, String> {
+        let store = tab_store(app.handle()).unwrap();
+        named_tab(app.handle(), &store, &request(), "claude", tab)
+    }
+
+    #[test]
+    fn an_open_named_tab_is_continued_as_it_is() {
+        let app = app();
+        assert_eq!(name_tab(&app, MAIN_TAB), Ok(false));
+        assert_eq!(open_tabs(&app), [MAIN_TAB]);
+    }
+
+    #[test]
+    fn a_closed_tab_with_a_kept_conversation_reopens_under_its_id() {
+        let app = app();
+        remember_conversation(&app, "claude@a1");
+        assert_eq!(name_tab(&app, "a1"), Ok(true));
+        assert_eq!(open_tabs(&app), [MAIN_TAB, "a1"]);
+        assert_eq!(name_tab(&app, "a1"), Ok(false));
+    }
+
+    #[test]
+    fn a_closed_tab_without_a_kept_conversation_is_not_found() {
+        let app = app();
+        assert_eq!(
+            name_tab(&app, "b2"),
+            Err("No chat tab b2 in this task".into())
+        );
+        assert_eq!(open_tabs(&app), [MAIN_TAB]);
+    }
+
+    #[test]
+    fn a_failed_hand_over_closes_the_tab_it_reopened() {
+        let app = app();
+        remember_conversation(&app, "claude@a1");
+        let named = HandOver {
+            tab: Some("a1".into()),
+            ..request()
+        };
+        let not_installed = Err("Claude Code is not installed".to_string());
+        assert_eq!(hand_over(&app, named), not_installed);
+        assert_eq!(open_tabs(&app), [MAIN_TAB]);
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tauri::{AppHandle, Runtime};
 
+use super::conversations::ConversationFork;
 use super::model::{ChatImage, ChatSetting, ChatSnapshot, ChatStatus, ItemKind, PendingKind};
 use super::{
     prepare_launch, session_setup, start_session, ChatOrigin, ChatOwner, ChatRegistry, ChatSession,
@@ -54,6 +55,8 @@ pub(crate) struct SettledRequest {
 pub(crate) struct HeadlessRequest {
     pub folders: Vec<String>,
     pub resume: Option<String>,
+    /// The fork `resume` names, when it is one the agent has not written yet.
+    pub fork: Option<ConversationFork>,
     pub output_schema: Option<Value>,
     pub env: Vec<(String, String)>,
     pub name: Option<String>,
@@ -141,7 +144,7 @@ impl ChatRegistry {
             extra_dirs: target.extra_dirs().to_vec(),
             pinned: resume.is_some(),
             resume: resume.clone(),
-            fork: None,
+            fork: request.fork,
             handoff: None,
             permission: policy,
             output_schema: request.output_schema,
