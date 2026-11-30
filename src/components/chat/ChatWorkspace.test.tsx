@@ -396,10 +396,11 @@ const REVIEW_STEPS = [
   },
 ];
 
-const automationChat = (sessionId: string, taskId: string, kind = "busy") => ({
+const automationChat = (sessionId: string, taskId: string, kind = "busy", tab?: string) => ({
   sessionId,
   taskId,
   agent: "codex",
+  tab,
   origin: "automation",
   status: { kind },
   waiting: false,
@@ -658,6 +659,81 @@ it("closes the automation tab when the step paused before its agent had a conver
   await waitFor(() => expect(tabTitles()).toEqual(["New conversation"]));
   expect(screen.getByRole("tab")).toHaveAttribute("aria-selected", "true");
   expect(mocks.invoke).not.toHaveBeenCalledWith("chat_tab_open", expect.anything());
+});
+
+const KEPT_IN_MAIN: Tab[] = [{ id: "main", agent: "codex", conversationId: null }];
+
+it("shows the automation's conversation in the tab keeping it, read-only while it works", async () => {
+  automationBackend({
+    taskId: "auto-main",
+    tabs: KEPT_IN_MAIN,
+    chats: [
+      automationChat("as1", "auto-main", "busy", "main"),
+      automationChat("as2", "auto-main", "busy"),
+    ],
+  });
+  renderWorkspace({ taskId: "auto-main" });
+  const tab = await screen.findByRole("tab", { name: "nightly · Review the diff" });
+  expect(tab).toHaveAttribute("aria-selected", "true");
+  expect(tab).toHaveAttribute("title", "nightly · Review the diff · Codex · Automation");
+  expect(tabTitles()).toEqual(["nightly · Review the diff", "Automation"]);
+  await waitFor(() =>
+    expect(chatOpens()).toEqual([
+      expect.objectContaining({ taskId: "auto-main", agent: "codex", sessionId: "as1" }),
+    ])
+  );
+  expect(screen.getByRole("note")).toHaveTextContent("This conversation belongs to the nightly");
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.getAllByTitle("Agent working")).toHaveLength(2);
+});
+
+it("continues the kept conversation as the owner's chat once the automation's session ends", async () => {
+  automationBackend({
+    taskId: "auto-handed",
+    tabs: KEPT_IN_MAIN,
+    chats: [automationChat("as1", "auto-handed", "busy", "main")],
+  });
+  renderWorkspace({ taskId: "auto-handed" });
+  await waitFor(() => expect(chatOpens()).toHaveLength(1));
+  const tabLoads = () => mocks.invoke.mock.calls.filter(([command]) => command === "chat_tabs");
+  emit("chat-status", automationChat("as1", "auto-handed", "idle", "main"));
+  await waitFor(() => expect(tabLoads()).toHaveLength(2));
+  emit("chat-status", automationChat("as1", "auto-handed", "exited", "main"));
+  await waitFor(() =>
+    expect(chatOpens().at(-1)).toEqual(
+      expect.objectContaining({ agent: "codex", tab: undefined, sessionId: undefined })
+    )
+  );
+  expect(await screen.findByRole("textbox", { name: "Message Codex" })).toBeInTheDocument();
+  expect(tabTitles()).toEqual(["New conversation"]);
+});
+
+it("takes over the kept conversation in its own tab, without opening another", async () => {
+  automationBackend({
+    taskId: "auto-take-kept",
+    tabs: KEPT_IN_MAIN,
+    chats: [automationChat("as1", "auto-take-kept", "busy", "main")],
+  });
+  renderWorkspace({ taskId: "auto-take-kept" });
+  fireEvent.click(await screen.findByRole("button", { name: "Take over" }));
+  await waitFor(() =>
+    expect(mocks.invoke).toHaveBeenCalledWith("automation_take_over", expect.anything())
+  );
+  expect(mocks.invoke).not.toHaveBeenCalledWith("chat_tab_open", expect.anything());
+  expect(tabTitles()).toEqual(["nightly · Review the diff"]);
+});
+
+it("shows a session apart from the tabs when the tab keeping its conversation was closed", async () => {
+  automationBackend({
+    taskId: "auto-closed-kept",
+    chats: [automationChat("as1", "auto-closed-kept", "busy", "gone")],
+  });
+  renderWorkspace({ taskId: "auto-closed-kept" });
+  expect(await screen.findByRole("tab", { name: "nightly · Review the diff" })).toHaveAttribute(
+    "aria-selected",
+    "true"
+  );
+  expect(tabTitles()).toEqual(["New conversation", "nightly · Review the diff"]);
 });
 
 const SIDE_REPLY = {

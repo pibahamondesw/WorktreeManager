@@ -180,7 +180,11 @@ impl<R: Runtime> Sessions for ChatSessions<R> {
             read_only: launch.read_only,
             ..agent.permission.clone()
         });
-        let session_id = registry.start_headless(&self.0, &task.id, &agent.id, request, policy)?;
+        let session_id = if launch.task_tab && !task.is_scratch() {
+            registry.start_in_task_tab(&self.0, &task.id, &agent.id, request, policy)?
+        } else {
+            registry.start_headless(&self.0, &task.id, &agent.id, request, policy)?
+        };
         let model = Some(agent.model.as_str()).filter(|model| *model != DEFAULT_MODEL);
         registry
             .configure_agent(&session_id, model, agent.effort.as_deref())

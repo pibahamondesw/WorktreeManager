@@ -67,19 +67,58 @@ const stepAgent = (steps: PipelineStep[], id: string | null) => {
   return step && "agent" in step.kind ? step.kind.agent.agent.id : null;
 };
 
+/** The task's tab an automation session keeps its conversation in, if it is still open. */
+const keepingTab = (tabs: ChatTab[] | null, session: AutomationSession) =>
+  tabs?.find((tab) => tab.id === session.chat.tab && tab.agent === session.chat.agent) ?? null;
+
 /**
- * The tab a task opens on: the one it showed last, unless the task has no conversation of its own
- * and an automation is working in it, which it then shows.
+ * The tab a task opens on: the one it showed last, unless the task has no conversation in its tabs
+ * and an automation is working in it apart from them, which it then shows.
  */
 function openingTab(
   tabs: ChatTab[],
+  driven: ReadonlySet<string>,
   automationTabs: AutomationSession[],
   remembered: string | null
 ): string | null {
-  const ownConversation = tabs.some((tab) => tab.conversationId);
-  if (ownConversation || automationTabs.length === 0) return remembered ?? tabs[0]?.id ?? null;
+  const conversation = tabs.some((tab) => tab.conversationId || driven.has(tab.id));
+  if (conversation || automationTabs.length === 0) return remembered ?? tabs[0]?.id ?? null;
   const shown = automationTabs.find((session) => automationTabId(session) === remembered);
   return automationTabId(shown ?? automationTabs[0]);
+}
+
+interface AutomationPaneProps {
+  session: AutomationSession;
+  taskId: string;
+  folders: string[];
+  toolbar: HTMLElement | null;
+  onStatusChange?: (status: SessionStatus) => void;
+  onTakeOver?: () => Promise<void>;
+}
+
+/** An automation's session, read-only: only the automation drives it until the owner takes over. */
+function AutomationPane({
+  session,
+  taskId,
+  folders,
+  toolbar,
+  onStatusChange,
+  onTakeOver,
+}: AutomationPaneProps) {
+  return (
+    <ChatPane
+      taskId={taskId}
+      agent={session.chat.agent}
+      folders={folders}
+      toolbar={toolbar}
+      onStatusChange={onStatusChange}
+      readOnly={{
+        sessionId: session.chat.sessionId,
+        ended: !isLive(session.chat.status),
+        footer: <AutomationSessionFooter source={session.source} onTakeOver={onTakeOver} />,
+      }}
+    />
+  );
 }
 
 /** A task's conversations as tabs: each runs its own agent session, side by side. */
@@ -117,12 +156,21 @@ export function ChatWorkspace({
   }, [tabs]);
 
   const loaded = tabs !== null && automation.loaded;
+  const drivers = new Map(
+    automation.sessions
+      .filter((session) => isLive(session.chat.status) && keepingTab(tabs, session))
+      .map((session) => [session.chat.tab as string, session])
+  );
   const automationTabs = automation.sessions.filter(
     (session) =>
+      !keepingTab(tabs, session) &&
       !closedAutomation.has(session.chat.sessionId) &&
       (isLive(session.chat.status) || automationTabId(session) === selected)
   );
-  const opening = loaded && selected === null ? openingTab(tabs, automationTabs, remembered) : null;
+  const opening =
+    loaded && selected === null
+      ? openingTab(tabs, new Set(drivers.keys()), automationTabs, remembered)
+      : null;
   const current = selected ?? opening;
   const activeAutomation =
     automationTabs.find((session) => automationTabId(session) === current) ?? null;
@@ -130,6 +178,7 @@ export function ChatWorkspace({
     ? null
     : (tabs?.find((tab) => tab.id === current) ?? (current ? tabs?.[0] : null) ?? null);
   const showingAutomation = activeAutomation !== null;
+  const activeDriver = active ? (drivers.get(active.id) ?? null) : null;
   const activeId = active?.id ?? null;
   const activeAgent = active?.agent ?? null;
 
@@ -289,7 +338,10 @@ export function ChatWorkspace({
     if (automationTabId(session) === current && tabs?.[0]) activate(tabs[0].id);
   };
 
-  /** The owner continues the automation's conversation in a chat of their own, in its tab's place. */
+  /**
+   * The owner continues the automation's conversation in a chat of their own: in the tab keeping
+   * it once its session ends, else in its tab's place.
+   */
   const takeOver = async (session: AutomationSession, source: AutomationSessionSource) => {
     const control = await takeOverItem({
       name: source.automation,
@@ -298,6 +350,7 @@ export function ChatWorkspace({
     });
     if (control.status !== "paused")
       throw new Error("The step is still stopping; it pauses once its turn ends");
+    if (keepingTab(tabs, session)) return;
     if (!control.conversation_id) return closeAutomationTab(session);
     await showIntent({
       agent: stepAgent(source.steps, control.step) ?? session.chat.agent,
@@ -335,11 +388,18 @@ export function ChatWorkspace({
       reload();
     });
 
+  const tabTitle = (tab: ChatTab) => {
+    const source = drivers.get(tab.id)?.source;
+    const fallback = tab.conversationId ? "Untitled conversation" : "New conversation";
+    return titleOf(tab) ?? (source ? sessionTitle(source) : fallback);
+  };
   const userViews: ChatTabView[] = (tabs ?? []).map((tab) => ({
     ...tab,
-    title: titleOf(tab) ?? (tab.conversationId ? "Untitled conversation" : "New conversation"),
-    agentLabel: describeAgent(tab.agent, catalog).label,
-    canRename: canRename(tab),
+    title: tabTitle(tab),
+    agentLabel: drivers.has(tab.id)
+      ? `${describeAgent(tab.agent, catalog).label} · Automation`
+      : describeAgent(tab.agent, catalog).label,
+    canRename: canRename(tab) && !drivers.has(tab.id),
     indicator: indicatorOf(tab),
   }));
   const automationViews: ChatTabView[] = automationTabs.map((session) => ({
@@ -367,6 +427,7 @@ export function ChatWorkspace({
     if (session) closeAutomationTab(session);
     else void closeTab(view);
   };
+  const shownAutomation = activeAutomation ?? activeDriver;
   const newLabel = `New ${describeAgent(agent, catalog).label} conversation`;
   const openInTabs = (tabs ?? []).flatMap((tab) =>
     tab.conversationId ? [`${tab.agent}:${tab.conversationId}`] : []
@@ -391,24 +452,15 @@ export function ChatWorkspace({
         </p>
       )}
       {!activeAutomation && active?.launchedBy && <LaunchedByBar parent={active.launchedBy} />}
-      {activeAutomation ? (
-        <ChatPane
-          key={automationTabId(activeAutomation)}
+      {shownAutomation ? (
+        <AutomationPane
+          key={automationTabId(shownAutomation)}
+          session={shownAutomation}
           taskId={taskId}
-          agent={activeAutomation.chat.agent}
           folders={folders}
           toolbar={toolbar}
           onStatusChange={onStatusChange}
-          readOnly={{
-            sessionId: activeAutomation.chat.sessionId,
-            ended: !isLive(activeAutomation.chat.status),
-            footer: (
-              <AutomationSessionFooter
-                source={activeAutomation.source}
-                onTakeOver={takeOverAction(activeAutomation)}
-              />
-            ),
-          }}
+          onTakeOver={takeOverAction(shownAutomation)}
         />
       ) : active ? (
         <div className="flex-1 min-h-0 flex">

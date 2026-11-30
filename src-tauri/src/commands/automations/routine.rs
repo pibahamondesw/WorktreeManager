@@ -166,6 +166,8 @@ pub struct SessionLaunch {
     pub env: Vec<(String, String)>,
     /// What a new conversation is called, for the owner to find the item's sessions.
     pub name: String,
+    /// The task keeps the conversation in one of its chat tabs, as it does the item's shared one.
+    pub task_tab: bool,
 }
 
 /// Task operations, run with the same validation and persistence as the UI and the CLI.
@@ -1001,6 +1003,7 @@ impl<'a> ItemSteps<'a> {
                 self.worked_item(),
                 step.fresh_session.then_some(request.step.id.as_str()),
             ),
+            task_tab: !step.fresh_session,
         };
         let session_id = match self.session_for(request, step, &workplace, launch) {
             Ok(session_id) => session_id,

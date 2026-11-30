@@ -69,10 +69,23 @@ impl ChatRegistry {
         request: HeadlessRequest,
         policy: PermissionPolicy,
     ) -> Result<String, String> {
+        self.start_automation(app, task_id, agent, None, request, policy)
+    }
+
+    /// Starts an automation session keeping its conversation in `tab` of the task, if any.
+    pub(super) fn start_automation<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        task_id: &str,
+        agent: &str,
+        tab: Option<String>,
+        request: HeadlessRequest,
+        policy: PermissionPolicy,
+    ) -> Result<String, String> {
         let owner = ChatOwner {
             task_id: task_id.to_string(),
             agent: agent.to_string(),
-            tab: None,
+            tab,
             origin: ChatOrigin::Automation,
         };
         self.start_unattached(app, owner, request, policy)

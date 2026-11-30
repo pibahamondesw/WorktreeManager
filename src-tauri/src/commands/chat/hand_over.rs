@@ -124,13 +124,17 @@ impl ChatRegistry {
         deadline: Instant,
     ) -> Result<(String, bool), String> {
         check(&Agents::of(app).get(&request.agent)?.descriptor(), request)?;
-        let live = self
-            .sessions
-            .lock()
-            .unwrap()
-            .primary(&request.task_id, &tabs::slot(&request.agent, Some(tab)))
-            .map(|(id, session)| (id.clone(), session.status()))
-            .filter(|(_, status)| status.is_live());
+        let slot = tabs::slot(&request.agent, Some(tab));
+        let live = {
+            let sessions = self.sessions.lock().unwrap();
+            if sessions.driven(&request.task_id, &slot) {
+                return Err(super::AUTOMATION_DRIVES_TAB.into());
+            }
+            sessions
+                .primary(&request.task_id, &slot)
+                .map(|(id, session)| (id.clone(), session.status()))
+                .filter(|(_, status)| status.is_live())
+        };
         let effort = request.effort.as_deref();
         let (session_id, continued) = match live {
             Some((_, ChatStatus::Busy)) => {
@@ -165,7 +169,8 @@ impl ChatRegistry {
         self.open_lock(&key).lock_owned().await
     }
 
-    /// The main tab runs the agent and has neither a remembered conversation nor a live chat.
+    /// The main tab runs the agent and has neither a remembered conversation nor a live chat, the
+    /// owner's or an automation's.
     fn main_tab_unused(
         &self,
         open: &[ChatTab],
@@ -178,13 +183,7 @@ impl ChatRegistry {
             .any(|tab| tab.id == MAIN_TAB && tab.agent == *agent);
         let cwd = primary_folder(&request.folders)?;
         let remembered = conversations.get(task_id, agent, &cwd).is_some();
-        let live = self
-            .sessions
-            .lock()
-            .unwrap()
-            .primary(task_id, agent)
-            .is_some_and(|(_, session)| session.status().is_live());
-        Ok(runs_agent && !remembered && !live)
+        Ok(runs_agent && !remembered && !self.slot_in_use(task_id, agent))
     }
 
     /// The tab a hand-over naming none goes to, the main one while unused, and whether it was

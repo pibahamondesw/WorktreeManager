@@ -112,6 +112,7 @@ fn chat_sessions_run_turns_of_a_headless_agent_with_the_step_settings() {
         resume: None,
         env: vec![("TEST_ENV_NUMBER".into(), "13".into())],
         name: "Fix the parser · review".into(),
+        task_tab: false,
     };
 
     let session_id = sessions.start(&task, &launch).unwrap();
@@ -181,6 +182,7 @@ fn chat_sessions_hold_result_steps_to_their_schema_and_resume_conversations() {
         resume: Some("c1".into()),
         env: Vec::new(),
         name: "Fix the parser".into(),
+        task_tab: false,
     };
     let task = worktree_task(&scratch);
     let transcripts = scratch.0.join(".claude/projects/elsewhere");
@@ -203,6 +205,48 @@ fn chat_sessions_hold_result_steps_to_their_schema_and_resume_conversations() {
     assert!(!argv.contains("--name"));
     assert!(argv.contains("NotebookEdit"));
     assert!(argv.contains("--resume c1"));
+}
+
+fn tab_of(app: &App<MockRuntime>, session_id: &str) -> Option<Value> {
+    crate::commands::chat::chat_list(app.state())
+        .into_iter()
+        .map(|info| serde_json::to_value(info).unwrap())
+        .find(|info| info["sessionId"] == session_id)
+        .map(|info| info["tab"].clone())
+}
+
+#[test]
+fn chat_sessions_keep_the_shared_conversation_in_a_task_tab() {
+    let scratch = Scratch::new();
+    let app = scratch.app();
+    let sessions = ChatSessions(app.handle().clone());
+    let launch = SessionLaunch {
+        agent: AgentSettings {
+            id: "claude".into(),
+            model: "default".into(),
+            effort: None,
+            permission: UnattendedPolicy::default(),
+        },
+        grants: Vec::new(),
+        read_only: false,
+        output_schema: None,
+        resume: None,
+        env: Vec::new(),
+        name: "Fix the parser".into(),
+        task_tab: true,
+    };
+    let scratch_task = ResolvedTask {
+        id: String::new(),
+        ..worktree_task(&scratch)
+    };
+
+    let shared = sessions.start(&worktree_task(&scratch), &launch).unwrap();
+    let outside = sessions.start(&scratch_task, &launch).unwrap();
+
+    assert_eq!(tab_of(&app, &shared), Some(json!("main")));
+    assert_eq!(tab_of(&app, &outside), Some(Value::Null));
+    sessions.close(&shared);
+    sessions.close(&outside);
 }
 
 struct FakeBridge(fn(&str) -> Value);
