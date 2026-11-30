@@ -1,11 +1,11 @@
 ---
 name: wtm-automation
-description: Create or edit a WorktreeManager automation (AUTOMATION.md and its scripts), validate it with `wtm automation get` and try it with a Test run. Use when the user wants to automate a recurring flow, turn the current conversation into an automation, schedule an agent or a campaign of PRs in WTM, or change an existing automation.
+description: Create or edit a WorktreeManager automation (AUTOMATION.md and its scripts), starting from a template when one fits, validate it with `wtm automation get` and try it with a Test run. Use when the user wants to automate a recurring flow, turn the current conversation into an automation, schedule an agent or a campaign of PRs in WTM, or change an existing automation.
 ---
 
 # Automations
 
-An automation is a folder `~/.worktreemanager/automations/<name>/` with an `AUTOMATION.md` (YAML frontmatter + instructions) and optional `scripts/` and `schemas/`. The app loads it on change and runs it on this Mac as the owner. [reference.md](reference.md) summarizes the format; the full spec is [docs/automations.md](https://github.com/pibahamondesw/WorktreeManager/blob/main/docs/automations.md).
+An automation is a folder `~/.worktreemanager/automations/<name>/` with an `AUTOMATION.md` (YAML frontmatter + instructions) and optional `scripts/` and `schemas/`. The app loads it on change and runs it on this Mac as the owner. [reference.md](reference.md) summarizes the format and [templates.md](templates.md) holds ready-made loops; the full spec is [docs/automations.md](https://github.com/pibahamondesw/WorktreeManager/blob/main/docs/automations.md).
 
 ## Interview
 
@@ -18,6 +18,10 @@ Ask only what the conversation does not already answer, in one message:
 5. **Authorizes:** the verbs those effects and the agent's own commits need, and nothing more.
 
 To turn the current conversation into an automation, draft the answers from what was done in it (commands run, checks, what was published) and ask only to confirm or fill the gaps. Put the reusable procedure in the instructions, not this conversation's specifics.
+
+## Start from a template
+
+When the request matches a loop in [templates.md](templates.md), copy that template and change only what its **Adapt** list names; its other choices avoid known traps. Plug the user's own skills in through `skill:` on the steps that do the work. Otherwise pick the shape below, and still check the template traps.
 
 ## Pick the shape
 
@@ -46,7 +50,7 @@ wtm automation run <name> --test            # prints the run_id
 wtm automation status <name> <run_id>       # status, items, step attempts and effects
 ```
 
-A Test run stages publish effects instead of executing them and leaves the automation's state unchanged. Inspect the attempts: staged effects (what would be pushed, opened or written), agent replies and verdicts, command exit codes and `permission_requested` events, which tell what to add to `agent.permission.allow` or `authorization`. For a campaign, check the selector's items in the status before trusting it with real work.
+An automation fired by an event or the CLI needs a sample payload: add `--payload <json|@file>` to the Test run. A Test run stages publish effects instead of executing them and leaves the automation's state unchanged. Inspect the attempts: staged effects (what would be pushed, opened or written), agent replies and verdicts, command exit codes and `permission_requested` events, which tell what to add to `agent.permission.allow` or `authorization`. For a campaign, check the selector's items in the status before trusting it with real work.
 
 ## Safety
 

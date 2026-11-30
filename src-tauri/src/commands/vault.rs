@@ -155,6 +155,11 @@ const SUPPORT_FILES: &[VaultFile] = &[
         executable: false,
     },
     VaultFile {
+        rel_path: "skills/wtm-automation/templates.md",
+        contents: include_str!("../../../vault-kit/skills/wtm-automation/templates.md"),
+        executable: false,
+    },
+    VaultFile {
         rel_path: "skills/wtm-html-preview/SKILL.md",
         contents: include_str!("../../../vault-kit/skills/wtm-html-preview/SKILL.md"),
         executable: false,
@@ -215,10 +220,16 @@ struct SupersededFile {
     previous: &'static str,
 }
 
-const SUPERSEDED_SUPPORT_FILES: &[SupersededFile] = &[SupersededFile {
-    rel_path: "skills/wtm-html-preview/SKILL.md",
-    previous: include_str!("superseded_vault_files/wtm-html-preview-SKILL.md"),
-}];
+const SUPERSEDED_SUPPORT_FILES: &[SupersededFile] = &[
+    SupersededFile {
+        rel_path: "skills/wtm-html-preview/SKILL.md",
+        previous: include_str!("superseded_vault_files/wtm-html-preview-SKILL.md"),
+    },
+    SupersededFile {
+        rel_path: "skills/wtm-automation/SKILL.md",
+        previous: include_str!("superseded_vault_files/wtm-automation-SKILL.md"),
+    },
+];
 
 const GUIDE_SECTIONS: &[GuideSection] = &[
     GuideSection {
@@ -821,14 +832,6 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    fn html_preview_skill_contents() -> &'static str {
-        SUPPORT_FILES
-            .iter()
-            .find(|file| file.rel_path == "skills/wtm-html-preview/SKILL.md")
-            .unwrap()
-            .contents
-    }
-
     #[test]
     fn upgrade_updates_an_unedited_html_preview_skill_once() {
         let root = temp_dir("html-preview-skill-unedited");
@@ -841,7 +844,7 @@ mod tests {
 
         assert_eq!(
             fs::read_to_string(skill).unwrap(),
-            html_preview_skill_contents()
+            support_file_contents("skills/wtm-html-preview/SKILL.md")
         );
         fs::remove_dir_all(root).unwrap();
     }
@@ -857,6 +860,34 @@ mod tests {
         ensure_task_note_support(&root).unwrap();
 
         assert_eq!(fs::read_to_string(skill).unwrap(), edited);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn support_file_contents(rel_path: &str) -> &'static str {
+        SUPPORT_FILES
+            .iter()
+            .find(|file| file.rel_path == rel_path)
+            .unwrap()
+            .contents
+    }
+
+    #[test]
+    fn upgrade_points_an_unedited_automation_skill_to_its_templates() {
+        let root = temp_dir("automation-skill-unedited");
+        let skill = root.join("skills/wtm-automation/SKILL.md");
+        fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        fs::write(&skill, SUPERSEDED_SUPPORT_FILES[1].previous).unwrap();
+
+        ensure_task_note_support(&root).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(skill).unwrap(),
+            support_file_contents("skills/wtm-automation/SKILL.md")
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("skills/wtm-automation/templates.md")).unwrap(),
+            support_file_contents("skills/wtm-automation/templates.md")
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

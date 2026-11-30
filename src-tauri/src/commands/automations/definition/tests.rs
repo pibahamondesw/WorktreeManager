@@ -2932,4 +2932,23 @@ fn authoring_skill_examples_are_valid() {
     assert_eq!(shapes, [false, true]);
 }
 
+#[test]
+fn authoring_skill_templates_are_valid() {
+    let templates = markdown_examples(include_str!(
+        "../../../../../vault-kit/skills/wtm-automation/templates.md"
+    ));
+    assert_eq!(templates.len(), 3);
+    let dir = temp_dir();
+    let campaigns: Vec<bool> = templates
+        .iter()
+        .map(|template| {
+            let entry = load_automation(&write_example(&dir, template), &env());
+            assert_eq!(entry.errors, Vec::new(), "{template}");
+            assert_eq!(entry.warnings, Vec::new(), "{template}");
+            entry.definition.unwrap().selector.is_some()
+        })
+        .collect();
+    assert_eq!(campaigns, [false, true, false]);
+}
+
 mod taskless;
