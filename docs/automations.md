@@ -496,7 +496,15 @@ Present only in campaigns. A deterministic script decides what to work on, a dec
 | `max_new_items` | integer ≥ 1       | `pools.active` | New items per run.                                                                                                                                                                                |
 | `exclusive_on`  | list of keys      | `[]`           | `item.data` keys whose values may not overlap between active items (for example `files`, `rules`). An overlapping candidate is skipped with `capped`.                                             |
 
-Input on stdin: `{free, active: [{id, version, data}], busy_files: [path], cursor, run: {id, source, scheduled_for}}`. `busy_files` are files touched by open PRs of this automation.
+Input on stdin: `{free, active: [{id, version, status, phase, data}], busy_files: [path], cursor, run: {id, source, scheduled_for}}`. `busy_files` are files touched by open PRs of this automation.
+
+`active` lists the items that have not ended, with their [status](#item) and `phase`, the step they are on (`null` before their first). Items `completed`, `failed` or `canceled` are not listed. For a selector that reserves files or units, the status says whether the item's work is still going on, and `phase` on which step:
+
+- `queued` and `active`: hold a `pools.active` slot, on a step that holds capacity (by default every step but `wait` and `approval`, so also a `call` waiting on its called run) or about to start one.
+- `waiting`: on a `wait`, `approval` or `call` step that releases capacity; its work is in flight, and an open PR's files are also in `busy_files`.
+- `paused`, `blocked` and `deferred`: resting, nobody works on them until the owner hands back, retries or resumes them, or cancels them. A selector may release what they hold.
+
+The engine's own skips are stricter: an id and its `exclusive_on` values stay held by every listed item, resting ones included, until it ends.
 
 Output on stdout, one of:
 
@@ -514,7 +522,7 @@ Each kept candidate becomes a `queued` item of the run, with its `title` and `da
 
 #### Item sources
 
-The frequent selections need no script. Each source is a map under `selector`, read once per selection pass, and lists its items in its own order. The items go through the same pass as a script's: `deduped` and `capped` skips, `max_new_items`, `exclusive_on` and the pools apply alike. Sources keep no cursor and do not read `busy_files`; `id` + `version` dedupe is what keeps an unchanged item from running again, and `exclusive_on` keeps overlapping items apart. A source that cannot be read, or that lists an invalid item, fails the run with `selector_failed`, as a failing script does.
+The frequent selections need no script. Each source is a map under `selector`, read once per selection pass, and lists its items in its own order. The items go through the same pass as a script's: `deduped` and `capped` skips, `max_new_items`, `exclusive_on` and the pools apply alike. Sources keep no cursor and do not read `active` or `busy_files`; `id` + `version` dedupe is what keeps an unchanged item from running again, and `exclusive_on` keeps overlapping items apart. A source that cannot be read, or that lists an invalid item, fails the run with `selector_failed`, as a failing script does.
 
 | Field             | Type                 | Default                          | Rule                                                                                                                                                                                                                                                                     |
 | ----------------- | -------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -558,7 +566,7 @@ When choosing takes judgment, such as the next unblocked issues of a project wit
 | `agent.prompt`         | string                     | required unless skill | What to choose and how.                                                                    |
 | `agent.readonly`       | bool                       | `true`                | As an agent step's `readonly` (see Read-only); needs the `read_only` capability.           |
 
-The agent needs the `structured_output` capability. Its prompt has the skill, the prompt, the decisions in force, the item contract and, as untrusted data, what a script reads on stdin: `free`, `active` items, `busy_files`, `cursor` and `run`. The `AUTOMATION.md` body is for the item's steps and is not part of it. The result is held to this schema, strict for every agent:
+The agent needs the `structured_output` capability. Its prompt has the skill, the prompt, the decisions in force, the item contract and, as untrusted data, what a script reads on stdin: `free`, `active` items with their `status` and `phase`, `busy_files`, `cursor` and `run`. The `AUTOMATION.md` body is for the item's steps and is not part of it. The result is held to this schema, strict for every agent:
 
 ```json
 { "items": [{ "id": "ENG-12", "version": "2026-11-17T10:00:00Z", "title": "Fix login", "data": "{\"team\":\"ENG\"}" }], "cursor": "page-2" }

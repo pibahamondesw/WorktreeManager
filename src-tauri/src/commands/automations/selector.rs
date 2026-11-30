@@ -35,6 +35,8 @@ pub struct SelectorInput {
 pub struct ActiveItem {
     pub id: String,
     pub version: String,
+    pub status: ItemStatus,
+    pub phase: Option<String>,
     pub data: Map<String, Value>,
 }
 
@@ -138,6 +140,8 @@ pub fn select(
                     .map(|item| ActiveItem {
                         id: item.id.clone(),
                         version: item.version.clone(),
+                        status: item.status,
+                        phase: item.phase.clone(),
                         data: item.data.clone(),
                     })
                     .collect(),
