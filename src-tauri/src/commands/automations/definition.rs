@@ -29,6 +29,7 @@ use tauri::{AppHandle, Manager, Runtime};
 
 use crate::commands::agents::permission::UnattendedPolicy;
 use crate::commands::agents::{AgentDescriptor, Agents};
+use crate::commands::automations::store::{Archived, RunStore};
 pub use circleci_trigger::{CircleciEventKind, CircleciEventTrigger, OWNER as CIRCLECI_OWNER};
 use fields::{is_automation_name, Report};
 pub use github_trigger::{GithubEventKind, GithubEventTrigger, OWNER as GITHUB_OWNER};
@@ -78,6 +79,9 @@ pub struct AutomationEntry {
     pub definition: Option<AutomationDefinition>,
     pub errors: Vec<DefinitionIssue>,
     pub warnings: Vec<DefinitionIssue>,
+    /// Read from the run store by the commands that list automations for the owner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived: Option<Archived>,
 }
 
 #[derive(Debug, Serialize)]
@@ -874,6 +878,7 @@ fn load_automation(folder: &Path, env: &Environment) -> AutomationEntry {
         definition,
         errors: report.errors,
         warnings: report.warnings,
+        archived: None,
     }
 }
 
@@ -1009,13 +1014,28 @@ pub fn load_kept<R: Runtime>(
     parse_kept(&dir, name, &env, text)
 }
 
+fn with_archived(store: &RunStore, mut entry: AutomationEntry) -> AutomationEntry {
+    entry.archived = store
+        .state(&entry.name)
+        .ok()
+        .and_then(|state| state.archived);
+    entry
+}
+
 #[tauri::command]
 pub async fn automations_list<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<Vec<AutomationEntry>, String> {
-    tauri::async_runtime::spawn_blocking(move || load_current(&app))
-        .await
-        .map_err(|_| "Could not load the automations".to_string())?
+    let store = RunStore::of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let entries = load_current(&app)?;
+        Ok(entries
+            .into_iter()
+            .map(|entry| with_archived(&store, entry))
+            .collect())
+    })
+    .await
+    .map_err(|_| "Could not load the automations".to_string())?
 }
 
 #[tauri::command]
@@ -1024,9 +1044,10 @@ pub async fn automations_get<R: Runtime>(
     name: String,
 ) -> Result<AutomationEntry, String> {
     let sources = Sources::of(&app)?;
+    let store = RunStore::of(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let (dir, env) = sources.environment();
-        load_named(&dir, &name, &env)
+        load_named(&dir, &name, &env).map(|entry| with_archived(&store, entry))
     })
     .await
     .map_err(|_| "Could not load the automation".to_string())?

@@ -43,13 +43,15 @@ export function AutomationItems({ summary, steps, onChanged }: AutomationItemsPr
 
   return (
     <div className="space-y-4">
-      <AutomationOperator
-        summary={summary}
-        onChanged={() => {
-          reload();
-          onChanged();
-        }}
-      />
+      {!summary.entry.archived && (
+        <AutomationOperator
+          summary={summary}
+          onChanged={() => {
+            reload();
+            onChanged();
+          }}
+        />
+      )}
       {error && <p className="text-sm text-danger break-words select-text">{error}</p>}
       {items.length === 0 && (
         <p className="text-xs text-text-muted">{loading ? "Loading items…" : "No items yet"}</p>

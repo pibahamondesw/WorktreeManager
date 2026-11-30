@@ -55,13 +55,20 @@ Terms follow Compose's `CONTEXT.md` where both products have the concept. The ma
 
 Per automation, under the app data directory, owned by the run store (WOR-247):
 
-- `automations/<name>/state.json`: `enabled`, `pause_reason`, `next_run_at`, `consecutive_failures`, `cursor`, decisions, typed operator overrides (caps, batch size), permission grants, and the hash of the last loaded definition.
+- `automations/<name>/state.json`: `enabled`, `pause_reason`, `next_run_at`, `consecutive_failures`, `cursor`, decisions, `archived` (who archived it and when), typed operator overrides (caps, batch size), permission grants, and the hash of the last loaded definition.
 - `automations/<name>/runs/<run_id>/events.jsonl`: append-only event log. Run, item and step state is derived by reducing it.
 - `automations/<name>/runs/<run_id>/payload.json`: the trigger payload, when the run carried one. A Test run without a payload reuses the newest one.
 
 Every agent step records the tool requests its unattended policy denied or resolved by timeout (`permission_requested` events, with the step's unattended `mode`). The run detail lists them all. The Inbox lists the questions, the requests allowed by default and the denials under `strict`, so the owner can add the needed rules to `agent.permission.allow`; denials under `auto` stay in the run detail only (see unattended modes).
 
 A newly discovered automation starts paused with reason `new`; the user enables it. Every run pins the definition hash it started with; in-flight items keep using that snapshot. Renaming an automation is a new automation: the old state stays in app data until the user removes it.
+
+**Archiving.** The owner archives a finished automation from its detail (Archive) or with `wtm automation archive <name>`, and restores it with Unarchive or `wtm automation unarchive <name>`. Archiving only writes `archived` to `state.json`: the folder stays where it is, so scripts other automations link to keep working, and its runs, items and decisions stay readable.
+
+- It is refused while the automation has an active run or an item queued, active, waiting or taken over; the message counts them. Blocked and deferred items do not prevent it.
+- Before archiving, the app names the other unarchived automations whose files mention it as a whole word (`AUTOMATION.md`, scripts and other files of their folder, without following symlinks or reading hidden folders), such as a `call` step or `wtm automation fire <name>`. The CLI refuses then unless `--force` is passed. It is a heuristic: a short name can match unrelated text, such as `lint` in `scripts/lint.sh`, so the warning lists the files.
+- An archived automation is paused with no `next_run_at` and is listed apart, under Archived. No trigger fires it: schedules, event triggers, `wtm automation fire`, Run now, Test runs, retries and `call` steps are refused or skipped, and `wtm automation list` shows it with `archived`.
+- Unarchiving lists it again, still paused; resuming it schedules it from its next slot.
 
 ## File format
 
@@ -410,7 +417,7 @@ target: { workspace: Acme, repos: [app], task: existing }
 - **Validation.** The callee is read from the automations directory: it must exist, be a routine and declare `inputs`; the call may only pass inputs it declares and must pass its required ones; and the repositories the callee targets must be among the caller's `target.repos`. Calls that lead back to the caller (A calls B calls A, or A calls itself) are a cycle and both definitions are invalid. Since the callee can change after the caller was validated, the call checks it again when it starts.
 - **The called run.** The call claims one run of the callee per attempt (run source `call`, trigger key `call:<automation>:<run>:<item>:<step>:<attempt>`), so a restart never starts a second one, and starts it whether the callee is paused or at its `concurrency.max_runs`: the caller's pools bound it. It is a Test run when the caller's is. It works in the caller item's task, whatever its `target.task` says, so its steps see the worktrees, branch and PR the caller works on; a callee with `target.task: none` works without one, and only such callees can be called from a step without a task. A callee's `wtm.task_create` moves its own later steps to the task it creates, never the caller's. Its item takes the caller item's title, its data are the inputs, rendered as strings with the caller item's variables, and the run carries them as its payload. The run records `called_by` (the caller's automation, run, item, step and attempt, and how deeply calls nest), and the caller's attempt records the run it started in its `wait_armed` (`call`); the run detail and the Pipeline tab show both.
 - **Waiting.** A call waits durably, as a `wait` does: it parks the item and is re-checked on every tick and as soon as the called run ends, and re-arms from the log after a restart. It holds capacity by default (`capacity: hold`), so the caller's `pools.active` also bounds how many called runs work at once.
-- **Outcome.** A called item that completes succeeds the step, with its output as the step's output. One that fails, blocks or defers, or a called run that fails, is canceled or skipped, fails the step with cause `call_failed: <cause>`, `call_blocked: <cause>`, `call_deferred: <cause>`, `call_canceled` or `call_skipped: <reason>`, so `on_fail` applies. A called item the owner took over keeps the call waiting until it is handed back. A call that cannot start fails with `call_unavailable` (the callee is invalid, gone or no longer callable), `call_input` (an input it does not declare, a required one missing or one without a value), or `call_depth`; one whose run is gone fails with `call_lost`.
+- **Outcome.** A called item that completes succeeds the step, with its output as the step's output. One that fails, blocks or defers, or a called run that fails, is canceled or skipped, fails the step with cause `call_failed: <cause>`, `call_blocked: <cause>`, `call_deferred: <cause>`, `call_canceled` or `call_skipped: <reason>`, so `on_fail` applies. A called item the owner took over keeps the call waiting until it is handed back. A call that cannot start fails with `call_unavailable` (the callee is invalid, gone, archived or no longer callable), `call_input` (an input it does not declare, a required one missing or one without a value), or `call_depth`; one whose run is gone fails with `call_lost`.
 - **Cancellation.** A called run whose caller no longer waits on it (the step timed out, the caller's item moved on, failed or was retried, or the caller's run failed or was canceled) is canceled on the next tick: its open items end `canceled` with cause `caller_ended` and its agent turn in progress is interrupted. Calls it made in turn are canceled the same way.
 - **Depth.** Calls nest at most 5 deep; a deeper one fails with `call_depth`, so a cycle no validation saw still ends.
 
@@ -704,7 +711,7 @@ All states are derived from the run log. "Process end" (how a process or the eng
 
 ### Automation
 
-`invalid` (definition errors) · `paused` (`pause_reason`: `new`, `manual`, `auto`, `completed`, `stop_after`) · `active` · `running` (has an active run) · `degraded` (enabled, `consecutive_failures > 0`).
+`invalid` (definition errors) · `paused` (`pause_reason`: `new`, `manual`, `auto`, `completed`, `stop_after`) · `active` · `running` (has an active run) · `degraded` (enabled, `consecutive_failures > 0`) · `archived` (hidden from the list and closed to runs; see Archiving).
 
 `consecutive_failures` grows with each `failed` run and, in campaigns, each item that ends `failed`; a run that completes or an item that completes resets it; skipped and canceled runs leave it unchanged. At 3 the automation auto-pauses. Resuming clears the count and the schedule fires from its next slot after now. Test runs never count.
 

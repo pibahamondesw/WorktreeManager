@@ -130,6 +130,19 @@ impl Decision {
     }
 }
 
+/// Who archived the automation and when (UTC RFC 3339).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Archived {
+    pub by: Actor,
+    pub at: String,
+}
+
+impl Archived {
+    pub fn now(by: Actor) -> Self {
+        Self { by, at: utc_now() }
+    }
+}
+
 /// Fields this version does not know are kept in `other` so an older app never drops them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -155,6 +168,9 @@ pub struct AutomationState {
     /// Oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub decisions: Vec<Decision>,
+    /// Hidden from the list and closed to runs; its history stays readable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived: Option<Archived>,
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
 }
@@ -183,6 +199,7 @@ impl Default for AutomationState {
             last_toggle: None,
             overrides: Overrides::default(),
             decisions: Vec::new(),
+            archived: None,
             other: serde_json::Map::new(),
         }
     }

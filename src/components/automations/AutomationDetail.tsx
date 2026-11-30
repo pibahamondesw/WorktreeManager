@@ -3,6 +3,7 @@ import {
   AUTOMATION_STATUS_LABELS,
   AutomationSummary,
   automationStatus,
+  provenance,
   toggleSummary,
   triggerSummary,
 } from "../../services/automations";
@@ -150,6 +151,12 @@ function AutomationFacts({ summary }: { summary: AutomationSummary }) {
       <dd className="text-text-secondary">
         {nextRun ? nextRun.toLocaleString() : "Not scheduled"}
       </dd>
+      {entry.archived && (
+        <>
+          <dt className="text-text-muted">Archived</dt>
+          <dd className="text-text-secondary">{provenance(entry.archived)}</dd>
+        </>
+      )}
       {lastToggle && (
         <>
           <dt className="text-text-muted">Last change</dt>

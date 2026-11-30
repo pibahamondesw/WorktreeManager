@@ -103,6 +103,9 @@ impl ItemSteps<'_> {
             task_id: Some(self.workplace(request.step).id.clone()).filter(|id| !id.is_empty()),
         };
         let writer = store.writer(&callee.name)?;
+        if store.state(&callee.name)?.archived.is_some() {
+            return Err(format!("call_unavailable: {} is archived", callee.name));
+        }
         let run_id = match writer.claim(trigger)? {
             Claim::Existing(run_id) => return Ok(CalledRun { run_id, ..called }),
             Claim::Created(run_id) => run_id,
