@@ -69,12 +69,22 @@ impl Harness {
             .unwrap();
         self.delete_task(&task_id);
         *pull_request.0.lock().unwrap() = Some(verdict);
-        wait_until(|| {
-            self.executor.wake_ready();
-            let status = item(&self.state_of_id(run_id), "a").status;
-            matches!(status, ItemStatus::Completed | ItemStatus::Failed)
+        self.wake_until_settled(run_id, |run| {
+            matches!(
+                item(run, "a").status,
+                ItemStatus::Completed | ItemStatus::Failed
+            )
         });
         item(&self.state_of_id(run_id), "a").clone()
+    }
+
+    /// Wakes the run's items until `settled` holds and none is still driven, so the automation's
+    /// failure count already took them into account.
+    fn wake_until_settled(&self, run_id: &str, settled: impl Fn(&RunState) -> bool) {
+        wait_until(|| {
+            self.executor.wake_ready();
+            settled(&self.state_of_id(run_id)) && !self.executor.owns(run_id)
+        });
     }
 
     fn state_of_id(&self, run_id: &str) -> RunState {
@@ -152,10 +162,7 @@ fn an_item_resting_elsewhere_whose_task_was_deleted_fails_as_before() {
     harness.delete_task(&task_id);
 
     harness.signal(&run.id, "go", Some("a"), json!({})).unwrap();
-    wait_until(|| {
-        harness.executor.wake_ready();
-        item(&harness.state_of_id(&run.id), "a").status == ItemStatus::Failed
-    });
+    harness.wake_until_settled(&run.id, |run| item(run, "a").status == ItemStatus::Failed);
 
     let failed = item(&harness.state_of_id(&run.id), "a").clone();
     assert_eq!(
@@ -174,10 +181,7 @@ fn a_routine_whose_task_was_deleted_after_integration_completes() {
     harness.delete_task(run.task_id.as_deref().unwrap());
 
     *pull_request.0.lock().unwrap() = Some("integrated");
-    wait_until(|| {
-        harness.executor.wake_ready();
-        harness.state_of_id(&run.id).status == RunStatus::Completed
-    });
+    harness.wake_until_settled(&run.id, |run| run.status == RunStatus::Completed);
 
     let run = harness.state_of_id(&run.id);
     assert_eq!(
