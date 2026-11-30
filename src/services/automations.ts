@@ -150,6 +150,8 @@ export interface AutomationEntry {
   definition: AutomationDefinition | null;
   errors: DefinitionIssue[];
   warnings: DefinitionIssue[];
+  /** Missing unless the owner archived it: hidden from the list and closed to runs. */
+  archived?: { by: Actor; at: string };
 }
 
 type PauseReason = "new" | "manual" | "auto" | "completed" | "stop_after";
@@ -356,7 +358,13 @@ export interface AutomationSummary {
   latestRun: AutomationRun | null;
 }
 
-export type AutomationStatus = "invalid" | "running" | "paused" | "degraded" | "active";
+export type AutomationStatus =
+  | "invalid"
+  | "running"
+  | "paused"
+  | "degraded"
+  | "active"
+  | "archived";
 
 export interface StartedRun {
   run_id: string;
@@ -378,6 +386,22 @@ export const pauseAutomation = (name: string, by: Operator, reason: string | nul
 
 export const resumeAutomation = (name: string, by: Operator, reason: string | null = null) =>
   invoke<AutomationState>("automation_resume", { name, by, reason });
+
+/** Another automation whose files mention one by name; `files` are relative to its folder. */
+export interface AutomationReference {
+  automation: string;
+  files: string[];
+}
+
+export const listAutomationReferences = (name: string) =>
+  invoke<AutomationReference[]>("automation_references", { name });
+
+/** Rejects while runs are active or items are in progress or waiting. */
+export const archiveAutomation = (name: string) =>
+  invoke<AutomationState>("automation_archive", { name, by: "user", force: true });
+
+export const unarchiveAutomation = (name: string) =>
+  invoke<AutomationState>("automation_unarchive", { name, by: "user" });
 
 export const listAutomationItems = (name: string) =>
   invoke<RunItem[]>("automation_items_list", { name });
@@ -550,6 +574,7 @@ const ACTIVE_RUN_STATUSES: RunStatus[] = ["starting", "running", "interrupted"];
 export const isRunActive = (run: AutomationRun) => ACTIVE_RUN_STATUSES.includes(run.status);
 
 export function automationStatus({ entry, state, latestRun }: AutomationSummary): AutomationStatus {
+  if (entry.archived) return "archived";
   if (entry.errors.length > 0) return "invalid";
   if (latestRun && isRunActive(latestRun)) return "running";
   if (!state || !state.enabled) return "paused";
@@ -558,6 +583,7 @@ export function automationStatus({ entry, state, latestRun }: AutomationSummary)
 
 /** Invalid, failing or auto-paused automations flag the sidebar entry point. */
 export function needsAttention({ entry, state }: AutomationSummary): boolean {
+  if (entry.archived) return false;
   return (
     entry.errors.length > 0 ||
     (state?.consecutive_failures ?? 0) > 0 ||
@@ -571,6 +597,7 @@ export const AUTOMATION_STATUS_LABELS: Record<AutomationStatus, string> = {
   paused: "Paused",
   degraded: "Degraded",
   active: "Active",
+  archived: "Archived",
 };
 
 const ACTOR_LABELS: Record<Actor, string> = { user: "you", cli: "the CLI", auto: "WTM" };

@@ -1,4 +1,5 @@
 use super::*;
+use crate::commands::automations::actions::archive;
 use crate::commands::automations::actions::intervene::{
     automation_hand_back, automation_retry, automation_take_over, start_items_due_a_slot,
     ItemControl, ItemRequest, RetryDefinition,
@@ -181,6 +182,23 @@ fn item_actions_find_the_automation_of_the_run_and_act_for_the_owner_only() {
         ),
         Err(refused.into())
     );
+}
+
+#[test]
+fn an_item_of_an_archived_automation_is_not_retried() {
+    let harness = Harness::new(&format!("{TARGET}{STEPS}"));
+    let failed = harness.recorded(Some(harness.hash()), &failed_at("check"));
+    let store = harness.scratch.store();
+    archive::archive(&store, "demo", Actor::User, &[], false).unwrap();
+
+    assert_eq!(
+        harness.retry(
+            request(&failed, None, Actor::User),
+            RetryDefinition::Current
+        ),
+        Err("demo is archived; unarchive it first".into())
+    );
+    assert!(harness.driven_again().is_empty());
 }
 
 #[test]

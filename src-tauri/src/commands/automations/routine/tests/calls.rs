@@ -1,6 +1,7 @@
 use super::super::calls::check_inputs;
 use super::campaign::{by_branch, item, wait_until, CAMPAIGN};
 use super::*;
+use crate::commands::automations::actions::archive;
 use crate::commands::automations::actions::cancel::{cancel_run, OWNER_CANCELED};
 use crate::commands::automations::definition::{CallStep, Input};
 use crate::commands::automations::scheduler::{Automation, Scheduler, SystemClock};
@@ -365,6 +366,18 @@ fn a_call_fails_when_its_routine_is_gone_or_no_longer_callable() {
     assert_eq!(
         implement(&uncallable).cause.as_deref(),
         Some("call_unavailable: child cannot be called")
+    );
+}
+
+#[test]
+fn a_call_fails_when_its_routine_is_archived() {
+    let archived = changing_the_child_midway(|harness| {
+        let store = harness.scratch.store();
+        archive::archive(&store, CHILD, Actor::User, &[], false).unwrap();
+    });
+    assert_eq!(
+        implement(&archived).cause.as_deref(),
+        Some("call_unavailable: child is archived")
     );
 }
 

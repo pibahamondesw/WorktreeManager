@@ -1,10 +1,11 @@
-import { KeyboardEvent, ReactNode } from "react";
+import { KeyboardEvent, ReactNode, useState } from "react";
 import {
   AUTOMATION_STATUS_LABELS,
   AutomationSummary,
   automationStatus,
 } from "../../services/automations";
 import { AutomationStatusDot } from "./AutomationStatusDot";
+import { CollapsibleSectionHeader } from "../ui/CollapsibleSectionHeader";
 
 /** The Inbox tab, listed before the automations. */
 interface InboxTab {
@@ -32,6 +33,7 @@ interface ListTab {
 
 const automationItemId = (name: string) => `automation-item-${name}`;
 const INBOX_ITEM_ID = "automation-inbox-tab";
+const ARCHIVED_LIST_ID = "automation-archived-list";
 
 function statusDetail(summary: AutomationSummary): string {
   const status = automationStatus(summary);
@@ -56,25 +58,55 @@ function inboxListTab({ unread, selected, onSelect }: InboxTab): ListTab {
   };
 }
 
+/** Archived automations are listed apart, under a section collapsed unless one is selected. */
 export function AutomationList({
   automations,
   selectedName,
   onSelect,
   inbox,
 }: AutomationListProps) {
-  const tabs: ListTab[] = [
-    ...(inbox ? [inboxListTab(inbox)] : []),
-    ...automations.map((summary) => ({
-      id: automationItemId(summary.entry.name),
-      selected: !inbox?.selected && summary.entry.name === selectedName,
-      select: () => onSelect(summary.entry.name),
-      label: summary.entry.name,
-      detail: statusDetail(summary),
-      title: summary.entry.definition?.description ?? undefined,
-      dot: <AutomationStatusDot status={automationStatus(summary)} />,
-    })),
-  ];
+  const [showArchived, setShowArchived] = useState(false);
+  const automationTab = (summary: AutomationSummary): ListTab => ({
+    id: automationItemId(summary.entry.name),
+    selected: !inbox?.selected && summary.entry.name === selectedName,
+    select: () => onSelect(summary.entry.name),
+    label: summary.entry.name,
+    detail: statusDetail(summary),
+    title: summary.entry.definition?.description ?? undefined,
+    dot: <AutomationStatusDot status={automationStatus(summary)} />,
+  });
+  const listed = automations.filter((summary) => !summary.entry.archived).map(automationTab);
+  const archived = automations.filter((summary) => summary.entry.archived).map(automationTab);
+  const archivedSelected = archived.some((tab) => tab.selected);
+  const archivedExpanded = showArchived || archivedSelected;
 
+  return (
+    <>
+      <ListTabs label="Automations" tabs={[...(inbox ? [inboxListTab(inbox)] : []), ...listed]} />
+      {archived.length > 0 && (
+        <div className="pt-2">
+          <CollapsibleSectionHeader
+            expanded={archivedExpanded}
+            onToggle={() => setShowArchived(!showArchived)}
+            controls={ARCHIVED_LIST_ID}
+            disabled={archivedSelected}
+          >
+            Archived automations ({archived.length})
+          </CollapsibleSectionHeader>
+          {archivedExpanded && (
+            <div id={ARCHIVED_LIST_ID}>
+              <ListTabs label="Archived automations" tabs={archived} />
+            </div>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Without a selected tab, the first one takes the focus from Tab. */
+function ListTabs({ label, tabs }: { label: string; tabs: ListTab[] }) {
+  const anySelected = tabs.some((tab) => tab.selected);
   const selectWithKeys = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     let next: number;
     if (event.key === "ArrowDown") next = (index + 1) % tabs.length;
@@ -88,7 +120,7 @@ export function AutomationList({
   };
 
   return (
-    <div role="tablist" aria-label="Automations" aria-orientation="vertical" className="space-y-1">
+    <div role="tablist" aria-label={label} aria-orientation="vertical" className="space-y-1">
       {tabs.map((tab, index) => (
         <button
           key={tab.id}
@@ -97,7 +129,7 @@ export function AutomationList({
           role="tab"
           aria-selected={tab.selected}
           aria-controls="automation-panel"
-          tabIndex={tab.selected ? 0 : -1}
+          tabIndex={tab.selected || (!anySelected && index === 0) ? 0 : -1}
           onClick={tab.select}
           onKeyDown={(event) => selectWithKeys(event, index)}
           title={tab.title}

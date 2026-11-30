@@ -60,7 +60,9 @@ export function AutomationsModal({
   tasks = NO_TASKS,
 }: AutomationsModalProps) {
   const selected =
-    automations.find((summary) => summary.entry.name === selectedName) ?? automations[0];
+    automations.find((summary) => summary.entry.name === selectedName) ??
+    automations.find((summary) => !summary.entry.archived) ??
+    automations[0];
   const contentRef = useRef<HTMLDivElement>(null);
   const taskIds = useMemo(() => new Set(tasks.map((task) => task.id)), [tasks]);
 

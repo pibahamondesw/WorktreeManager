@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -325,4 +325,71 @@ it("records a decision no live turn took and shows when there are none", async (
   });
   fireEvent.click(screen.getByRole("button", { name: "Record decision" }));
   expect(await screen.findByText("Recorded; the next agent steps follow it")).toBeInTheDocument();
+});
+
+it("archives after naming the automations that mention it, and explains a refusal", async () => {
+  answer({
+    automation_references: [{ automation: "release", files: ["scripts/next.sh", "AUTOMATION.md"] }],
+    automation_archive: {},
+  });
+  renderView();
+
+  fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+  expect(
+    await screen.findByText("release mentions it in scripts/next.sh, AUTOMATION.md")
+  ).toBeInTheDocument();
+  expect(invoke).toHaveBeenCalledWith("automation_references", { name: "pr-babysitter" });
+  fireEvent.click(screen.getByRole("button", { name: "Keep" }));
+  expect(screen.queryByText(/release mentions it/)).not.toBeInTheDocument();
+  expect(invoke).not.toHaveBeenCalledWith("automation_archive", expect.anything());
+
+  fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+  const confirm = await screen.findByLabelText("Confirm archive");
+  fireEvent.click(within(confirm).getByRole("button", { name: "Archive" }));
+  await vi.waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+  expect(invoke).toHaveBeenCalledWith("automation_archive", {
+    name: "pr-babysitter",
+    by: "user",
+    force: true,
+  });
+
+  const refusal = "pr-babysitter has 1 active run; let them end or cancel them before archiving";
+  answer({ automation_references: [], automation_archive: new Error(refusal) });
+  fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+  const empty = await screen.findByLabelText("Confirm archive");
+  expect(within(empty).queryByRole("listitem")).not.toBeInTheDocument();
+  fireEvent.click(within(empty).getByRole("button", { name: "Archive" }));
+  expect(await screen.findByText(refusal)).toHaveClass("select-text");
+  expect(onChanged).toHaveBeenCalledTimes(1);
+});
+
+it("shows a reference lookup that failed on the archive button", async () => {
+  answer({ automation_references: new Error("No automation named pr-babysitter") });
+  renderView();
+  fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+  expect(await screen.findByText("No automation named pr-babysitter")).toHaveClass("select-text");
+  expect(screen.getByRole("button", { name: "Archive" })).toBeEnabled();
+});
+
+it("offers only unarchiving an archived automation and says who archived it", async () => {
+  answer({ automation_unarchive: {} });
+  renderView({
+    ...summary,
+    entry: { ...summary.entry, archived: { by: "cli", at: "2026-10-30T12:00:00Z" } },
+  });
+  expect(screen.getAllByText("Archived").length).toBeGreaterThan(0);
+  expect(screen.getByText(/^by the CLI on /)).toBeInTheDocument();
+  for (const name of ["Run now", "Test run", "Enable", "Archive"])
+    expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Unarchive" }));
+  await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
+  expect(invoke).toHaveBeenCalledWith("automation_unarchive", {
+    name: "pr-babysitter",
+    by: "user",
+  });
+
+  answer({ automation_unarchive: new Error("No automation named pr-babysitter") });
+  fireEvent.click(screen.getByRole("button", { name: "Unarchive" }));
+  expect(await screen.findByText("No automation named pr-babysitter")).toBeInTheDocument();
 });

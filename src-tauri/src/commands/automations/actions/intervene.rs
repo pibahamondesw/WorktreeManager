@@ -23,7 +23,7 @@ use super::super::scheduler::{is_active, recorded_request, Executor};
 use super::super::selector::{has_free_slot, items_due_a_slot};
 use super::super::store::events::{ItemState, ItemStatus, RunEvent, RunState};
 use super::super::store::{Actor, RunStore};
-use super::{blocking, now, operator, run_owner, valid_definition, AutomationEngine};
+use super::{archive, blocking, now, operator, run_owner, valid_definition, AutomationEngine};
 
 /// How long taking over a running item waits for its turn to stop.
 const TAKEOVER_WAIT: Duration = Duration::from_secs(30);
@@ -561,6 +561,7 @@ pub async fn automation_retry<R: Runtime>(
     blocking(move || {
         let store = RunStore::of(&app)?;
         let name = target.automation(&app, &store)?;
+        archive::ensure_unarchived(&store, &name)?;
         let current = definition::load_current_named(&app, &name)?.definition;
         let kept = |text: &str| definition::load_kept(&app, &name, text);
         let chosen = retry_definition(&store, current, &name, &target.run_id, definition, kept)?;

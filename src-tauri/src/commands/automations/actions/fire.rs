@@ -56,8 +56,9 @@ pub(super) struct Fired {
     pub now: Timestamp,
 }
 
-/// Claims the run for the trigger key and launches it, unless the key already fired. A paused
-/// automation records it skipped, as does `capacity` given the active runs.
+/// Claims the run for the trigger key and launches it, unless the key already fired or the
+/// automation is archived. A paused automation records it skipped, as does `capacity` given the
+/// active runs.
 pub(super) fn fire_trigger(
     store: &RunStore,
     executor: &dyn Executor,
@@ -67,6 +68,7 @@ pub(super) fn fire_trigger(
 ) -> Result<FiredRun, String> {
     let name = &definition.name;
     let writer = store.writer(name)?;
+    archive::ensure_unarchived(store, name)?;
     let active = active_runs(store, name)?;
     let run_id = match writer.claim(fired.trigger)? {
         Claim::Existing(run_id) => return existing(store, name, &run_id),

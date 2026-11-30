@@ -117,6 +117,20 @@ it("shows the first automation's detail, focused, and switches with the list", (
   expect(screen.getByRole("tabpanel", { name: /nightly/ })).toBeInTheDocument();
 });
 
+it("shows the first listed automation, or the first archived one when none is listed", () => {
+  const archived = summary("archived-campaign");
+  archived.entry.archived = { by: "user", at: "2026-10-30T12:00:00Z" };
+  render(<Harness automations={[archived, ...AUTOMATIONS]} />);
+  fireEvent.click(screen.getByRole("button", { name: "Open automations" }));
+  expect(screen.getByRole("heading", { name: "babysitter" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Archived automations (1)" })).toBeInTheDocument();
+  cleanup();
+
+  render(<Harness automations={[archived]} />);
+  fireEvent.click(screen.getByRole("button", { name: "Open automations" }));
+  expect(screen.getByRole("heading", { name: "archived-campaign" })).toBeInTheDocument();
+});
+
 it("opens an Inbox entry's conversation from the Inbox tab", () => {
   render(<Harness items={[ENTRY]} />);
   fireEvent.click(screen.getByRole("button", { name: "Open automations" }));

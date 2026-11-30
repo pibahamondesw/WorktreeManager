@@ -554,6 +554,23 @@ it("starts, pauses and resumes automations for the CLI", async () => {
     by: "cli",
     reason: null,
   });
+  await call("automation.archive", { name: "babysitter" });
+  expect(invokeCommand).toHaveBeenLastCalledWith("automation_archive", {
+    name: "babysitter",
+    by: "cli",
+    force: false,
+  });
+  await call("automation.archive", { name: "babysitter", force: true });
+  expect(invokeCommand).toHaveBeenLastCalledWith("automation_archive", {
+    name: "babysitter",
+    by: "cli",
+    force: true,
+  });
+  await call("automation.unarchive", { name: "babysitter" });
+  expect(invokeCommand).toHaveBeenLastCalledWith("automation_unarchive", {
+    name: "babysitter",
+    by: "cli",
+  });
   const calls = invokeCommand.mock.calls.length;
   for (const [method, params] of [
     ["automation.run", { name: "babysitter", payload: [1] }],
@@ -562,6 +579,7 @@ it("starts, pauses and resumes automations for the CLI", async () => {
     ["automation.fire", { name: "babysitter", key: "pr:7", payload: "{}" }],
     ["automation.pause", { name: "babysitter", reason: " " }],
     ["automation.resume", { name: "babysitter", test: true }],
+    ["automation.unarchive", { name: "babysitter", force: true }],
   ] as const)
     expect(await call(method, params)).toMatchObject({
       ok: false,

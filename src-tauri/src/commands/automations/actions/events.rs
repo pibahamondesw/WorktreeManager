@@ -63,7 +63,7 @@ pub struct EventRun {
     pub fired: FiredRun,
 }
 
-/// Fires every automation the event matches, except those whose own run caused it. One
+/// Fires every unarchived automation the event matches, except those whose own run caused it. One
 /// automation failing to fire is logged and does not stop the others.
 fn dispatch<'a>(
     store: &RunStore,
@@ -77,7 +77,8 @@ fn dispatch<'a>(
     check_payload(Some(&payload))?;
     let mut runs = Vec::new();
     for definition in definitions {
-        if !fires(definition, event) {
+        if !fires(definition, event) || archive::ensure_unarchived(store, &definition.name).is_err()
+        {
             continue;
         }
         let trigger = RunTrigger {

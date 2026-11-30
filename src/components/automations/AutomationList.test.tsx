@@ -69,3 +69,43 @@ it("selects and focuses automations with the arrow, Home and End keys", () => {
   fireEvent.keyDown(tab("babysitter"), { key: "Enter" });
   expect(tab("babysitter")).toHaveAttribute("aria-selected", "true");
 });
+
+it("lists archived automations apart, collapsed unless one is selected", () => {
+  const archived = summary("old-campaign", {
+    entry: {
+      ...summary("old-campaign").entry,
+      archived: { by: "user", at: "2026-10-30T12:00:00Z" },
+    },
+  });
+  const onSelect = vi.fn();
+  const { rerender } = render(
+    <AutomationList
+      automations={[...AUTOMATIONS, archived]}
+      selectedName="babysitter"
+      onSelect={onSelect}
+    />
+  );
+  expect(screen.queryByRole("tab", { name: /old-campaign/ })).not.toBeInTheDocument();
+  const header = screen.getByRole("button", { name: "Archived automations (1)" });
+  expect(header).toHaveAttribute("aria-expanded", "false");
+
+  fireEvent.click(header);
+  expect(header).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByRole("tablist", { name: "Archived automations" })).toBeInTheDocument();
+  expect(tab("old-campaign")).toHaveTextContent("Archived");
+  expect(tab("old-campaign")).toHaveAttribute("tabindex", "0");
+  fireEvent.click(tab("old-campaign"));
+  expect(onSelect).toHaveBeenCalledWith("old-campaign");
+
+  rerender(
+    <AutomationList
+      automations={[...AUTOMATIONS, archived]}
+      selectedName="old-campaign"
+      onSelect={onSelect}
+    />
+  );
+  fireEvent.click(header);
+  expect(header).toBeDisabled();
+  expect(tab("old-campaign")).toHaveAttribute("aria-selected", "true");
+  expect(tab("babysitter")).toHaveAttribute("tabindex", "0");
+});

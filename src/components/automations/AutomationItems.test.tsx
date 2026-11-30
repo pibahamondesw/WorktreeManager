@@ -350,3 +350,14 @@ it("refreshes the board while an item is active", async () => {
     vi.useRealTimers();
   }
 });
+
+it("hides the operator controls of an archived campaign", async () => {
+  answer({ automation_items_list: [] });
+  const archived = summary();
+  await renderDetail({
+    ...archived,
+    entry: { ...archived.entry, archived: { by: "user", at: "2026-10-30T12:00:00Z" } },
+  });
+  expect(screen.getByText("No items yet")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Next" })).not.toBeInTheDocument();
+});

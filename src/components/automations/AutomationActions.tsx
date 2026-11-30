@@ -5,10 +5,12 @@ import {
   pauseAutomation,
   resumeAutomation,
   startAutomationRun,
+  unarchiveAutomation,
 } from "../../services/automations";
 import { Button } from "../ui/Button";
+import { AutomationArchive } from "./AutomationArchive";
 
-type Action = "run" | "test" | "toggle";
+type Action = "run" | "test" | "toggle" | "unarchive";
 
 interface AutomationActionsProps {
   summary: AutomationSummary;
@@ -58,9 +60,30 @@ export function AutomationActions({ summary, onChanged }: AutomationActionsProps
   const neverEnabled = !state || state.pause_reason === "new";
   const toggleLabel = enabled ? "Pause" : neverEnabled ? "Enable" : "Resume";
 
+  if (entry.archived)
+    return (
+      <div className="flex flex-col items-end gap-1">
+        <Button
+          variant="primary"
+          className="h-7 px-3 text-xs"
+          loading={busy === "unarchive"}
+          title="List it again, still paused"
+          onClick={() =>
+            void act("unarchive", async () => {
+              await unarchiveAutomation(entry.name);
+              return null;
+            })
+          }
+        >
+          Unarchive
+        </Button>
+        {error && <p className="text-xs text-danger break-words select-text">{error}</p>}
+      </div>
+    );
+
   return (
     <div className="flex flex-col items-end gap-1">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         {entry.definition?.trigger.manual && (
           <Button
             variant="secondary"
@@ -91,6 +114,7 @@ export function AutomationActions({ summary, onChanged }: AutomationActionsProps
         >
           {toggleLabel}
         </Button>
+        <AutomationArchive name={entry.name} disabled={busy !== null} onArchived={onChanged} />
       </div>
       {message && <p className="text-xs text-text-muted select-text">{message}</p>}
       {error && <p className="text-xs text-danger break-words select-text">{error}</p>}

@@ -764,6 +764,7 @@ fn an_automation_that_cannot_fire_does_not_stop_the_others() {
     );
 }
 
+mod archive;
 mod cancel;
 mod intervene;
 

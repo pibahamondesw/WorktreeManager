@@ -438,6 +438,8 @@ export async function dispatchCliBridge(
       "automation.fire": ["name", "key", "payload"],
       "automation.pause": ["name", "reason"],
       "automation.resume": ["name", "reason"],
+      "automation.archive": ["name", "force"],
+      "automation.unarchive": ["name"],
       "automation.items": ["name"],
       "automation.next": ["name"],
       "automation.continuous": ["name"],
@@ -603,6 +605,19 @@ export async function dispatchCliBridge(
             reason: params.reason === undefined ? null : text(params.reason),
           }
         );
+        break;
+      case "automation.archive":
+        result = await invokeAutomations("automation_archive", {
+          name: text(params.name),
+          by: "cli",
+          force: params.force === true,
+        });
+        break;
+      case "automation.unarchive":
+        result = await invokeAutomations("automation_unarchive", {
+          name: text(params.name),
+          by: "cli",
+        });
         break;
       case "automation.items":
         result = await invokeAutomations("automation_items_list", { name: text(params.name) });

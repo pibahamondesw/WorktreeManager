@@ -74,6 +74,12 @@ automation fire <name> --key <trigger_key> [--payload <json|@file>]
 automation pause <name> [--reason <text>]
 automation resume <name> [--reason <text>]
                                      Resuming skips the slots missed while paused.
+automation archive <name> [--force]  Pauses it and hides it from the list; its
+                                     files stay and its runs stay readable. Refused
+                                     while runs are active or items in progress or
+                                     waiting; --force archives it even when other
+                                     automations mention its name.
+automation unarchive <name>          Lists it again, still paused.
 automation items <name>              Campaign items, the newest of each id.
 automation next <name>               Campaigns: grant one more item and start a
                                      selection pass; pending items keep going.
@@ -347,6 +353,8 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
         "automation.run" => (&["name"], false, &["payload", "test"]),
         "automation.fire" => (&["name"], false, &["key", "payload"]),
         "automation.pause" | "automation.resume" => (&["name"], false, &["reason"]),
+        "automation.archive" => (&["name"], false, &["force"]),
+        "automation.unarchive" => (&["name"], false, &[]),
         "automation.items"
         | "automation.next"
         | "automation.continuous"
@@ -420,7 +428,10 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
         return Err("Choose --keep-worktrees or --delete-worktrees".into());
     }
     for flag in ["force", "skipTeardown"] {
-        if params.contains_key(flag) && params.get("deleteWorktrees") != Some(&json!(true)) {
+        if method.ends_with(".delete")
+            && params.contains_key(flag)
+            && params.get("deleteWorktrees") != Some(&json!(true))
+        {
             return Err("--force and --skip-teardown require --delete-worktrees".into());
         }
     }
@@ -1395,6 +1406,22 @@ mod tests {
             resume.params,
             *json!({ "name": "babysitter" }).as_object().unwrap()
         );
+    }
+
+    #[test]
+    fn parses_automation_archiving() {
+        let archive = parse(&args("automation archive lint-sweep")).unwrap();
+        assert_eq!(archive.method, "automation.archive");
+        assert_eq!(
+            archive.params,
+            *json!({ "name": "lint-sweep" }).as_object().unwrap()
+        );
+        let forced = parse(&args("automation archive lint-sweep --force")).unwrap();
+        assert_eq!(forced.params["force"], true);
+        let unarchive = parse(&args("automation unarchive lint-sweep")).unwrap();
+        assert_eq!(unarchive.method, "automation.unarchive");
+        assert!(parse(&args("automation unarchive lint-sweep --force")).is_err());
+        assert!(parse(&args("automation archive")).is_err());
     }
 
     #[test]

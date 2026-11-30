@@ -6,6 +6,7 @@ const STATUS_DOT_CLASSES: Record<AutomationStatus, string> = {
   paused: "bg-text-muted",
   degraded: "bg-warning",
   active: "bg-success",
+  archived: "bg-text-muted/40",
 };
 
 export function AutomationStatusDot({ status }: { status: AutomationStatus }) {

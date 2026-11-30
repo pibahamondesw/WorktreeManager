@@ -17,6 +17,7 @@ A condensed v1 summary for authors. The contract, with every rule and default, i
 - Keys are `snake_case`; unknown keys are errors except `x-…`. Durations: `90s`, `45m`, `2h`, `7d`.
 - Templates (`{var}`, only in fields marked templated): `{automation}`, `{run.id}`, `{run.short_id}`, `{run.scheduled_for}`, `{item.id}`, `{item.version}`, `{item.title}`, `{item.data.<key>}`, `{tracker.issue}`, `{task.id}`, `{task.branch}`, `{pr.number}`, `{pr.url}`, and in steps `{steps.<id>.result…}`.
 - Machine state (enabled, runs, cursors, decisions) lives in app data, never in the file. A new automation starts paused.
+- Archive a finished automation with `wtm automation archive <name>` (`--force` when other automations mention it) and restore it with `unarchive`. Its folder stays in place and its runs stay readable; it is refused while runs are active or items are in progress, waiting or taken over, and no trigger, run or `call` reaches it while archived.
 
 ## Top-level fields
 

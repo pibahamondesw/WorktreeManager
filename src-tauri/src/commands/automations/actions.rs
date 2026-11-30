@@ -2,6 +2,7 @@
 //! resume it and cancel a run. Runs are claimed here and handed to the executor the scheduler
 //! also uses.
 
+pub mod archive;
 pub mod cancel;
 pub mod circleci;
 pub mod events;
@@ -66,6 +67,7 @@ pub fn start_run(
         payload => payload,
     };
     let writer = store.writer(name)?;
+    archive::ensure_unarchived(store, name)?;
     let active = active_runs(store, name)?;
     let kind = if test { "test" } else { "manual" };
     let trigger = RunTrigger {
@@ -246,6 +248,7 @@ pub fn resume(
     now: Timestamp,
 ) -> Result<AutomationState, String> {
     let writer = store.writer(&definition.name)?;
+    archive::ensure_unarchived(store, &definition.name)?;
     let mut state = store.state(&definition.name)?;
     if !state.enabled {
         reschedule(&mut state, &Automation::of(definition), now);
@@ -279,9 +282,11 @@ pub(super) fn valid_definition<R: Runtime>(
     app: &AppHandle<R>,
     name: &str,
 ) -> Result<AutomationDefinition, String> {
-    definition::load_current_named(app, name)?
+    let definition = definition::load_current_named(app, name)?
         .definition
-        .ok_or_else(|| format!("{name} has definition errors; fix them first"))
+        .ok_or_else(|| format!("{name} has definition errors; fix them first"))?;
+    archive::ensure_unarchived(&RunStore::of(app)?, name)?;
+    Ok(definition)
 }
 
 /// The engine pauses on its own; the app and the CLI act for the owner.
