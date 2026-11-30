@@ -246,7 +246,10 @@ export interface ChatInfo {
   sessionId: string;
   taskId: string;
   agent: AgentId;
-  /** The chat tab a user session runs in; absent for the main tab. */
+  /**
+   * The chat tab a user session runs in, absent for the main tab. An automation session keeps its
+   * conversation in this tab, `main` included, or apart from the tabs when it is absent.
+   */
   tab?: string;
   origin: ChatOrigin;
   status: ChatStatus;

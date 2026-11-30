@@ -1,0 +1,488 @@
+//! The chat tab an item's shared automation conversation is kept in, so the task shows it after
+//! its session ends, the run finishes or the app restarts: the tab that already keeps the
+//! conversation, else the main tab while it has no conversation with messages, else a new tab.
+//! An owner's chat waiting for input in the tab gives way, since the conversation goes on there.
+//! The tab's open lock is held while the session starts, so a pane or a hand-over opening the
+//! same tab finds it taken.
+use tauri::{AppHandle, Runtime};
+
+use super::conversations::ConversationStore;
+use super::headless::HeadlessRequest;
+use super::tabs::{self, announce, tab_store, ChatTab, MAIN_TAB};
+use super::{conversation_store, primary_folder, ChatRegistry, ChatSession, ChatStatus};
+use crate::commands::agents::permission::PermissionPolicy;
+use crate::commands::agents::Agents;
+
+/// A live session with no turn in progress and nothing to answer: stopping it loses nothing.
+fn waiting_for_input(session: &ChatSession) -> bool {
+    let shared = session.shared.lock().unwrap();
+    let snapshot = &shared.snapshot;
+    matches!(snapshot.status, ChatStatus::Starting | ChatStatus::Idle)
+        && snapshot.pending.is_empty()
+        && !snapshot.background_agents
+}
+
+/// A live session nobody has written to yet, whose conversation has nothing to keep.
+fn unused(session: &ChatSession) -> bool {
+    waiting_for_input(session) && session.shared.lock().unwrap().snapshot.items.is_empty()
+}
+
+impl ChatRegistry {
+    /// Starts an automation session whose conversation the task keeps in one of its chat tabs.
+    pub(crate) fn start_in_task_tab<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        task_id: &str,
+        agent: &str,
+        request: HeadlessRequest,
+        policy: PermissionPolicy,
+    ) -> Result<String, String> {
+        let store = tab_store(app)?;
+        let open = store.list(task_id, Some(agent))?;
+        let conversations = conversation_store(app)?;
+        let cwd = primary_folder(&request.folders)?;
+        let keeping = request.resume.as_deref().and_then(|conversation| {
+            open.iter().find(|tab| {
+                let slot = tabs::slot(agent, Some(&tab.id));
+                tab.agent == agent
+                    && conversations.get(task_id, &slot, &cwd).as_deref() == Some(conversation)
+            })
+        });
+        if let Some(tab) = keeping {
+            let slot = tabs::slot(agent, Some(&tab.id));
+            let lock = self.open_lock(&(task_id.to_string(), slot.clone()));
+            let _opening = lock.blocking_lock();
+            let free = !self.sessions.lock().unwrap().driven(task_id, &slot)
+                && self.stop_owner_chat(task_id, &slot, waiting_for_input);
+            let kept = free.then(|| tab.id.clone());
+            return self.start_automation(app, task_id, agent, kept, request, policy);
+        }
+        let main_lock = self.open_lock(&(task_id.to_string(), tabs::slot(agent, None)));
+        let main_opening = main_lock.blocking_lock();
+        if self.main_tab_free(app, &open, &conversations, task_id, agent, &cwd)
+            && self.stop_owner_chat(task_id, agent, unused)
+        {
+            let main = Some(MAIN_TAB.to_string());
+            return self.start_automation(app, task_id, agent, main, request, policy);
+        }
+        drop(main_opening);
+        let tab = store.open(task_id, agent, agent)?;
+        announce(app, task_id);
+        let lock = self.open_lock(&(task_id.to_string(), tabs::slot(agent, Some(&tab.id))));
+        let _opening = lock.blocking_lock();
+        let started =
+            self.start_automation(app, task_id, agent, Some(tab.id.clone()), request, policy);
+        if started.is_err() {
+            let _ = store.close(task_id, agent, &tab.id);
+            announce(app, task_id);
+        }
+        started
+    }
+
+    /// A live chat, the owner's or an automation's, runs in the slot.
+    pub(super) fn slot_in_use(&self, task_id: &str, slot: &str) -> bool {
+        let sessions = self.sessions.lock().unwrap();
+        let owned = sessions
+            .primary(task_id, slot)
+            .is_some_and(|(_, session)| session.status().is_live());
+        owned || sessions.driven(task_id, slot)
+    }
+
+    /// The main tab runs the agent, no automation keeps its conversation there, and neither its
+    /// live chat nor its remembered conversation has messages.
+    fn main_tab_free<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        open: &[ChatTab],
+        conversations: &ConversationStore,
+        task_id: &str,
+        agent: &str,
+        cwd: &str,
+    ) -> bool {
+        let runs_agent = open
+            .iter()
+            .any(|tab| tab.id == MAIN_TAB && tab.agent == agent);
+        let live_conversation = {
+            let sessions = self.sessions.lock().unwrap();
+            if !runs_agent || sessions.driven(task_id, agent) {
+                return false;
+            }
+            match sessions.primary(task_id, agent) {
+                Some((_, session)) if session.status().is_live() && !unused(session) => {
+                    return false
+                }
+                Some((_, session)) if session.status().is_live() => session.conversation(),
+                _ => None,
+            }
+        };
+        let Some(remembered) = conversations.entry(task_id, agent, cwd) else {
+            return true;
+        };
+        if live_conversation.as_ref() == Some(&remembered.conversation_id) {
+            return true;
+        }
+        Agents::of(app)
+            .get(agent)
+            .and_then(|adapter| {
+                adapter.history(cwd, &remembered.conversation_id, remembered.fork.as_ref())
+            })
+            .is_ok_and(|items| items.is_empty())
+    }
+
+    /// Stops the owner's live chat in the slot when it is `stoppable`; `false` when it is not.
+    fn stop_owner_chat(
+        &self,
+        task_id: &str,
+        slot: &str,
+        stoppable: fn(&ChatSession) -> bool,
+    ) -> bool {
+        let stopped = {
+            let mut sessions = self.sessions.lock().unwrap();
+            match sessions.primary(task_id, slot) {
+                Some((_, session)) if session.status().is_live() && !stoppable(session) => {
+                    return false
+                }
+                Some((_, session)) if session.status().is_live() => {
+                    sessions.remove_primary(task_id, slot)
+                }
+                _ => None,
+            }
+        };
+        if let Some(session) = stopped {
+            session.stop();
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use tauri::ipc::Channel;
+    use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
+    use tauri::Manager;
+
+    use super::super::conversations::Conversation;
+    use super::super::hand_over::{chat_hand_over, HandOver};
+    use super::super::tests::{insert_live_session, set_turn};
+    use super::super::{chat_open, OpenMode, AUTOMATION_DRIVES_TAB};
+    use super::*;
+    use crate::commands::agents::claude::Claude;
+    use crate::commands::login_shell::remember_availability;
+
+    const SILENT_CLAUDE: &str = "#!/bin/sh\nwhile IFS= read -r line; do :; done\n";
+
+    struct Fixture {
+        dir: PathBuf,
+        app: tauri::App<MockRuntime>,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("wm-automation-tabs-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(dir.join("worktree")).unwrap();
+            let dir = fs::canonicalize(&dir).unwrap();
+            let program = dir.join("claude");
+            fs::write(&program, SILENT_CLAUDE).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            let program = program.to_string_lossy().into_owned();
+            remember_availability(&program, true);
+            let agents =
+                Agents::with_adapters(vec![Arc::new(Claude::new(program, Some(dir.clone())))]);
+            let mut context = mock_context(noop_assets());
+            context.config_mut().identifier = dir.join("data").to_string_lossy().into_owned();
+            let app = mock_builder()
+                .manage(agents)
+                .manage(ChatRegistry::default())
+                .build(context)
+                .unwrap();
+            Self { dir, app }
+        }
+
+        fn cwd(&self) -> String {
+            self.dir.join("worktree").to_string_lossy().into_owned()
+        }
+
+        fn registry(&self) -> &ChatRegistry {
+            self.app.state::<ChatRegistry>().inner()
+        }
+
+        fn start(&self, agent: &str, resume: Option<&str>) -> Result<String, String> {
+            let request = HeadlessRequest {
+                folders: vec![self.cwd()],
+                resume: resume.map(String::from),
+                output_schema: None,
+                env: Vec::new(),
+                name: None,
+            };
+            self.registry().start_in_task_tab(
+                self.app.handle(),
+                "task",
+                agent,
+                request,
+                PermissionPolicy::Interactive,
+            )
+        }
+
+        fn tab_of(&self, session_id: &str) -> Option<String> {
+            let sessions = self.registry().sessions.lock().unwrap();
+            sessions.0[session_id].owner.tab.clone()
+        }
+
+        fn tabs(&self) -> Vec<ChatTab> {
+            tab_store(self.app.handle())
+                .unwrap()
+                .list("task", None)
+                .unwrap()
+        }
+
+        fn remembered(&self, slot: &str) -> Option<String> {
+            conversation_store(self.app.handle())
+                .unwrap()
+                .get("task", slot, &self.cwd())
+        }
+
+        fn remember(&self, slot: &str, conversation: &str) {
+            let conversation = Conversation {
+                conversation_id: conversation.into(),
+                cwd: self.cwd(),
+                fork: None,
+            };
+            conversation_store(self.app.handle())
+                .unwrap()
+                .remember("task", slot, conversation)
+                .unwrap();
+        }
+
+        fn write_transcript(&self, conversation: &str, text: &str) {
+            let encoded: String = self
+                .cwd()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect();
+            let dir = self.dir.join(".claude/projects").join(encoded);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(format!("{conversation}.jsonl")), text).unwrap();
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let registry = self.registry();
+            let ids: Vec<String> = registry
+                .sessions
+                .lock()
+                .unwrap()
+                .0
+                .keys()
+                .cloned()
+                .collect();
+            ids.iter().for_each(|id| registry.close(id));
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn a_new_conversation_is_kept_in_the_unused_main_tab() {
+        let fixture = Fixture::new();
+        let session_id = fixture.start("claude", None).unwrap();
+        let conversation = fixture.registry().conversation(&session_id);
+
+        assert_eq!(fixture.tab_of(&session_id).as_deref(), Some(MAIN_TAB));
+        assert!(conversation.is_some());
+        assert_eq!(fixture.remembered("claude"), conversation);
+        assert_eq!(fixture.tabs().len(), 1);
+        assert!(fixture.registry().slot_in_use("task", "claude"));
+    }
+
+    #[test]
+    fn a_main_tab_whose_conversation_has_no_messages_counts_as_unused() {
+        let fixture = Fixture::new();
+        fixture.remember("claude", "empty");
+        let session_id = fixture.start("claude", None).unwrap();
+
+        assert_eq!(fixture.tab_of(&session_id).as_deref(), Some(MAIN_TAB));
+    }
+
+    #[test]
+    fn a_main_tab_with_messages_sends_the_conversation_to_a_new_tab() {
+        let fixture = Fixture::new();
+        fixture.remember("claude", "owned");
+        fixture.write_transcript("owned", r#"{"type":"user","message":{"content":"Hello"}}"#);
+        let session_id = fixture.start("claude", None).unwrap();
+
+        let tabs = fixture.tabs();
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(fixture.tab_of(&session_id), Some(tabs[1].id.clone()));
+        assert_eq!(fixture.remembered("claude").as_deref(), Some("owned"));
+        assert_eq!(
+            fixture.remembered(&tabs::slot("claude", Some(&tabs[1].id))),
+            fixture.registry().conversation(&session_id)
+        );
+    }
+
+    #[test]
+    fn an_unused_live_main_chat_gives_way_to_the_automation() {
+        let fixture = Fixture::new();
+        insert_live_session(fixture.registry(), "task", "claude", Some("empty"));
+        fixture.remember("claude", "empty");
+        let session_id = fixture.start("claude", None).unwrap();
+
+        assert_eq!(fixture.tab_of(&session_id).as_deref(), Some(MAIN_TAB));
+        let sessions = fixture.registry().sessions.lock().unwrap();
+        assert!(sessions.primary("task", "claude").is_none());
+    }
+
+    #[test]
+    fn a_main_chat_in_use_keeps_its_tab() {
+        let fixture = Fixture::new();
+        insert_live_session(fixture.registry(), "task", "claude", None);
+        set_turn(fixture.registry(), "task", "claude", true);
+        let session_id = fixture.start("claude", None).unwrap();
+
+        assert_ne!(fixture.tab_of(&session_id).as_deref(), Some(MAIN_TAB));
+        let sessions = fixture.registry().sessions.lock().unwrap();
+        assert!(sessions.primary("task", "claude").is_some());
+    }
+
+    #[test]
+    fn a_main_chat_written_to_after_the_check_is_not_stopped() {
+        let fixture = Fixture::new();
+        insert_live_session(fixture.registry(), "task", "claude", None);
+        set_turn(fixture.registry(), "task", "claude", true);
+
+        assert!(!fixture.registry().stop_owner_chat("task", "claude", unused));
+        assert!(fixture.registry().stop_owner_chat("task", "codex", unused));
+    }
+
+    #[test]
+    fn an_automation_in_the_main_tab_keeps_it_taken() {
+        let fixture = Fixture::new();
+        let first = fixture.start("claude", None).unwrap();
+        let second = fixture.start("claude", None).unwrap();
+
+        assert_eq!(fixture.tab_of(&first).as_deref(), Some(MAIN_TAB));
+        assert_eq!(fixture.tab_of(&second), Some(fixture.tabs()[1].id.clone()));
+    }
+
+    #[test]
+    fn a_resumed_conversation_continues_in_the_tab_keeping_it() {
+        let fixture = Fixture::new();
+        fixture.remember("claude", "owned");
+        fixture.write_transcript("owned", r#"{"type":"user","message":{"content":"Hello"}}"#);
+        let first = fixture.start("claude", None).unwrap();
+        let tab = fixture.tab_of(&first).unwrap();
+        let conversation = fixture.registry().conversation(&first).unwrap();
+        fixture.write_transcript(&conversation, "");
+
+        let busy = fixture.start("claude", Some(&conversation)).unwrap();
+        assert_eq!(fixture.tab_of(&busy), None);
+        fixture.registry().close(&busy);
+        fixture.registry().close(&first);
+        let resumed = fixture.start("claude", Some(&conversation)).unwrap();
+
+        assert_eq!(fixture.tab_of(&resumed), Some(tab));
+        assert_eq!(fixture.tabs().len(), 2);
+    }
+
+    fn resume_beside_an_owner_chat(fixture: &Fixture, in_turn: bool) -> Option<String> {
+        let first = fixture.start("claude", None).unwrap();
+        let conversation = fixture.registry().conversation(&first).unwrap();
+        fixture.write_transcript(&conversation, "");
+        fixture.registry().close(&first);
+        insert_live_session(fixture.registry(), "task", "claude", Some(&conversation));
+        set_turn(fixture.registry(), "task", "claude", in_turn);
+        let resumed = fixture.start("claude", Some(&conversation)).unwrap();
+        fixture.tab_of(&resumed)
+    }
+
+    #[test]
+    fn an_owner_chat_waiting_for_input_gives_the_resumed_conversation_its_tab_back() {
+        let fixture = Fixture::new();
+
+        assert_eq!(
+            resume_beside_an_owner_chat(&fixture, false).as_deref(),
+            Some(MAIN_TAB)
+        );
+        let sessions = fixture.registry().sessions.lock().unwrap();
+        assert!(sessions.primary("task", "claude").is_none());
+    }
+
+    #[test]
+    fn an_owner_chat_in_a_turn_keeps_its_tab_and_the_resumed_conversation_runs_apart() {
+        let fixture = Fixture::new();
+
+        assert_eq!(resume_beside_an_owner_chat(&fixture, true), None);
+        let sessions = fixture.registry().sessions.lock().unwrap();
+        assert!(sessions.primary("task", "claude").is_some());
+    }
+
+    #[test]
+    fn a_new_tab_whose_session_fails_to_start_is_closed() {
+        let fixture = Fixture::new();
+        fixture.remember("codex", "owned");
+        tab_store(fixture.app.handle())
+            .unwrap()
+            .list("task", Some("codex"))
+            .unwrap();
+
+        assert_eq!(
+            fixture.start("codex", None),
+            Err("Unknown agent: codex".into())
+        );
+        assert_eq!(fixture.tabs().len(), 1);
+    }
+
+    #[test]
+    fn the_owner_cannot_open_a_chat_in_a_tab_an_automation_works_in() {
+        let fixture = Fixture::new();
+        fixture.start("claude", None).unwrap();
+        let opened = tauri::async_runtime::block_on(chat_open(
+            fixture.app.handle().clone(),
+            fixture.app.state(),
+            "task".into(),
+            "claude".into(),
+            vec![fixture.cwd()],
+            OpenMode::Attach,
+            None,
+            None,
+            None,
+            Channel::new(|_| Ok(())),
+            None,
+            None,
+        ));
+
+        assert_eq!(opened.err().as_deref(), Some(AUTOMATION_DRIVES_TAB));
+    }
+
+    #[test]
+    fn a_hand_over_to_a_tab_an_automation_works_in_is_refused() {
+        let fixture = Fixture::new();
+        fixture.start("claude", None).unwrap();
+        let request = HandOver {
+            task_id: "task".into(),
+            agent: "claude".into(),
+            folders: vec![fixture.cwd()],
+            model: None,
+            effort: None,
+            name: None,
+            message: "Hello".into(),
+            schema: None,
+            tab: Some(MAIN_TAB.into()),
+            main_agent: None,
+            parent: None,
+        };
+        let handed = tauri::async_runtime::block_on(chat_hand_over(
+            fixture.app.handle().clone(),
+            fixture.app.state(),
+            request,
+        ));
+
+        assert_eq!(handed.err().as_deref(), Some(AUTOMATION_DRIVES_TAB));
+    }
+}

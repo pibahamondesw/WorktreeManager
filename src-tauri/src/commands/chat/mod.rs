@@ -4,6 +4,7 @@
 //! attaching again returns a snapshot plus live events from the same generation. Separate from
 //! `terminal` on purpose — this layer speaks structured events, not a byte stream.
 
+mod automation_tabs;
 pub mod changes;
 mod checkpoint_git;
 mod checkpoints;
@@ -114,7 +115,8 @@ pub enum ChatOrigin {
 pub struct ChatOwner {
     task_id: String,
     agent: String,
-    /// The chat tab a user session runs in; none for the main tab and automation sessions.
+    /// The chat tab a user session runs in, none for the main tab. An automation session keeps
+    /// its conversation in this tab, `main` included, or apart from the tabs when it has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     tab: Option<String>,
     origin: ChatOrigin,
@@ -145,10 +147,18 @@ impl ChatOwner {
     /// main tab's being the legacy `task:agent` key; other sessions get their own so they never
     /// replace what a tab resumes.
     fn conversation_slot(&self, session_id: &str) -> String {
-        match self.origin {
-            ChatOrigin::User => tabs::slot(&self.agent, self.tab.as_deref()),
-            ChatOrigin::Automation => format!("{}#{session_id}", self.agent),
+        match (self.origin, &self.tab) {
+            (ChatOrigin::Automation, None) => format!("{}#{session_id}", self.agent),
+            (_, tab) => tabs::slot(&self.agent, tab.as_deref()),
         }
+    }
+
+    /// An automation session keeping its conversation in `slot` of the task.
+    fn drives(&self, task_id: &str, slot: &str) -> bool {
+        self.origin == ChatOrigin::Automation
+            && self.task_id == task_id
+            && self.tab.is_some()
+            && tabs::slot(&self.agent, self.tab.as_deref()) == slot
     }
 }
 
@@ -923,6 +933,13 @@ impl Sessions {
         self.0.get(session_id).map(|chat| &chat.session)
     }
 
+    /// A live automation session keeps its conversation in the slot.
+    fn driven(&self, task_id: &str, slot: &str) -> bool {
+        self.0
+            .values()
+            .any(|chat| chat.owner.drives(task_id, slot) && chat.session.status().is_live())
+    }
+
     fn sessions(&self) -> impl Iterator<Item = (&ChatOwner, &ChatSession)> {
         self.0.values().map(|chat| (&chat.owner, &chat.session))
     }
@@ -1378,6 +1395,9 @@ pub async fn chat_open<R: Runtime>(
     let key = (task_id.clone(), slot.clone());
     let open_lock = registry.open_lock(&key);
     let _opening = open_lock.lock().await;
+    if registry.sessions.lock().unwrap().driven(&task_id, &slot) {
+        return Err(AUTOMATION_DRIVES_TAB.into());
+    }
     let claim = registry
         .sessions
         .lock()
@@ -1466,6 +1486,8 @@ pub async fn chat_open<R: Runtime>(
 
 /// A side chat lives only as long as its session; it never resumes or starts over.
 const SIDE_CHAT_ENDED: &str = "This side chat has ended. Ask again with /btw.";
+const AUTOMATION_DRIVES_TAB: &str =
+    "An automation is working in this conversation; take it over to continue it";
 
 /// What a side chat opening fresh in `tab` knows of the conversation open in the `source` tab.
 fn aside_context(

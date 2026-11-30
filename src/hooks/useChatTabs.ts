@@ -52,9 +52,10 @@ async function loadTitles(
 }
 
 /**
- * A task's chat tabs with their titles and activity. They reload when the backend reports them
- * changed (another tab opened them, or `wtm task chat`) and when one of the task's chats settles,
- * since that is when a new conversation gets its id and title.
+ * A task's chat tabs with their titles and activity, an automation's in the tab keeping its
+ * conversation included. They reload when the backend reports them changed (another tab opened
+ * them, `wtm task chat` or an automation) and when one of the task's chats settles, since that is
+ * when a new conversation gets its id and title.
  */
 export function useChatTabs(taskId: string, mainAgent: AgentId, folders: string[]) {
   const [tabs, setTabs] = useState<ChatTab[] | null>(null);
@@ -88,7 +89,7 @@ export function useChatTabs(taskId: string, mainAgent: AgentId, folders: string[
     let disposed = false;
     const lastStatus = new Map<string, string>();
     const record = (chat: ChatInfo) => {
-      if (chat.taskId !== taskId || chat.origin === "automation") return false;
+      if (chat.taskId !== taskId || (chat.origin === "automation" && !chat.tab)) return false;
       const tab = chat.tab ?? MAIN_TAB;
       const settled = chat.status.kind === "idle" && lastStatus.get(tab) !== "idle";
       lastStatus.set(tab, chat.status.kind);
