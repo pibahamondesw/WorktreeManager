@@ -596,6 +596,82 @@ fn own_reactions_fire_once_their_first_poll_recorded_those_already_made() {
     assert!(harness.executed().is_empty());
 }
 
+const REACTED_BY_UBOB: &str = "trigger:
+  event:
+    - { source: slack, type: reaction.added, where: { emoji: eyes, user: UBOB } }
+";
+
+#[test]
+fn reactions_of_someone_else_alone_never_read_the_owners_reactions() {
+    let mut harness = Harness::new();
+    harness.scratch.define("watcher", REACTED_BY_UBOB);
+    harness.scratch.set_state("watcher", true, None);
+
+    assert_eq!(harness.poll(0), Vec::new());
+    assert_eq!(harness.slack.asked(), ["auth.test"]);
+    assert_eq!(harness.poll(60), Vec::new());
+    assert!(harness.slack.asked().is_empty());
+}
+
+#[test]
+fn owner_reactions_made_while_only_someone_elses_were_awaited_never_fire() {
+    let mut harness = Harness::new();
+    let owner = REACTED_BY_UBOB.replace("UBOB", "me");
+    harness.scratch.define("watcher", &owner);
+    harness.scratch.set_state("watcher", true, None);
+    assert_eq!(harness.poll(0), Vec::new());
+    assert_eq!(harness.scratch.cursor("watcher"), Some(seen(&[])));
+
+    harness.scratch.define("watcher", REACTED_BY_UBOB);
+    assert_eq!(harness.poll(60), Vec::new());
+    assert_eq!(
+        harness.scratch.cursor("watcher"),
+        Some(SlackCursor::default())
+    );
+
+    harness.reactions(json!([reacted(
+        "C0001",
+        90,
+        json!([{ "name": "eyes", "users": [ME] }])
+    )]));
+    harness.scratch.define("watcher", &owner);
+    assert_eq!(harness.poll(120), Vec::new());
+    let made = format!("C0001:{}:eyes", ts(90));
+    assert_eq!(harness.scratch.cursor("watcher"), Some(seen(&[&made])));
+}
+
+fn reads_the_owners_reactions(user: &str) -> bool {
+    let mut harness = Harness::new();
+    harness
+        .scratch
+        .define("watcher", &REACTED_BY_UBOB.replace("UBOB", user));
+    harness.scratch.set_state("watcher", true, None);
+    harness.poll(0);
+    harness.poll(60);
+    harness
+        .slack
+        .asked()
+        .iter()
+        .filter(|call| call.starts_with("reactions.list"))
+        .count()
+        == 2
+}
+
+#[test]
+fn reactions_of_the_owner_by_alias_are_read() {
+    assert!(reads_the_owners_reactions("me"));
+}
+
+#[test]
+fn reactions_of_the_owner_by_id_are_read() {
+    assert!(reads_the_owners_reactions(ME));
+}
+
+#[test]
+fn reactions_of_anyone_are_read() {
+    assert!(reads_the_owners_reactions("any"));
+}
+
 #[test]
 fn reactions_are_read_until_a_page_brings_nothing_new() {
     let slack = Arc::new(FakeSlack::default());
