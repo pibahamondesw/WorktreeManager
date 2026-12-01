@@ -1,6 +1,6 @@
 //! `trigger.event` entries with `source: slack`: a message posted in a followed channel, with the
-//! author, thread position and text it must have, or a reaction the owner added, with its emoji
-//! and channel.
+//! author, thread position and text it must have, a message that mentions the owner, with its
+//! channel, author and text, or a reaction the owner added, with its emoji and channel.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -17,11 +17,11 @@ pub const OWNER: &str = "me";
 pub struct SlackEventTrigger {
     #[serde(rename = "type")]
     pub kind: SlackEventKind,
-    /// A channel id such as `C0123456789`; required for messages, any channel for reactions.
+    /// A channel id such as `C0123456789`; required for posted messages, any channel otherwise.
     pub channel: Option<String>,
     /// Messages only: the user or bot id that posted it; `None` is anyone but the owner.
     pub author: Option<String>,
-    /// Messages only.
+    /// Messages only; mentions match any position.
     pub thread: SlackThread,
     /// Messages only: text the message contains, case-insensitive.
     pub text: Option<String>,
@@ -33,12 +33,15 @@ pub struct SlackEventTrigger {
 pub enum SlackEventKind {
     #[serde(rename = "message.posted")]
     MessagePosted,
+    #[serde(rename = "message.mentioned")]
+    MessageMentioned,
     #[serde(rename = "reaction.added")]
     ReactionAdded,
 }
 
-const SLACK_EVENT_KINDS: [(&str, SlackEventKind); 2] = [
+const SLACK_EVENT_KINDS: [(&str, SlackEventKind); 3] = [
     ("message.posted", SlackEventKind::MessagePosted),
+    ("message.mentioned", SlackEventKind::MessageMentioned),
     ("reaction.added", SlackEventKind::ReactionAdded),
 ];
 
@@ -87,10 +90,13 @@ pub(super) fn slack_event_trigger(
     let kind = fields.require(report, "type", |report, value, field| {
         choice(report, value, field, &SLACK_EVENT_KINDS)
     });
+    let parse_where =
+        |report: &mut Report, value: &Value, field: &str| conditions(report, kind?, value, field);
     let conditions = match kind {
-        Some(kind) => fields.require(report, "where", |report, value, field| {
-            conditions(report, kind, value, field)
-        }),
+        Some(SlackEventKind::MessageMentioned) => {
+            fields.or(report, "where", mention_conditions_default(), parse_where)
+        }
+        Some(_) => fields.require(report, "where", parse_where),
         None => {
             fields.get("where");
             None
@@ -118,6 +124,7 @@ fn conditions(
     let mut fields = Fields::of(report, value, field)?;
     let conditions = match kind {
         SlackEventKind::MessagePosted => message_conditions(report, &mut fields),
+        SlackEventKind::MessageMentioned => mention_conditions(report, &mut fields),
         SlackEventKind::ReactionAdded => reaction_conditions(report, &mut fields),
     };
     fields.finish(report);
@@ -141,6 +148,25 @@ fn message_conditions(report: &mut Report, fields: &mut Fields) -> Option<Condit
         text: text?,
         emoji: None,
     })
+}
+
+fn mention_conditions(report: &mut Report, fields: &mut Fields) -> Option<Conditions> {
+    let channel = fields.optional(report, "channel", channel);
+    let author = fields.optional(report, "author", author);
+    let text = fields.optional(report, "text", text);
+    Some(Conditions {
+        channel: channel?,
+        author: author?,
+        text: text?,
+        ..mention_conditions_default()
+    })
+}
+
+fn mention_conditions_default() -> Conditions {
+    Conditions {
+        thread: SlackThread::Any,
+        ..Conditions::default()
+    }
 }
 
 fn reaction_conditions(report: &mut Report, fields: &mut Fields) -> Option<Conditions> {
