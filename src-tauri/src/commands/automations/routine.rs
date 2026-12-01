@@ -36,7 +36,7 @@ use serde_json::Value;
 use super::command::{CommandContext, CommandExecutor};
 use super::definition::{
     AgentSettings, AgentStep, Authorization, AutomationDefinition, Capacity, Effect, ItemSource,
-    Step, StepKind, StepTask, Target, TaskMode, Verb,
+    Step, StepKind, StepTask, Target, TaskMode,
 };
 use super::instants::rfc3339;
 use super::outputs::attempt_result;
@@ -1501,26 +1501,8 @@ fn granted(authorization: &Authorization) -> Vec<Grant> {
         .allow
         .iter()
         .filter(|verb| !authorization.deny.contains(verb))
-        .filter_map(|verb| grant_of(*verb))
+        .filter_map(|verb| verb.grant())
         .collect()
-}
-
-fn grant_of(verb: Verb) -> Option<Grant> {
-    match verb {
-        Verb::Commit => Some(Grant::Commit),
-        Verb::Push => Some(Grant::Push),
-        Verb::PrCreate => Some(Grant::PrCreate),
-        Verb::PrUpdate => Some(Grant::PrUpdate),
-        Verb::PrComment => Some(Grant::PrComment),
-        Verb::PrReply => Some(Grant::PrReply),
-        Verb::PrReady => Some(Grant::PrReady),
-        Verb::ForcePush
-        | Verb::LinearWrite
-        | Verb::TaskCreate
-        | Verb::TaskDelete
-        | Verb::TaskLog
-        | Verb::ChatOpen => None,
-    }
 }
 
 /// The run's deadline counts from when it fired.

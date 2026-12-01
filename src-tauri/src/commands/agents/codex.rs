@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::permission::{PermissionMode, PermissionPolicy};
+use super::permission::{PermissionMode, PermissionPolicy, UnattendedPolicy, UnenforcedRules};
 use super::{
     AgentAdapter, AgentCapabilities, ChatRequest, ConversationFork, ForkMethod, LaunchContext,
     LaunchSpec,
@@ -264,12 +264,12 @@ impl AgentAdapter for Codex {
 }
 
 /// Codex takes no per-tool rules at launch, so an unattended policy that lists any is refused
-/// rather than run with rules it would ignore.
+/// rather than run with rules it would ignore, unless the policy accepts ignoring them.
 fn permission_config(policy: &PermissionPolicy) -> Result<&'static [&'static str], String> {
     match policy {
         PermissionPolicy::Interactive => Ok(&[]),
         PermissionPolicy::Unattended(policy)
-            if policy.allow.is_empty() && policy.deny.is_empty() && policy.grants.is_empty() =>
+            if policy.unenforced_rules == UnenforcedRules::Ignore || !has_rules(policy) =>
         {
             Ok(if policy.read_only {
                 &READ_ONLY_CONFIG
@@ -281,6 +281,10 @@ fn permission_config(policy: &PermissionPolicy) -> Result<&'static [&'static str
             Err("Codex cannot apply allow or deny tool rules to an unattended session".into())
         }
     }
+}
+
+fn has_rules(policy: &UnattendedPolicy) -> bool {
+    !policy.allow.is_empty() || !policy.deny.is_empty() || !policy.grants.is_empty()
 }
 
 fn is_read_only(policy: &PermissionPolicy) -> bool {
@@ -368,7 +372,7 @@ fn threads(result: &Value, current: Option<&str>) -> Vec<SessionSummary> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::agents::permission::{Grant, UnattendedPolicy};
+    use crate::commands::agents::permission::Grant;
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("wtm-codex-{}-{name}", std::process::id()));
@@ -572,6 +576,19 @@ mod tests {
                 Some("Codex cannot apply allow or deny tool rules to an unattended session".into())
             );
         }
+    }
+
+    #[test]
+    fn ignored_tool_rules_run_in_the_workspace_sandbox_without_them() {
+        let codex = Codex::new("true", None, None);
+        let policy = PermissionPolicy::Unattended(UnattendedPolicy {
+            deny: vec!["Bash(gh pr merge *)".to_string()],
+            grants: vec![Grant::Push],
+            unenforced_rules: UnenforcedRules::Ignore,
+            ..Default::default()
+        });
+        let launch = codex.chat_launch(chat_request(policy)).unwrap();
+        assert!(launch_args(&launch).ends_with(&UNATTENDED_CONFIG.map(String::from)));
     }
 
     #[test]

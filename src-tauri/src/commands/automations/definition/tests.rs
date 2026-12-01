@@ -5,7 +5,10 @@ use serde_json::{json, Value};
 
 use super::fields::{duration_secs, is_step_id, string_list, template, Fields, Report};
 use super::*;
-use crate::commands::agents::{permission::PermissionMode, AgentCapabilities, AgentDescriptor};
+use crate::commands::agents::{
+    permission::{PermissionMode, UnenforcedRules},
+    AgentCapabilities, AgentDescriptor,
+};
 
 mod call;
 mod defined_item;
@@ -228,7 +231,8 @@ fn minimal_routine_fills_every_default() {
                 "allow": [],
                 "deny": [],
                 "pendingTimeoutSecs": 600,
-                "pendingDefault": "deny"
+                "pendingDefault": "deny",
+                "unenforcedRules": "refuse"
             }
         })
     );
@@ -885,7 +889,8 @@ fn step_agents_override_the_top_level_agent() {
                 "allow": ["Bash(make:*)"],
                 "deny": ["WebFetch"],
                 "pendingTimeoutSecs": 300,
-                "pendingDefault": "allow"
+                "pendingDefault": "allow",
+                "unenforcedRules": "refuse"
             }
         })
     );
@@ -1763,7 +1768,7 @@ fn agents_without_tool_rules_reject_rules_and_granted_verbs() {
             &sandboxed("authorization: { allow: [commit] }\n"),
             "authorization.allow"
         ),
-        "sandboxed lacks the tool_rules capability step main needs to enforce these verbs"
+        "sandboxed lacks the tool_rules capability step main needs to enforce these verbs; set permission.unenforced_rules: ignore to run it with only the instructions to limit it"
     );
     assert_eq!(
         message(
@@ -1772,7 +1777,7 @@ fn agents_without_tool_rules_reject_rules_and_granted_verbs() {
             ),
             "authorization.allow"
         ),
-        "sandboxed lacks the tool_rules capability step review needs to enforce these verbs"
+        "sandboxed lacks the tool_rules capability step review needs to enforce these verbs; set permission.unenforced_rules: ignore to run it with only the instructions to limit it"
     );
     assert_eq!(
         message(
@@ -1782,7 +1787,87 @@ fn agents_without_tool_rules_reject_rules_and_granted_verbs() {
             ),
             "agent"
         ),
-        "sandboxed lacks the tool_rules capability this step needs"
+        "sandboxed lacks the tool_rules capability this step needs; set permission.unenforced_rules: ignore to run it with only the instructions to limit it"
+    );
+}
+
+fn ignoring_unenforced_rules(extra: &str) -> String {
+    routine(extra).replace(
+        "{ id: claude }",
+        "{ id: sandboxed, permission: { unenforced_rules: ignore } }",
+    )
+}
+
+fn warnings(entry: &AutomationEntry) -> Vec<(&str, &str)> {
+    entry
+        .warnings
+        .iter()
+        .map(|issue| (issue.field.as_str(), issue.message.as_str()))
+        .collect()
+}
+
+#[test]
+fn agents_without_tool_rules_run_granted_verbs_when_the_owner_ignores_their_rules() {
+    let entry = load(&ignoring_unenforced_rules(
+        "authorization: { allow: [commit, push, pr_create, pr_ready], deny: [pr_ready] }\n",
+    ));
+    assert_eq!(entry.errors, Vec::new());
+    assert_eq!(
+        warnings(&entry),
+        [(
+            "authorization.allow",
+            "sandboxed cannot apply tool rules: step main runs without the denials of merge, no_verify, force pushes, pr_update, pr_comment, pr_reply, pr_ready"
+        )]
+    );
+    let definition = entry.definition.unwrap();
+    let StepKind::Agent(step) = &only_step(&definition).kind else {
+        panic!("expected an agent step");
+    };
+    assert_eq!(
+        step.agent.permission.unenforced_rules,
+        UnenforcedRules::Ignore
+    );
+}
+
+#[test]
+fn agents_without_tool_rules_run_their_own_rules_when_the_owner_ignores_them() {
+    let entry = load(&ignoring_unenforced_rules("").replace(
+        "unenforced_rules: ignore",
+        "unenforced_rules: ignore, allow: [WebFetch], deny: [Edit]",
+    ));
+    assert_eq!(entry.errors, Vec::new());
+    assert_eq!(
+        warnings(&entry),
+        [(
+            "agent.permission",
+            "sandboxed cannot apply tool rules: it runs without WebFetch, Edit"
+        )]
+    );
+}
+
+#[test]
+fn agents_with_tool_rules_apply_them_even_when_the_owner_would_ignore_them() {
+    let entry = load(&routine("authorization: { allow: [commit] }\n").replace(
+        "{ id: claude }",
+        "{ id: claude, permission: { unenforced_rules: ignore, deny: [Edit] } }",
+    ));
+    assert_eq!(entry.errors, Vec::new());
+    assert_eq!(entry.warnings, Vec::new());
+}
+
+#[test]
+fn ignoring_unenforced_rules_keeps_publish_effects_behind_their_verbs() {
+    let frontmatter = ignoring_unenforced_rules(
+        "steps:\n  - id: work\n    agent: {}\n  - id: ship\n    publish: [git.push]\n",
+    );
+    assert_eq!(
+        message(&frontmatter, "steps[1].publish"),
+        "git.push needs push in authorization.allow"
+    );
+    assert_issue(
+        &ignoring_unenforced_rules("").replace("ignore", "maybe"),
+        "agent.permission.unenforced_rules",
+        IssueKind::Invalid,
     );
 }
 

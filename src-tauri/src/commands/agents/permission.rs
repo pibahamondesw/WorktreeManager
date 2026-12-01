@@ -67,6 +67,17 @@ pub enum UnattendedMode {
     Strict,
 }
 
+/// What an agent without per-session tool rules does with the rules it cannot apply.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UnenforcedRules {
+    /// The session is refused rather than run without them.
+    #[default]
+    Refuse,
+    /// The session runs without them; the owner accepted that the instructions alone limit it.
+    Ignore,
+}
+
 /// Agent-native tool rules: `allow` runs without asking, `deny` never runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,6 +88,7 @@ pub struct UnattendedPolicy {
     #[serde(rename = "pendingTimeoutSecs", serialize_with = "whole_seconds")]
     pub pending_timeout: Duration,
     pub pending_default: PendingDefault,
+    pub unenforced_rules: UnenforcedRules,
     /// Set per session by the engine, never by a definition's `permission`.
     #[serde(skip)]
     pub grants: Vec<Grant>,
@@ -97,6 +109,7 @@ impl Default for UnattendedPolicy {
             deny: Vec::new(),
             pending_timeout: DEFAULT_PENDING_TIMEOUT,
             pending_default: PendingDefault::default(),
+            unenforced_rules: UnenforcedRules::default(),
             grants: Vec::new(),
             read_only: false,
         }
@@ -177,7 +190,8 @@ mod tests {
                 "allow": [],
                 "deny": [],
                 "pendingTimeoutSecs": 600,
-                "pendingDefault": "deny"
+                "pendingDefault": "deny",
+                "unenforcedRules": "refuse"
             })
         );
     }

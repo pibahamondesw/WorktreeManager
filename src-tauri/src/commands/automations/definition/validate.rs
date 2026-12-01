@@ -31,7 +31,7 @@ use super::{
     ValuedPool, Verb, WaitStep, WorkspaceRef, APP_EVENT_KINDS,
 };
 use crate::commands::agents::permission::{
-    PendingDefault, PermissionMode, UnattendedMode, UnattendedPolicy,
+    PendingDefault, PermissionMode, UnattendedMode, UnattendedPolicy, UnenforcedRules,
 };
 use crate::commands::agents::{AgentCapabilities, AgentDescriptor};
 use crate::commands::automations::instants::iana_zone;
@@ -875,6 +875,22 @@ fn permission(report: &mut Report, value: &Value, field: &str) -> Option<Unatten
             )
         },
     );
+    let unenforced_rules = fields.or(
+        report,
+        "unenforced_rules",
+        defaults.unenforced_rules,
+        |report, value, field| {
+            choice(
+                report,
+                value,
+                field,
+                &[
+                    ("refuse", UnenforcedRules::Refuse),
+                    ("ignore", UnenforcedRules::Ignore),
+                ],
+            )
+        },
+    );
     fields.finish(report);
     Some(UnattendedPolicy {
         mode: mode?,
@@ -882,6 +898,7 @@ fn permission(report: &mut Report, value: &Value, field: &str) -> Option<Unatten
         deny: deny?,
         pending_timeout: pending_timeout?,
         pending_default: pending_default?,
+        unenforced_rules: unenforced_rules?,
         ..defaults
     })
 }
@@ -941,12 +958,33 @@ fn resolve_agent(
     }
     let missing = missing_capabilities(agent, &settings);
     for capability in &missing {
+        let hint = if *capability == "tool_rules" {
+            UNENFORCED_RULES_HINT
+        } else {
+            ""
+        };
         report.error(
             IssueKind::Capability,
             field,
             format!(
-                "{} lacks the {capability} capability this step needs",
+                "{} lacks the {capability} capability this step needs{hint}",
                 agent.label
+            ),
+        );
+    }
+    if ignores_tool_rules(agent, &settings.permission) && has_tool_rules(&settings.permission) {
+        let rules = [
+            &settings.permission.allow[..],
+            &settings.permission.deny[..],
+        ]
+        .concat();
+        report.warning(
+            IssueKind::Capability,
+            &join(field, "permission"),
+            format!(
+                "{} cannot apply tool rules: it runs without {}",
+                agent.label,
+                rules.join(", ")
             ),
         );
     }
@@ -969,7 +1007,9 @@ fn missing_capabilities(agent: &AgentDescriptor, settings: &AgentSettings) -> Ve
             "permission_modes",
         ),
         (
-            has_tool_rules(&settings.permission) && !capabilities.tool_rules,
+            has_tool_rules(&settings.permission)
+                && !capabilities.tool_rules
+                && !ignores_tool_rules(agent, &settings.permission),
             "tool_rules",
         ),
     ]
@@ -980,6 +1020,10 @@ fn missing_capabilities(agent: &AgentDescriptor, settings: &AgentSettings) -> Ve
 
 fn has_tool_rules(policy: &UnattendedPolicy) -> bool {
     !policy.allow.is_empty() || !policy.deny.is_empty()
+}
+
+fn ignores_tool_rules(agent: &AgentDescriptor, policy: &UnattendedPolicy) -> bool {
+    !agent.capabilities.tool_rules && policy.unenforced_rules == UnenforcedRules::Ignore
 }
 
 /// Allowed verbs become tool rules of every agent step, so each step's agent must enforce them.
@@ -1000,17 +1044,47 @@ fn check_enforceable_grants(
             .agents
             .iter()
             .find(|agent| agent.id == agent_step.agent.id);
-        if let Some(agent) = agent.filter(|agent| !agent.capabilities.tool_rules) {
+        let Some(agent) = agent.filter(|agent| !agent.capabilities.tool_rules) else {
+            continue;
+        };
+        if ignores_tool_rules(agent, &agent_step.agent.permission) {
+            report.warning(
+                IssueKind::Capability,
+                "authorization.allow",
+                format!(
+                    "{} cannot apply tool rules: step {} runs without the denials of {}",
+                    agent.label,
+                    step.id,
+                    unenforced_denials(authorization).join(", ")
+                ),
+            );
+        } else {
             report.error(
                 IssueKind::Capability,
                 "authorization.allow",
                 format!(
-                    "{} lacks the tool_rules capability step {} needs to enforce these verbs",
+                    "{} lacks the tool_rules capability step {} needs to enforce these verbs{UNENFORCED_RULES_HINT}",
                     agent.label, step.id
                 ),
             );
         }
     }
+}
+
+const UNENFORCED_RULES_HINT: &str =
+    "; set permission.unenforced_rules: ignore to run it with only the instructions to limit it";
+
+/// What the tool rules derived from `authorization` deny besides the verbs not granted.
+fn unenforced_denials(authorization: &Authorization) -> Vec<&'static str> {
+    let ungranted = Verb::ALL
+        .into_iter()
+        .filter(|verb| verb.grant().is_some())
+        .filter(|verb| !authorization.allow.contains(verb) || authorization.deny.contains(verb))
+        .map(Verb::name);
+    ["merge", "no_verify", "force pushes"]
+        .into_iter()
+        .chain(ungranted)
+        .collect()
 }
 
 fn implicit_steps(report: &mut Report, scope: &Scope) -> Option<Vec<Step>> {

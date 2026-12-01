@@ -10,6 +10,7 @@ use super::*;
 use crate::commands::agents::permission::{Grant, PermissionMode, UnattendedMode};
 use crate::commands::agents::{AgentCapabilities, AgentDescriptor};
 use crate::commands::automations::command::CommandContext;
+use crate::commands::automations::definition::Verb;
 use crate::commands::automations::definition::{
     self, load_named, Capacity, Environment, Step, Transition, WaitStep,
 };
@@ -1179,7 +1180,7 @@ fn only_git_and_github_verbs_reach_agents_as_grants() {
         Verb::TaskLog,
     ]
     .into_iter()
-    .filter_map(grant_of)
+    .filter_map(Verb::grant)
     .collect();
     assert_eq!(grants, Grant::ALL);
 }
