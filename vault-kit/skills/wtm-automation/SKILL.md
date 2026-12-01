@@ -11,7 +11,7 @@ An automation is a folder `~/.worktreemanager/automations/<name>/` with an `AUTO
 
 Ask only what the conversation does not already answer, in one message:
 
-1. **Trigger:** by hand, a schedule (cron and timezone), an app, Linear, GitHub or CircleCI event, or `wtm automation fire`.
+1. **Trigger:** by hand, a schedule (cron and timezone), an app, Linear, GitHub, CircleCI or Slack event (Slack needs the user token in Settings > Slack), or `wtm automation fire`.
 2. **Where:** workspace and repositories (`wtm workspace list`), and whether it works in a new task per run, a task per item or an existing task.
 3. **Steps:** what the agent does, which deterministic commands verify it, and what needs a human approval or a wait.
 4. **Publishes:** push, PRs, PR comments, Linear issues or states, task logs or task deletion. Nothing by default.

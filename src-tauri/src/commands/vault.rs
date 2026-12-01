@@ -229,6 +229,10 @@ const SUPERSEDED_SUPPORT_FILES: &[SupersededFile] = &[
         rel_path: "skills/wtm-automation/SKILL.md",
         previous: include_str!("superseded_vault_files/wtm-automation-SKILL.md"),
     },
+    SupersededFile {
+        rel_path: "skills/wtm-automation/SKILL.md",
+        previous: include_str!("superseded_vault_files/wtm-automation-templates-SKILL.md"),
+    },
 ];
 
 const GUIDE_SECTIONS: &[GuideSection] = &[
@@ -251,15 +255,12 @@ const GUIDE_SECTIONS: &[GuideSection] = &[
 ];
 
 fn update_unedited_support_file(path: &Path, file: &VaultFile) -> Result<(), String> {
-    let Some(superseded) = SUPERSEDED_SUPPORT_FILES
-        .iter()
-        .find(|superseded| superseded.rel_path == file.rel_path)
-    else {
+    let installed = fs::read_to_string(path).ok();
+    let Some(superseded) = SUPERSEDED_SUPPORT_FILES.iter().find(|superseded| {
+        superseded.rel_path == file.rel_path && installed.as_deref() == Some(superseded.previous)
+    }) else {
         return Ok(());
     };
-    if fs::read_to_string(path).ok().as_deref() != Some(superseded.previous) {
-        return Ok(());
-    }
     UserFile::new(path)
         .unchanged_from(superseded.previous)
         .replace(file.contents)
@@ -887,6 +888,22 @@ mod tests {
         assert_eq!(
             fs::read_to_string(root.join("skills/wtm-automation/templates.md")).unwrap(),
             support_file_contents("skills/wtm-automation/templates.md")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn upgrade_updates_an_unedited_automation_skill_from_its_templates_release() {
+        let root = temp_dir("automation-skill-templates-unedited");
+        let skill = root.join("skills/wtm-automation/SKILL.md");
+        fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        fs::write(&skill, SUPERSEDED_SUPPORT_FILES[2].previous).unwrap();
+
+        ensure_task_note_support(&root).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(skill).unwrap(),
+            support_file_contents("skills/wtm-automation/SKILL.md")
         );
         fs::remove_dir_all(root).unwrap();
     }
