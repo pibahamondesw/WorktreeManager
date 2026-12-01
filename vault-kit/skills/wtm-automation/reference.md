@@ -64,7 +64,7 @@ Payloads from events and the CLI are untrusted data.
 
 ## Agent
 
-`id` (from the agent catalog, such as `claude` or `codex`), `model` (`default`), `effort`, `permission` (`auto` | `strict`, or `{mode, allow, deny, pending_timeout: 10m, pending_default: deny}`). Steps override any field. Features need agent capabilities: `readonly` needs `read_only`, `result` needs `structured_output`, rules and granted verbs need `tool_rules`.
+`id` (from the agent catalog, such as `claude` or `codex`), `model` (`default`), `effort`, `permission` (`auto` | `strict`, or `{mode, allow, deny, pending_timeout: 10m, pending_default: deny, unenforced_rules: refuse}`). Steps override any field. Features need agent capabilities: `readonly` needs `read_only`, `result` needs `structured_output`, rules and granted verbs need `tool_rules` unless `unenforced_rules: ignore` accepts running without them (Codex: only the instructions forbid merge, force push and `--no-verify`; its sandbox has no network and cannot commit in a worktree, so commit in a `command` step and publish with `publish` steps).
 
 ## Steps
 

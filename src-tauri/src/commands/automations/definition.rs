@@ -27,7 +27,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager, Runtime};
 
-use crate::commands::agents::permission::UnattendedPolicy;
+use crate::commands::agents::permission::{Grant, UnattendedPolicy};
 use crate::commands::agents::{AgentDescriptor, Agents};
 use crate::commands::automations::store::{Archived, RunStore};
 pub use circleci_trigger::{CircleciEventKind, CircleciEventTrigger, OWNER as CIRCLECI_OWNER};
@@ -725,6 +725,25 @@ impl Verb {
         Self::TaskLog,
         Self::ChatOpen,
     ];
+
+    /// The grant agent steps receive for the verb; engine-only verbs have none.
+    pub const fn grant(self) -> Option<Grant> {
+        match self {
+            Self::Commit => Some(Grant::Commit),
+            Self::Push => Some(Grant::Push),
+            Self::PrCreate => Some(Grant::PrCreate),
+            Self::PrUpdate => Some(Grant::PrUpdate),
+            Self::PrComment => Some(Grant::PrComment),
+            Self::PrReply => Some(Grant::PrReply),
+            Self::PrReady => Some(Grant::PrReady),
+            Self::ForcePush
+            | Self::LinearWrite
+            | Self::TaskCreate
+            | Self::TaskDelete
+            | Self::TaskLog
+            | Self::ChatOpen => None,
+        }
+    }
 
     /// The name definitions use.
     pub const fn name(self) -> &'static str {
