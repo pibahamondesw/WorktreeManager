@@ -2,8 +2,8 @@
 //! fire the automations whose `event` triggers match them. With an app-level token, Slack pushes
 //! them through Socket Mode as they happen. Slack is also polled with the owner's user token for
 //! each channel an enabled automation follows, for the owner's mentions and for the owner's
-//! reactions when one listens to them: once a minute, or every 15 minutes while the socket brings
-//! events, backing off after failures as the other polled triggers do. Both ways share the
+//! reactions when a trigger can match them: once a minute, or every 15 minutes while the socket
+//! brings events, backing off after failures as the other polled triggers do. Both ways share the
 //! matching and the trigger keys, so an event read by both fires once. Each automation keeps, per
 //! channel and for mentions, the Slack timestamp after which polled messages are new, and the
 //! owner's latest reactions it has seen: the first poll after it is enabled only records them, and
@@ -110,8 +110,16 @@ impl Listener<'_> {
         })
     }
 
-    fn reacts(&self) -> bool {
-        self.listens_to(SlackEventKind::ReactionAdded)
+    /// Whether a reaction trigger can match a reaction of the owner, whose id is `owner` once
+    /// known: `reactions.list` only brings the owner's reactions.
+    fn sees_owner_reactions(&self, owner: Option<&str>) -> bool {
+        self.triggers().any(|trigger| {
+            trigger.kind == SlackEventKind::ReactionAdded
+                && match &trigger.user {
+                    Some(SlackReactor::User(user)) => owner.map_or(true, |owner| owner == user),
+                    Some(SlackReactor::Owner | SlackReactor::Anyone) | None => true,
+                }
+        })
     }
 
     fn mentioned(&self) -> bool {
@@ -183,14 +191,15 @@ impl SlackTriggers {
         now: Timestamp,
     ) -> Vec<EventRun> {
         let now_ms = now.as_millisecond();
-        let mut listeners = listening(store, definitions);
+        let owner = self.known_owner();
+        let mut listeners = listening(store, definitions, owner.as_deref());
         self.socket.want(!listeners.is_empty());
         let interval = if self.socket.live() {
             LIVE_INTERVAL_MS
         } else {
             INTERVAL_MS
         };
-        let due: Vec<String> = resources(&listeners)
+        let due: Vec<String> = resources(&listeners, owner.as_deref())
             .into_iter()
             .filter(|resource| {
                 self.polls
@@ -234,6 +243,14 @@ impl SlackTriggers {
             }
         }
         runs
+    }
+
+    /// The owner's id from the last time Slack told whose the user token is.
+    fn known_owner(&self) -> Option<String> {
+        self.account
+            .as_ref()
+            .and_then(|(_, answer)| answer.as_ref().ok())
+            .map(|account| account.user_id.clone())
     }
 
     fn fail(&mut self, resource: &str, error: &str) {
@@ -447,8 +464,11 @@ impl SlackTriggers {
     ) -> Result<Vec<EventRun>, String> {
         let mut reacting: Vec<&mut Listener> = listeners
             .iter_mut()
-            .filter(|listener| listener.reacts())
+            .filter(|listener| listener.sees_owner_reactions(Some(&account.user_id)))
             .collect();
+        if reacting.is_empty() {
+            return Ok(Vec::new());
+        }
         let me = account.user_id.as_str();
         let seen_sets: Vec<HashSet<String>> = reacting
             .iter()
@@ -654,7 +674,7 @@ impl SlackTriggers {
             return Vec::new();
         };
         let mut runs = Vec::new();
-        for listener in listening(store, &interested) {
+        for listener in listening(store, &interested, Some(&account.user_id)) {
             for event in events {
                 runs.extend(fire_matching(
                     store, executor, &listener, event, &info, account, now,
@@ -718,7 +738,14 @@ impl SlackTriggers {
 
 /// The enabled automations with Slack event triggers, with what they have seen of the channels
 /// and reactions they still listen to. Paused ones drop their cursor.
-fn listening<'a>(store: &RunStore, definitions: &[&'a AutomationDefinition]) -> Vec<Listener<'a>> {
+/// The enabled listeners among `definitions`, without the cursors their triggers no longer use:
+/// a reaction cursor nobody keeps up to date would fire old reactions once a trigger sees the
+/// owner's reactions again.
+fn listening<'a>(
+    store: &RunStore,
+    definitions: &[&'a AutomationDefinition],
+    owner: Option<&str>,
+) -> Vec<Listener<'a>> {
     let mut listeners = Vec::new();
     for definition in definitions {
         if definition.trigger.slack_events.is_empty() {
@@ -752,7 +779,7 @@ fn listening<'a>(store: &RunStore, definitions: &[&'a AutomationDefinition]) -> 
         for channel in &unfollowed {
             listener.cursor.channels.remove(channel);
         }
-        if !listener.reacts() {
+        if !listener.sees_owner_reactions(owner) {
             listener.cursor.reactions = None;
             listener.cursor.reaction_user = None;
         }
@@ -796,7 +823,7 @@ fn interested<'a>(
 
 /// The channels the listeners follow, and the owner's mentions and reactions when one listens to
 /// them.
-fn resources(listeners: &[Listener]) -> BTreeSet<String> {
+fn resources(listeners: &[Listener], owner: Option<&str>) -> BTreeSet<String> {
     let mut resources: BTreeSet<String> = listeners
         .iter()
         .flat_map(|listener| listener.triggers())
@@ -805,7 +832,10 @@ fn resources(listeners: &[Listener]) -> BTreeSet<String> {
             SlackEventKind::MessageMentioned | SlackEventKind::ReactionAdded => None,
         })
         .collect();
-    if listeners.iter().any(Listener::reacts) {
+    if listeners
+        .iter()
+        .any(|listener| listener.sees_owner_reactions(owner))
+    {
         resources.insert(REACTIONS.into());
     }
     if listeners.iter().any(Listener::mentioned) {
