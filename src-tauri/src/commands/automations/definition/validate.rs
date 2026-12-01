@@ -438,7 +438,13 @@ fn event_source(report: &mut Report, value: &Value, field: &str) -> Option<()> {
         report,
         value,
         field,
-        &[("app", ()), ("linear", ()), ("github", ())],
+        &[
+            ("app", ()),
+            ("linear", ()),
+            ("github", ()),
+            ("circleci", ()),
+            ("slack", ()),
+        ],
     )
 }
 

@@ -626,6 +626,13 @@ fn app_event_triggers_declare_a_type_and_conditions() {
         "trigger.event[0].source",
         IssueKind::Invalid,
     );
+    assert_eq!(
+        message(
+            &event("{ source: jira, type: task.created }"),
+            "trigger.event[0].source"
+        ),
+        "must be one of app, linear, github, circleci, slack"
+    );
     assert_issue(
         &event("{ source: app, type: task.renamed }"),
         "trigger.event[0].type",
