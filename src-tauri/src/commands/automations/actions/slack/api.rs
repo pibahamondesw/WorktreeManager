@@ -1,8 +1,8 @@
 //! What Slack event triggers read through Slack's Web API with the owner's user token: who the
 //! token belongs to, a channel's name and whether it is shared with another organization, a
 //! channel's messages and thread replies, the messages that mention the owner, and the owner's
-//! reactions. The token is read from
-//! Keychain for each request and never leaves the `Authorization` header.
+//! reactions, and a single message someone reacted to. The token is read from Keychain for each
+//! request and never leaves the `Authorization` header.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -195,6 +195,29 @@ impl SlackReader {
         self.messages("conversations.replies", &query)
     }
 
+    /// The message `ts` of `channel`, at the top of the channel or in a thread.
+    pub fn message(&self, channel: &str, ts: &str) -> Result<Message, String> {
+        let query = [
+            ("channel", channel.to_string()),
+            ("latest", ts.to_string()),
+            ("oldest", ts.to_string()),
+            ("inclusive", "true".to_string()),
+        ];
+        let top = self.messages("conversations.history", &query)?;
+        let found = |messages: Vec<Message>| messages.into_iter().find(|message| message.ts == ts);
+        if let Some(message) = found(top) {
+            return Ok(message);
+        }
+        let query = [
+            ("channel", channel.to_string()),
+            ("ts", ts.to_string()),
+            ("oldest", ts.to_string()),
+            ("inclusive", "true".to_string()),
+        ];
+        found(self.messages("conversations.replies", &query)?)
+            .ok_or_else(|| format!("Slack has no message {ts} in {channel}"))
+    }
+
     /// The messages that mention `user`, newest first, until one is not after `since` or a few
     /// pages were read. A bot's mention may only be in its blocks or attachments, so the text is
     /// not checked again.
@@ -366,10 +389,26 @@ impl RestSlack {
     fn fetch(&self, method: &str, query: &[(&str, String)], token: &str) -> Result<Value, String> {
         let url = reqwest::Url::parse_with_params(&format!("{}/{method}", self.root), query)
             .map_err(|error| format!("Slack could not be reached: {error}"))?;
-        let response = self
+        self.answer(method, self.client.get(url).bearer_auth(token))
+    }
+
+    /// Slack's answer to POSTing `method` without parameters, as `apps.connections.open` wants.
+    pub fn post(&self, method: &str) -> Result<Value, String> {
+        let token = self.token()?;
+        let request = self
             .client
-            .get(url)
-            .bearer_auth(token)
+            .post(format!("{}/{method}", self.root))
+            .bearer_auth(&token);
+        self.answer(method, request)
+            .map_err(|error| error.replace(&token, "<redacted>"))
+    }
+
+    fn answer(
+        &self,
+        method: &str,
+        request: reqwest::blocking::RequestBuilder,
+    ) -> Result<Value, String> {
+        let response = request
             .send()
             .map_err(|error| format!("Slack could not be reached: {error}"))?;
         let status = response.status();

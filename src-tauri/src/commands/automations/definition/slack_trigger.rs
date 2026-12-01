@@ -1,6 +1,6 @@
 //! `trigger.event` entries with `source: slack`: a message posted in a followed channel, with the
 //! author, thread position and text it must have, a message that mentions the owner, with its
-//! channel, author and text, or a reaction the owner added, with its emoji and channel.
+//! channel, author and text, or a reaction added, with its emoji, who added it and channel.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -10,6 +10,8 @@ use super::IssueKind;
 
 /// The reacting user `me`: the owner of the Slack token.
 pub const OWNER: &str = "me";
+/// Any reacting user.
+pub const ANYONE: &str = "any";
 
 /// A Slack message or reaction that fires the automation when every condition matches.
 #[derive(Debug, Serialize)]
@@ -27,6 +29,8 @@ pub struct SlackEventTrigger {
     pub text: Option<String>,
     /// Reactions only: the emoji name, without colons or skin tone.
     pub emoji: Option<String>,
+    /// Reactions only: who added it.
+    pub user: Option<SlackReactor>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +58,18 @@ impl SlackEventKind {
     }
 }
 
+/// Who added a reaction.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub enum SlackReactor {
+    #[serde(rename = "me")]
+    Owner,
+    #[serde(rename = "any")]
+    Anyone,
+    /// A user id such as `U0123456789`.
+    #[serde(untagged)]
+    User(String),
+}
+
 /// Where in a thread a message must be.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -78,6 +94,7 @@ struct Conditions {
     thread: SlackThread,
     text: Option<String>,
     emoji: Option<String>,
+    user: Option<SlackReactor>,
 }
 
 pub(super) fn slack_event_trigger(
@@ -111,6 +128,7 @@ pub(super) fn slack_event_trigger(
         thread: conditions.thread,
         text: conditions.text,
         emoji: conditions.emoji,
+        user: conditions.user,
     })
 }
 
@@ -146,7 +164,7 @@ fn message_conditions(report: &mut Report, fields: &mut Fields) -> Option<Condit
         author: author?,
         thread: thread?,
         text: text?,
-        emoji: None,
+        ..Conditions::default()
     })
 }
 
@@ -171,12 +189,12 @@ fn mention_conditions_default() -> Conditions {
 
 fn reaction_conditions(report: &mut Report, fields: &mut Fields) -> Option<Conditions> {
     let emoji = fields.require(report, "emoji", emoji);
-    let user = fields.optional(report, "user", user);
+    let reactor = fields.or(report, "user", SlackReactor::Owner, reactor);
     let channel = fields.optional(report, "channel", channel);
-    user?;
     Some(Conditions {
         channel: channel?,
         emoji: Some(emoji?),
+        user: Some(reactor?),
         ..Conditions::default()
     })
 }
@@ -190,11 +208,7 @@ fn slack_id(
     example: &str,
 ) -> Option<String> {
     let id = text(report, value, field)?;
-    let mut chars = id.chars();
-    let valid = chars.next().is_some_and(|first| kinds.contains(first))
-        && id.len() > 2
-        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
-    if !valid {
+    if !is_slack_id(&id, kinds) {
         report.error(
             IssueKind::Invalid,
             field,
@@ -205,6 +219,13 @@ fn slack_id(
     Some(id)
 }
 
+fn is_slack_id(id: &str, kinds: &str) -> bool {
+    let mut chars = id.chars();
+    chars.next().is_some_and(|first| kinds.contains(first))
+        && id.len() > 2
+        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+}
+
 fn channel(report: &mut Report, value: &Value, field: &str) -> Option<String> {
     slack_id(report, value, field, "CGD", "C0123456789")
 }
@@ -213,13 +234,21 @@ fn author(report: &mut Report, value: &Value, field: &str) -> Option<String> {
     slack_id(report, value, field, "UWB", "U0123456789")
 }
 
-/// Only the owner's reactions can be read by polling.
-fn user(report: &mut Report, value: &Value, field: &str) -> Option<()> {
-    if text(report, value, field)? != OWNER {
-        report.error(IssueKind::Invalid, field, "must be me");
-        return None;
+/// `me`, `any` or a user id.
+fn reactor(report: &mut Report, value: &Value, field: &str) -> Option<SlackReactor> {
+    match string(report, value, field)?.trim() {
+        OWNER => Some(SlackReactor::Owner),
+        ANYONE => Some(SlackReactor::Anyone),
+        id if is_slack_id(id, "UW") => Some(SlackReactor::User(id.to_string())),
+        _ => {
+            report.error(
+                IssueKind::Invalid,
+                field,
+                "must be me, any or a user id such as U0123456789",
+            );
+            None
+        }
     }
-    Some(())
 }
 
 /// `robot_face` or `:robot_face:`; a skin tone is ignored.

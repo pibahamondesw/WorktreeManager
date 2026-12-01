@@ -8,6 +8,8 @@ use std::thread;
 use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 use tauri::Manager;
 
+mod pushed;
+
 use super::super::circleci::SecretItem;
 use super::api::{BotProfile, ReactedItem};
 use super::token::{slack_account, slack_token_remove, slack_token_save};
@@ -18,6 +20,7 @@ use crate::commands::automations::instants::parse_rfc3339;
 use crate::commands::automations::store::AutomationState;
 
 const TOKEN: &str = "xoxp-secret-123";
+pub(super) const APP_TOKEN: &str = "xapp-secret-456";
 const T0: &str = "2026-11-10T12:00:00.000Z";
 const ME: &str = "UME";
 
@@ -187,30 +190,55 @@ struct Harness {
     scratch: Scratch,
     executor: FakeExecutor,
     slack: Arc<FakeSlack>,
+    socket: Arc<SocketState>,
     triggers: SlackTriggers,
 }
+
+type Described = Vec<(String, String, bool, Option<SkipReason>)>;
 
 impl Harness {
     fn new() -> Self {
         let slack = Arc::new(FakeSlack::default());
+        let socket = Arc::new(SocketState::default());
         Self {
             scratch: Scratch::new(),
             executor: FakeExecutor::default(),
-            triggers: SlackTriggers::new(slack.clone()),
+            triggers: SlackTriggers::new(slack.clone(), socket.clone()),
+            socket,
             slack,
         }
     }
 
-    fn poll(&mut self, seconds: i64) -> Vec<(String, String, bool, Option<SkipReason>)> {
+    fn poll(&mut self, seconds: i64) -> Described {
         let entries = self.scratch.entries();
         let definitions: Vec<_> = entries
             .iter()
             .filter_map(|entry| entry.definition.as_ref())
             .collect();
         let store = self.scratch.store();
-        self.triggers
-            .poll(&store, &self.executor, &definitions, at(seconds))
-            .into_iter()
+        let runs = self
+            .triggers
+            .poll(&store, &self.executor, &definitions, at(seconds));
+        self.described(runs)
+    }
+
+    fn receive(&mut self, seconds: i64, event: Value) -> Described {
+        let entries = self.scratch.entries();
+        let definitions: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| entry.definition.as_ref())
+            .collect();
+        let store = self.scratch.store();
+        let callback = json!({ "type": "event_callback", "event": event });
+        let runs =
+            self.triggers
+                .receive(&store, &self.executor, &definitions, &callback, at(seconds));
+        self.described(runs)
+    }
+
+    fn described(&self, runs: Vec<EventRun>) -> Described {
+        let store = self.scratch.store();
+        runs.into_iter()
             .map(|run| {
                 let state = store.run(&run.automation, &run.fired.run.run_id).unwrap();
                 let key = state.trigger.unwrap().trigger_key;
@@ -924,13 +952,13 @@ fn slack_timestamps_compare_by_their_microseconds() {
     assert_eq!(bot.bot_profile.unwrap().name, None);
 }
 
-struct Server {
-    url: String,
-    requests: Arc<Mutex<Vec<String>>>,
+pub(super) struct Server {
+    pub(super) url: String,
+    pub(super) requests: Arc<Mutex<Vec<String>>>,
 }
 
 /// Answers each request in turn with a status and body, recording its head.
-fn serve(responses: Vec<(u16, String)>) -> Server {
+pub(super) fn serve(responses: Vec<(u16, String)>) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -963,7 +991,7 @@ fn read_head(stream: &mut std::net::TcpStream) -> String {
     }
 }
 
-fn token(saved: Result<Option<&'static str>, &'static str>) -> TokenReader {
+pub(super) fn token(saved: Result<Option<&'static str>, &'static str>) -> TokenReader {
     Arc::new(move || {
         saved
             .map(|token| token.map(String::from))
@@ -1063,7 +1091,7 @@ fn failures_never_carry_the_token() {
     }
 }
 
-struct MemoryItem(Mutex<Result<Option<String>, String>>);
+pub(super) struct MemoryItem(pub(super) Mutex<Result<Option<String>, String>>);
 
 impl SecretItem for MemoryItem {
     fn read(&self) -> Result<Option<String>, String> {

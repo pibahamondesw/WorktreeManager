@@ -16,7 +16,17 @@ export const saveSlackToken = (value: string) =>
 
 export const removeSlackToken = () => invoke<void>("slack_token_remove");
 
-/** User scopes only, no bot: the token sees what its owner sees. */
+export const slackAppTokenSaved = () => invoke<boolean>("slack_app_token_saved");
+
+/** Slack checks the token opens a socket before it is saved. */
+export const saveSlackAppToken = (value: string) => invoke<void>("slack_app_token_save", { value });
+
+export const removeSlackAppToken = () => invoke<void>("slack_app_token_remove");
+
+/**
+ * User scopes only, no bot: the token sees what its owner sees. Slack leaves Enable Events off in
+ * Event Subscriptions whatever the manifest says, so the owner turns it on for the socket.
+ */
 const SLACK_APP_MANIFEST = {
   display_information: {
     name: "WorktreeManager",

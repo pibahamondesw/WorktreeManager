@@ -37,7 +37,7 @@ pub use github_trigger::{GithubEventKind, GithubEventTrigger, OWNER as GITHUB_OW
 pub use item_source::{
     AgentSource, FileSource, GithubSource, GithubVersion, ItemSource, LinearSource,
 };
-pub use slack_trigger::{SlackEventKind, SlackEventTrigger, SlackThread};
+pub use slack_trigger::{SlackEventKind, SlackEventTrigger, SlackReactor, SlackThread};
 
 const DEFINITION_FILE: &str = "AUTOMATION.md";
 const PREFERENCES_FILE: &str = "store.json";
