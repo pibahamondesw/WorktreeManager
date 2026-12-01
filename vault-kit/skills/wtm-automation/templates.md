@@ -18,7 +18,7 @@ To plug in the user's own skills, set `skill:` on the agent step that does the w
 - **Lost firings.** A firing over `concurrency.max_runs` is skipped with `already_running`, and one over `pools.active` (default `1`) with `capped`; neither reaches the Inbox nor fires again. Event runs count `max_runs` per PR or per task, so raise `pools.active` to the events that may overlap.
 - **Races between automations.** Two automations that touch the same files or the same checks need a shared lease pool (`pools.toml` and `uses` on the step); inside one campaign `exclusive_on` keeps items apart.
 - **Agents that publish.** Every granted verb also reaches the non-read-only agent steps as a tool rule, so an agent granted `push` could push itself. Agents commit; `publish` steps push and open PRs, idempotent and staged in Test runs. Deny the publishing commands on the steps that should not use them (`permission: { deny: [...] }`).
-- **Untested events.** Linear, GitHub and CircleCI event cursors start at enabling: activity before it never fires. Test event templates with a sample payload (`wtm automation run <name> --test --payload @payload.json`).
+- **Untested events.** Linear, GitHub, CircleCI and Slack event cursors start at enabling: activity before it never fires. Test event templates with a sample payload (`wtm automation run <name> --test --payload @payload.json`).
 - **Run deadlines.** A routine's run fails after `budgets.run_deadline` (default `2h`), waits and approvals included. Raise it above the longest approval or wait the routine holds.
 
 ## Review on request

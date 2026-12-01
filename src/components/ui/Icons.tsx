@@ -1,6 +1,7 @@
 import {
   ArrowUpRight,
   Bell,
+  MessageSquare,
   BookOpen,
   Bot,
   Check,
@@ -106,6 +107,7 @@ export const AutomationIcon = libraryIcon(Zap, 14);
 export const WrenchIcon = libraryIcon(Wrench, 32);
 export const SidebarIcon = libraryIcon(PanelLeft, 14);
 export const BellIcon = libraryIcon(Bell, 14);
+export const MessageIcon = libraryIcon(MessageSquare, 14);
 export const PinIcon = libraryIcon(Pin, 16);
 export const ExpandIcon = libraryIcon(Maximize2, 14);
 export const FitIcon = libraryIcon(Scan, 14);

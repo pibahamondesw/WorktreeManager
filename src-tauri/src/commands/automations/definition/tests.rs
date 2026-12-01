@@ -13,6 +13,7 @@ use crate::commands::agents::{
 mod call;
 mod defined_item;
 mod selector_agent;
+mod slack_trigger;
 mod step_outputs;
 mod task_create;
 
@@ -625,9 +626,16 @@ fn app_event_triggers_declare_a_type_and_conditions() {
     assert!(valid(&routine("")).trigger.events.is_empty());
     let event = |entry: &str| routine(&format!("trigger:\n  event: [{entry}]\n"));
     assert_issue(
-        &event("{ source: slack, type: task.created }"),
+        &event("{ source: jira, type: task.created }"),
         "trigger.event[0].source",
         IssueKind::Invalid,
+    );
+    assert_eq!(
+        message(
+            &event("{ source: jira, type: task.created }"),
+            "trigger.event[0].source"
+        ),
+        "must be one of app, linear, github, circleci, slack"
     );
     assert_issue(
         &event("{ source: app, type: task.renamed }"),

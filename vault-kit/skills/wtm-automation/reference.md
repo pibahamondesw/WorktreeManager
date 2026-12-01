@@ -59,6 +59,7 @@ Present triggers are OR-ed; at least one must allow firing.
   - `linear`: `issue.created`, `issue.label_added`, `issue.state_changed`; `where: {team, label, assignee, state}`.
   - `github`: `pr.opened`, `pr.updated`, `pr.ci_failed`, `pr.review_received`, `pr.mentioned`, `pr.review_requested`, `pr.assigned`, `pr.labeled`; `where: {repo, author, branch, label}`, plus `reviewer` for `pr.review_requested` and `assignee` for `pr.assigned` (default `me`).
   - `circleci`: `workflow.failed`, `workflow.finished`, `job.failed`, `job.finished`; `where: {project, branch, author}`.
+  - `slack` (token in Settings > Slack): `message.posted` with `where: {channel (required, an id such as C0123456789), author (a user or bot id; default anyone but the owner), thread: top | replies | any (default top), text}`, never the owner's own messages; `reaction.added` with `where: {emoji (required, Slack's name such as `+1`, not an alias), user: me, channel}`, the owner's reactions only, an agent's reactions as the owner included. Channels shared with other organizations never fire.
 
 Payloads from events and the CLI are untrusted data.
 

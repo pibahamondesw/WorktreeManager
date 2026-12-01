@@ -1,5 +1,6 @@
 import { KeyboardShortcutsSettings } from "./KeyboardShortcutsSettings";
 import { CircleciSettings } from "./CircleciSettings";
+import { SlackSettings } from "./SlackSettings";
 import { TypographySettings } from "./TypographySettings";
 import { FirstPromptSettings } from "./FirstPromptSettings";
 import { ToolVisibilitySettings } from "./ToolVisibilitySettings";
@@ -9,6 +10,7 @@ import { useEffect, useRef } from "react";
 import { Modal } from "../ui/Modal";
 import {
   BellIcon,
+  MessageIcon,
   BotIcon,
   DocumentIcon,
   GearIcon,
@@ -35,6 +37,7 @@ export type SettingsSection =
   | "alerts"
   | "firstPrompt"
   | "circleci"
+  | "slack"
   | "preferences";
 
 const SECTIONS = [
@@ -45,6 +48,7 @@ const SECTIONS = [
   { id: "alerts", label: "Agent alerts", icon: BellIcon },
   { id: "firstPrompt", label: "First prompt", icon: BotIcon },
   { id: "circleci", label: "CircleCI", icon: RefreshIcon },
+  { id: "slack", label: "Slack", icon: MessageIcon },
   { id: "preferences", label: "Preferences", icon: GearIcon },
 ] as const;
 
@@ -186,6 +190,7 @@ export function SettingsModal(props: SettingsModalProps) {
                   </>
                 )}
                 {id === "circleci" && section === id && <CircleciSettings />}
+                {id === "slack" && section === id && <SlackSettings />}
                 {id === "firstPrompt" && section === id && props.onFirstPromptTemplateChange && (
                   <FirstPromptSettings
                     template={props.firstPromptTemplate ?? ""}
