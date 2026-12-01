@@ -10,6 +10,7 @@ pub mod fire;
 pub mod github;
 pub mod intervene;
 pub mod linear;
+pub mod slack;
 #[cfg(test)]
 mod tests;
 

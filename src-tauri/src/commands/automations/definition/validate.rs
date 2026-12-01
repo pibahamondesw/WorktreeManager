@@ -20,6 +20,7 @@ use super::fields::{
 use super::github_trigger::{github_event_trigger, resolve_repos};
 use super::item_source::{item_source, AgentSource};
 use super::linear_trigger::linear_event_trigger;
+use super::slack_trigger::slack_event_trigger;
 use super::step_outputs::check_output_references;
 use super::{
     AgentSettings, AgentStep, AppEventKind, ApprovalDefault, ApprovalStep, Authorization,
@@ -338,6 +339,7 @@ fn manual_trigger() -> Trigger {
         linear_events: Vec::new(),
         github_events: Vec::new(),
         circleci_events: Vec::new(),
+        slack_events: Vec::new(),
         cli: false,
         capacity: false,
     }
@@ -352,6 +354,7 @@ fn trigger(report: &mut Report, env: &Environment, value: &Value, field: &str) -
     let mut linear_events = Vec::new();
     let mut github_events = Vec::new();
     let mut circleci_events = Vec::new();
+    let mut slack_events = Vec::new();
     let events = fields.or(report, "event", Vec::new(), |report, value, field| {
         each(report, value, field, |report, value, field| {
             if value["source"] == "linear" {
@@ -364,6 +367,10 @@ fn trigger(report: &mut Report, env: &Environment, value: &Value, field: &str) -
             }
             if value["source"] == "circleci" {
                 circleci_events.push(circleci_event_trigger(report, value, field)?);
+                return Some(None);
+            }
+            if value["source"] == "slack" {
+                slack_events.push(slack_event_trigger(report, value, field)?);
                 return Some(None);
             }
             event_trigger(report, env, value, field).map(Some)
@@ -380,13 +387,15 @@ fn trigger(report: &mut Report, env: &Environment, value: &Value, field: &str) -
         linear_events,
         github_events,
         circleci_events,
+        slack_events,
         cli: cli?,
         capacity: capacity?,
     };
     let no_events = trigger.events.is_empty()
         && trigger.linear_events.is_empty()
         && trigger.github_events.is_empty()
-        && trigger.circleci_events.is_empty();
+        && trigger.circleci_events.is_empty()
+        && trigger.slack_events.is_empty();
     if !trigger.manual && trigger.schedule.is_none() && no_events && !trigger.cli {
         report.error(
             IssueKind::Invalid,

@@ -2,7 +2,7 @@ use tauri::Manager;
 
 use std::sync::Arc;
 
-use commands::automations::actions::circleci;
+use commands::automations::actions::{circleci, slack};
 
 pub mod cli;
 mod cli_bridge;
@@ -43,6 +43,10 @@ pub fn run() {
             app.manage(circleci::CircleciToken(std::sync::Arc::new(KeychainItem {
                 service: app.config().identifier.clone(),
                 account: CIRCLECI_TOKEN_ACCOUNT,
+            })));
+            app.manage(slack::SlackToken::new(std::sync::Arc::new(KeychainItem {
+                service: app.config().identifier.clone(),
+                account: SLACK_TOKEN_ACCOUNT,
             })));
             app.manage(
                 cli_bridge::CliBridge::start(cli_bridge::socket_path(&app.config().identifier))
@@ -138,6 +142,9 @@ pub fn run() {
                 commands::keychain::keychain_set,
                 circleci::token::circleci_token_saved,
                 circleci::token::circleci_token_save,
+                slack::token::slack_account,
+                slack::token::slack_token_save,
+                slack::token::slack_token_remove,
                 commands::terminal::terminal_open,
                 commands::terminal::terminal_write,
                 commands::terminal::terminal_resize,
@@ -242,6 +249,7 @@ fn start_automations(app: &tauri::AppHandle) -> Result<(), String> {
     start_linear_triggers(app, executor.clone())?;
     start_github_triggers(app, executor.clone())?;
     start_circleci_triggers(app, executor.clone())?;
+    start_slack_triggers(app, executor.clone())?;
     scheduler::start_scheduler(app.clone(), executor)
 }
 
@@ -307,6 +315,7 @@ fn start_linear_triggers(
 }
 
 const CIRCLECI_TOKEN_ACCOUNT: &str = "circleci-token";
+const SLACK_TOKEN_ACCOUNT: &str = "slack-token";
 
 /// A Keychain item of the app's own service, apart from the Linear keys the frontend owns.
 struct KeychainItem {
@@ -366,6 +375,37 @@ fn start_circleci_triggers(
                 Err(error) => {
                     log::warn!("CircleCI triggers could not load the automations: {error}")
                 }
+            }
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+    });
+    Ok(())
+}
+
+/// Polls Slack once a minute for the automations with Slack event triggers.
+fn start_slack_triggers(
+    app: &tauri::AppHandle,
+    executor: Arc<dyn commands::automations::scheduler::Executor>,
+) -> Result<(), String> {
+    use commands::automations::{definition, store::RunStore};
+    let store = RunStore::of(app)?;
+    let saved = app.state::<slack::SlackToken>().inner().clone();
+    let token: slack::TokenReader = Arc::new(move || saved.read());
+    let mut triggers = slack::SlackTriggers::new(Arc::new(slack::RestSlack::new(token)));
+    let app = app.clone();
+    std::thread::spawn(move || {
+        log::info!("Slack triggers poll every minute");
+        loop {
+            match definition::load_current(&app) {
+                Ok(entries) => {
+                    let definitions: Vec<_> = entries
+                        .iter()
+                        .filter_map(|e| e.definition.as_ref())
+                        .collect();
+                    let now = jiff::Timestamp::now();
+                    triggers.poll(&store, executor.as_ref(), &definitions, now);
+                }
+                Err(error) => log::warn!("Slack triggers could not load the automations: {error}"),
             }
             std::thread::sleep(std::time::Duration::from_secs(60));
         }

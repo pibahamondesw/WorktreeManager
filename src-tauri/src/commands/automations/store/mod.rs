@@ -162,6 +162,9 @@ pub struct AutomationState {
     /// fire.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub circleci_cursor: Option<String>,
+    /// How far Slack event triggers have seen each followed channel and the owner's reactions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slack_cursor: Option<SlackCursor>,
     pub last_toggle: Option<Toggle>,
     #[serde(skip_serializing_if = "Overrides::is_empty")]
     pub overrides: Overrides,
@@ -185,6 +188,21 @@ pub struct GithubCursor {
     pub heads: BTreeMap<u64, String>,
 }
 
+/// What Slack event triggers have seen.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SlackCursor {
+    /// The Slack timestamp after which messages of each channel are new, by channel id.
+    pub channels: BTreeMap<String, String>,
+    /// The owner's latest reactions seen, as `<channel>:<ts>:<emoji>`; `None` until reaction
+    /// triggers start listening.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactions: Option<Vec<String>>,
+    /// The Slack user whose reactions `reactions` holds: another token's reactions start over.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reaction_user: Option<String>,
+}
+
 impl Default for AutomationState {
     fn default() -> Self {
         Self {
@@ -196,6 +214,7 @@ impl Default for AutomationState {
             linear_cursor: None,
             github_cursor: BTreeMap::new(),
             circleci_cursor: None,
+            slack_cursor: None,
             last_toggle: None,
             overrides: Overrides::default(),
             decisions: Vec::new(),

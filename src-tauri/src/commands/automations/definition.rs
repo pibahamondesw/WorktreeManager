@@ -10,6 +10,7 @@ mod fields;
 mod github_trigger;
 mod item_source;
 mod linear_trigger;
+mod slack_trigger;
 mod step_outputs;
 mod validate;
 
@@ -36,6 +37,7 @@ pub use github_trigger::{GithubEventKind, GithubEventTrigger, OWNER as GITHUB_OW
 pub use item_source::{
     AgentSource, FileSource, GithubSource, GithubVersion, ItemSource, LinearSource,
 };
+pub use slack_trigger::{SlackEventKind, SlackEventTrigger, SlackThread};
 
 const DEFINITION_FILE: &str = "AUTOMATION.md";
 const PREFERENCES_FILE: &str = "store.json";
@@ -143,6 +145,7 @@ pub struct Trigger {
     pub linear_events: Vec<LinearEventTrigger>,
     pub github_events: Vec<GithubEventTrigger>,
     pub circleci_events: Vec<CircleciEventTrigger>,
+    pub slack_events: Vec<SlackEventTrigger>,
     pub cli: bool,
     /// Routines only: a run that ends and frees a `concurrency` slot starts another.
     pub capacity: bool,
