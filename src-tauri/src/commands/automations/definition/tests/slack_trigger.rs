@@ -31,6 +31,21 @@ fn slack_reaction_triggers_need_an_emoji_and_only_listen_to_the_owner() {
     assert_eq!(SlackEventKind::ReactionAdded.name(), "reaction.added");
 }
 
+#[test]
+fn slack_mention_triggers_match_any_channel_and_thread_by_default() {
+    let definition = valid(&routine(
+        "trigger:\n  manual: false\n  event:\n    - { source: slack, type: message.mentioned }\n    - { source: slack, type: message.mentioned, where: { channel: C0123ABC, author: U0456DEF, text: deploy } }\n",
+    ));
+    assert_eq!(
+        serde_json::to_value(&definition.trigger.slack_events).unwrap(),
+        json!([
+            { "type": "message.mentioned", "channel": null, "author": null, "thread": "any", "text": null, "emoji": null },
+            { "type": "message.mentioned", "channel": "C0123ABC", "author": "U0456DEF", "thread": "any", "text": "deploy", "emoji": null }
+        ])
+    );
+    assert_eq!(SlackEventKind::MessageMentioned.name(), "message.mentioned");
+}
+
 fn slack_event(entry: &str) -> String {
     routine(&format!("trigger:\n  event: [{entry}]\n"))
 }
@@ -101,6 +116,10 @@ fn slack_triggers_reject_conditions_of_the_other_kind() {
             "{ source: slack, type: reaction.added, where: { emoji: x, author: U1AB } }",
             "trigger.event[0].where.author",
         ),
+        (
+            "{ source: slack, type: message.mentioned, where: { thread: top } }",
+            "trigger.event[0].where.thread",
+        ),
     ] {
         assert_issue(&slack_event(entry), field, IssueKind::UnknownField);
     }
@@ -156,6 +175,22 @@ fn slack_trigger_conditions_must_be_well_formed() {
         (
             "{ source: slack, type: reaction.added, where: { emoji: x, channel: x } }",
             "trigger.event[0].where.channel",
+        ),
+        (
+            "{ source: slack, type: message.mentioned, where: { channel: x } }",
+            "trigger.event[0].where.channel",
+        ),
+        (
+            "{ source: slack, type: message.mentioned, where: { author: x } }",
+            "trigger.event[0].where.author",
+        ),
+        (
+            "{ source: slack, type: message.mentioned, where: { text: \" \" } }",
+            "trigger.event[0].where.text",
+        ),
+        (
+            "{ source: slack, type: message.mentioned, where: [] }",
+            "trigger.event[0].where",
         ),
     ] {
         assert_issue(&slack_event(entry), field, IssueKind::Invalid);

@@ -1,6 +1,7 @@
 //! What Slack event triggers read through Slack's Web API with the owner's user token: who the
 //! token belongs to, a channel's name and whether it is shared with another organization, a
-//! channel's messages and thread replies, and the owner's reactions. The token is read from
+//! channel's messages and thread replies, the messages that mention the owner, and the owner's
+//! reactions. The token is read from
 //! Keychain for each request and never leaves the `Authorization` header.
 
 use std::sync::Arc;
@@ -16,6 +17,7 @@ const PAGE_SIZE: &str = "200";
 const MAX_PAGES: usize = 5;
 const REACTION_PAGE_SIZE: &str = "100";
 const MAX_REACTION_PAGES: usize = 3;
+const SEARCH_PAGE_SIZE: &str = "100";
 
 /// Reads the Slack user token from Keychain.
 pub type TokenReader = Arc<dyn Fn() -> Result<Option<String>, String> + Send + Sync>;
@@ -93,6 +95,21 @@ pub struct Reaction {
     pub name: String,
     #[serde(default)]
     pub users: Vec<String>,
+}
+
+/// A message found by searching for mentions of the owner.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Mention {
+    #[serde(default)]
+    pub channel: MentionChannel,
+    #[serde(flatten)]
+    pub message: Message,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct MentionChannel {
+    #[serde(default)]
+    pub id: String,
 }
 
 /// A message the owner reacted to.
@@ -178,6 +195,44 @@ impl SlackReader {
         self.messages("conversations.replies", &query)
     }
 
+    /// The messages that mention `user`, newest first, until one is not after `since` or a few
+    /// pages were read. A bot's mention may only be in its blocks or attachments, so the text is
+    /// not checked again.
+    pub fn mentions(&self, user: &str, since: &str) -> Result<Vec<Mention>, String> {
+        let mut mentions = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let query = [
+                ("query", format!("<@{user}>")),
+                ("sort", "timestamp".to_string()),
+                ("sort_dir", "desc".to_string()),
+                ("count", SEARCH_PAGE_SIZE.to_string()),
+                ("page", page.to_string()),
+            ];
+            let answer = self.api.call("search.messages", &query)?;
+            let found = &answer["messages"];
+            let matches: Vec<Mention> = parse(
+                found
+                    .get("matches")
+                    .cloned()
+                    .unwrap_or(Value::Array(Vec::new())),
+            )?;
+            let reached = matches
+                .iter()
+                .any(|mention| !super::newer(&mention.message.ts, since));
+            let last = found["paging"]["pages"]
+                .as_u64()
+                .map_or(true, |pages| page as u64 >= pages);
+            mentions.extend(matches.into_iter().map(normalized));
+            if reached || last {
+                return Ok(mentions);
+            }
+        }
+        let truncated =
+            format!("Slack has more than {MAX_PAGES} pages of mentions; the oldest are skipped");
+        log::warn!("{truncated}");
+        Ok(mentions)
+    }
+
     /// The messages `user` reacted to, until a page brings no reaction that is not `known` or a
     /// few pages were read.
     pub fn reactions(
@@ -251,6 +306,28 @@ impl SlackReader {
         )?;
         Ok((items, next))
     }
+}
+
+/// A match read as a channel's history reads it: search does not say which thread a match belongs
+/// to, though its permalink does, and it names people as it names bots.
+fn normalized(mut mention: Mention) -> Mention {
+    let message = &mut mention.message;
+    message.user = message.user.take().filter(|user| !user.is_empty());
+    if message.user.is_some() && message.bot_id.is_none() {
+        message.username = None;
+    }
+    if message.thread_ts.is_none() {
+        message.thread_ts = message
+            .permalink
+            .as_deref()
+            .and_then(|link| reqwest::Url::parse(link).ok())
+            .and_then(|url| {
+                url.query_pairs()
+                    .find(|(name, _)| name == "thread_ts")
+                    .map(|(_, thread)| thread.into_owned())
+            });
+    }
+    mention
 }
 
 fn parse<T: DeserializeOwned>(value: Value) -> Result<T, String> {

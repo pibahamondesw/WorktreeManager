@@ -1,8 +1,9 @@
-//! Slack messages in followed channels and the owner's own reactions fire the automations whose
-//! `event` triggers match them. Slack is polled with the owner's user token once a minute for each
-//! channel an enabled automation follows, and for the owner's reactions when one listens to them,
-//! backing off after failures as the other polled triggers do. Each automation keeps, per channel,
-//! the Slack timestamp after which messages are new and the owner's latest reactions it has seen:
+//! Slack messages in followed channels, messages that mention the owner anywhere and the owner's
+//! own reactions fire the automations whose `event` triggers match them. Slack is polled with the
+//! owner's user token once a minute for each channel an enabled automation follows, for the
+//! owner's mentions and for the owner's reactions when one listens to them, backing off after
+//! failures as the other polled triggers do. Each automation keeps, per channel and for mentions,
+//! the Slack timestamp after which messages are new, and the owner's latest reactions it has seen:
 //! the first poll after it is enabled only records them, and pausing it drops them, so activity
 //! meanwhile never fires it. A gap while the app was closed is caught up within a day.
 
@@ -23,7 +24,7 @@ use crate::commands::automations::definition::{SlackEventKind, SlackEventTrigger
 use crate::commands::automations::scheduler::pool_skip;
 use crate::commands::automations::store::SlackCursor;
 use crate::commands::automations::watchers::backoff_ms;
-use api::{Channel, Message, Reaction, SlackAccount, SlackReader};
+use api::{Channel, Mention, Message, Reaction, SlackAccount, SlackReader};
 pub use api::{RestSlack, SlackApi, TokenReader};
 pub use token::SlackToken;
 
@@ -34,11 +35,14 @@ const LOOKBACK_HOURS: i64 = 24;
 /// The cursor trails each poll by this much, so a clock running ahead loses no messages; those
 /// seen twice fire once, by their trigger key.
 const CURSOR_LAG_MINUTES: i64 = 5;
+/// Slack search indexes messages a few minutes late, so the mentions cursor trails further.
+const SEARCH_LAG_MINUTES: i64 = 15;
 /// How long whether a channel is shared with another organization is trusted.
 const CHANNEL_CHECK_MINUTES: i64 = 60;
 const MAX_TEXT_CHARS: usize = 4000;
 const MAX_SEEN_REACTIONS: usize = 500;
 const REACTIONS: &str = "reactions";
+const MENTIONS: &str = "mentions";
 /// Messages people and bots post; joins, edits and deletions are not.
 const POSTED_SUBTYPES: [&str; 4] = [
     "bot_message",
@@ -80,8 +84,15 @@ impl Listener<'_> {
     }
 
     fn reacts(&self) -> bool {
-        self.triggers()
-            .any(|trigger| trigger.kind == SlackEventKind::ReactionAdded)
+        self.listens_to(SlackEventKind::ReactionAdded)
+    }
+
+    fn mentioned(&self) -> bool {
+        self.listens_to(SlackEventKind::MessageMentioned)
+    }
+
+    fn listens_to(&self, kind: SlackEventKind) -> bool {
+        self.triggers().any(|trigger| trigger.kind == kind)
     }
 
     /// The reactions of `user` seen; `None` when none were recorded for that user.
@@ -97,20 +108,12 @@ impl Listener<'_> {
     }
 }
 
-/// A message posted, or the owner's reaction to it.
+/// A message posted, one that mentions the owner, or the owner's reaction to a message.
 struct Event<'a> {
+    kind: SlackEventKind,
     channel: &'a str,
     message: &'a Message,
     reaction: Option<&'a Reaction>,
-}
-
-impl Event<'_> {
-    fn kind(&self) -> SlackEventKind {
-        match self.reaction {
-            Some(_) => SlackEventKind::ReactionAdded,
-            None => SlackEventKind::MessagePosted,
-        }
-    }
 }
 
 impl SlackTriggers {
@@ -154,10 +157,12 @@ impl SlackTriggers {
         };
         let mut runs = Vec::new();
         for resource in &due {
-            let polled = if resource == REACTIONS {
-                self.poll_reactions(store, executor, &mut listeners, &account, now)
-            } else {
-                self.poll_channel(store, executor, &mut listeners, resource, &account, now)
+            let polled = match resource.as_str() {
+                REACTIONS => self.poll_reactions(store, executor, &mut listeners, &account, now),
+                MENTIONS => self.poll_mentions(store, executor, &mut listeners, &account, now),
+                channel => {
+                    self.poll_channel(store, executor, &mut listeners, channel, &account, now)
+                }
             };
             match polled {
                 Ok(fired) => {
@@ -244,6 +249,7 @@ impl SlackTriggers {
                 .filter(|message| newer(&message.ts, &after) && posted(message, account))
             {
                 let event = Event {
+                    kind: SlackEventKind::MessagePosted,
                     channel,
                     message,
                     reaction: None,
@@ -294,6 +300,82 @@ impl SlackTriggers {
         Ok(messages.into_values().collect())
     }
 
+    /// Fires the listeners of mention triggers once for each message after their cursor that
+    /// mentions the owner and that their triggers match.
+    fn poll_mentions(
+        &mut self,
+        store: &RunStore,
+        executor: &dyn Executor,
+        listeners: &mut [Listener],
+        account: &SlackAccount,
+        now: Timestamp,
+    ) -> Result<Vec<EventRun>, String> {
+        let mut watched = Vec::new();
+        for listener in listeners.iter_mut().filter(|listener| listener.mentioned()) {
+            match listener
+                .cursor
+                .mentions
+                .clone()
+                .filter(|ts| micros(ts).is_some())
+            {
+                Some(cursor) => watched.push((listener, cursor)),
+                None => {
+                    let started = format!(
+                        "Slack triggers of {} start on mentions after {}",
+                        listener.definition.name,
+                        ts_of(now)
+                    );
+                    log::info!("{started}");
+                    listener.cursor.mentions = Some(ts_of(now));
+                    listener.save(store);
+                }
+            }
+        }
+        let floor = ts_of(now - SignedDuration::from_hours(LOOKBACK_HOURS));
+        let Some(since) = watched
+            .iter()
+            .map(|(_, cursor)| later(cursor, &floor))
+            .min_by_key(|ts| micros(ts))
+        else {
+            return Ok(Vec::new());
+        };
+        let mut mentions = self.reader.mentions(&account.user_id, &since)?;
+        mentions.reverse();
+        let events = |after: &str| -> Vec<Event> {
+            mentions
+                .iter()
+                .filter(|mention| {
+                    newer(&mention.message.ts, after) && posted(&mention.message, account)
+                })
+                .map(mention_event)
+                .collect()
+        };
+        let mut infos: HashMap<&str, Option<Channel>> = HashMap::new();
+        for (listener, cursor) in &watched {
+            for event in events(&later(cursor, &floor)) {
+                if matching(listener, &event).is_some() && !infos.contains_key(event.channel) {
+                    infos.insert(event.channel, self.readable_channel(event.channel, now));
+                }
+            }
+        }
+        let mut runs = Vec::new();
+        let advanced = ts_of(now - SignedDuration::from_mins(SEARCH_LAG_MINUTES));
+        for (listener, cursor) in watched {
+            for event in events(&later(&cursor, &floor)) {
+                if let Some(Some(info)) = infos.get(event.channel) {
+                    runs.extend(fire_matching(
+                        store, executor, listener, &event, info, account, now,
+                    ));
+                }
+            }
+            if newer(&advanced, &cursor) {
+                listener.cursor.mentions = Some(advanced.clone());
+                listener.save(store);
+            }
+        }
+        Ok(runs)
+    }
+
     /// Fires the listeners of reaction triggers once for each reaction of the owner they have
     /// not seen that their triggers match.
     fn poll_reactions(
@@ -321,6 +403,7 @@ impl SlackTriggers {
             .flat_map(|item| {
                 item.reactions_of(me).map(|(seen, message, reaction)| {
                     let event = Event {
+                        kind: SlackEventKind::ReactionAdded,
                         channel: &item.channel,
                         message,
                         reaction: Some(reaction),
@@ -369,12 +452,12 @@ impl SlackTriggers {
         Ok(runs)
     }
 
-    /// `id`, or `None` when Slack cannot tell: a reaction there is skipped rather than holding
-    /// back every other one.
+    /// `id`, or `None` when Slack cannot tell: a mention or reaction there is skipped rather than
+    /// holding back every other one.
     fn readable_channel(&mut self, id: &str, now: Timestamp) -> Option<Channel> {
         self.channel(id, now)
             .map_err(|error| {
-                let skipped = format!("Slack triggers skip a reaction in {id}: {error}");
+                let skipped = format!("Slack triggers skip an event in {id}: {error}");
                 log::warn!("{skipped}");
             })
             .ok()
@@ -438,6 +521,9 @@ fn listening<'a>(store: &RunStore, definitions: &[&'a AutomationDefinition]) -> 
             listener.cursor.reactions = None;
             listener.cursor.reaction_user = None;
         }
+        if !listener.mentioned() {
+            listener.cursor.mentions = None;
+        }
         if state
             .slack_cursor
             .is_some_and(|saved| saved != listener.cursor)
@@ -449,18 +535,22 @@ fn listening<'a>(store: &RunStore, definitions: &[&'a AutomationDefinition]) -> 
     listeners
 }
 
-/// The channels the listeners follow, and the owner's reactions when one listens to them.
+/// The channels the listeners follow, and the owner's mentions and reactions when one listens to
+/// them.
 fn resources(listeners: &[Listener]) -> BTreeSet<String> {
     let mut resources: BTreeSet<String> = listeners
         .iter()
         .flat_map(|listener| listener.triggers())
         .filter_map(|trigger| match trigger.kind {
             SlackEventKind::MessagePosted => trigger.channel.clone(),
-            SlackEventKind::ReactionAdded => None,
+            SlackEventKind::MessageMentioned | SlackEventKind::ReactionAdded => None,
         })
         .collect();
     if listeners.iter().any(Listener::reacts) {
         resources.insert(REACTIONS.into());
+    }
+    if listeners.iter().any(Listener::mentioned) {
+        resources.insert(MENTIONS.into());
     }
     resources
 }
@@ -487,7 +577,7 @@ fn matches(trigger: &SlackEventTrigger, event: &Event) -> bool {
             .as_deref()
             .map_or(true, |wanted| value == Some(wanted))
     };
-    trigger.kind == event.kind()
+    trigger.kind == event.kind
         && same(&trigger.channel, Some(event.channel))
         && match event.reaction {
             Some(reaction) => trigger.emoji.as_deref() == reaction.name.split("::").next(),
@@ -507,6 +597,15 @@ fn matches(trigger: &SlackEventTrigger, event: &Event) -> bool {
                     })
             }
         }
+}
+
+fn mention_event(mention: &Mention) -> Event<'_> {
+    Event {
+        kind: SlackEventKind::MessageMentioned,
+        channel: &mention.channel.id,
+        message: &mention.message,
+        reaction: None,
+    }
 }
 
 fn is_reply(message: &Message) -> bool {
@@ -624,7 +723,7 @@ fn payload(event: &Event, channel: &Channel, account: &SlackAccount) -> Value {
     });
     json!({
         "source": "slack",
-        "type": event.kind().name(),
+        "type": event.kind.name(),
         "concurrencyKey": concurrency_key(event),
         "team": account.team,
         "channel": { "id": event.channel, "name": channel.name },

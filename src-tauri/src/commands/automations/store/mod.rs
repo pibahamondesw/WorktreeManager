@@ -201,6 +201,10 @@ pub struct SlackCursor {
     /// The Slack user whose reactions `reactions` holds: another token's reactions start over.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reaction_user: Option<String>,
+    /// The Slack timestamp after which mentions of the owner are new; `None` until mention
+    /// triggers start listening.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mentions: Option<String>,
 }
 
 impl Default for AutomationState {

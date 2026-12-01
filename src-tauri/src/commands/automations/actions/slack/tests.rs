@@ -113,6 +113,7 @@ fn channels(entries: &[(&str, &str)]) -> SlackCursor {
             .collect(),
         reactions: None,
         reaction_user: None,
+        mentions: None,
     }
 }
 
@@ -121,6 +122,7 @@ fn seen(keys: &[&str]) -> SlackCursor {
         channels: BTreeMap::new(),
         reactions: Some(keys.iter().map(|key| key.to_string()).collect()),
         reaction_user: Some(ME.into()),
+        mentions: None,
     }
 }
 
@@ -160,7 +162,7 @@ impl SlackApi for FakeSlack {
             .push(format!("{method} {}", pairs.join("&")).trim().to_string());
         let mut key = method.to_string();
         for (name, value) in query {
-            if ["channel", "ts", "cursor"].contains(name) {
+            if ["channel", "ts", "cursor", "page"].contains(name) {
                 key.push_str(&format!(" {value}"));
             }
         }
@@ -707,6 +709,7 @@ fn paused_automations_drop_their_cursor_and_unfollowed_channels_are_forgotten() 
         .define("scheduled", "trigger: { cli: true }\n");
     let mut stale = channels(&[("C0001", &ts(0)), ("C0009", &ts(0)), ("C0008", "not a ts")]);
     stale.reactions = Some(vec!["C0001:1.0:eyes".into()]);
+    stale.mentions = Some(ts(0));
     harness.scratch.set_state("follower", true, Some(stale));
     harness
         .scratch
@@ -1148,5 +1151,279 @@ fn accounts_need_a_user() {
     assert_eq!(
         SlackReader::new(slack).account().unwrap_err(),
         "Slack answered auth.test without a user"
+    );
+}
+
+fn mentioned_cursor(since: &str) -> SlackCursor {
+    SlackCursor {
+        mentions: Some(since.into()),
+        ..SlackCursor::default()
+    }
+}
+
+fn found(channel: &str, message: Value) -> Value {
+    let mut found = message;
+    found["channel"] = json!({ "id": channel, "name": "random" });
+    found
+}
+
+fn search(slack: &FakeSlack, page: u64, pages: u64, matches: Value) {
+    slack.answer(
+        &format!("search.messages {page}"),
+        Ok(json!({ "ok": true, "messages": { "matches": matches, "paging": { "page": page, "pages": pages } } })),
+    );
+}
+
+fn search_call(page: u64) -> String {
+    format!("search.messages query=<@{ME}>&sort=timestamp&sort_dir=desc&count=100&page={page}")
+}
+
+const MENTIONED: &str = "trigger:
+  event:
+    - { source: slack, type: message.mentioned }
+";
+
+#[test]
+fn mentions_anywhere_after_the_cursor_fire_once() {
+    let mut harness = Harness::new();
+    harness.scratch.define("mentioned", MENTIONED);
+    harness.scratch.set_state("mentioned", true, None);
+
+    assert_eq!(harness.poll(0), Vec::new());
+    assert_eq!(harness.slack.asked(), ["auth.test"]);
+    assert_eq!(
+        harness.scratch.cursor("mentioned"),
+        Some(mentioned_cursor(&ts(0)))
+    );
+
+    let mut in_thread = found("C0007", message(40, "UBOB", "<@UME> can you look?"));
+    in_thread["permalink"] = json!(format!(
+        "https://acme.slack.com/archives/C0007/p1?thread_ts={}&cid=C0007",
+        ts(10)
+    ));
+    in_thread["username"] = json!("bob");
+    let mut bot = found("C0008", message(30, "", ""));
+    bot["bot_id"] = json!("B0009");
+    bot["username"] = json!("deployer");
+    search(
+        &harness.slack,
+        1,
+        1,
+        json!([
+            found("C0007", message(50, ME, "note to self <@UME>")),
+            in_thread,
+            bot,
+            found("C0007", message(-10, "UBOB", "<@UME> before the cursor")),
+        ]),
+    );
+
+    assert_eq!(
+        harness.keys(60),
+        [
+            format!("slack:C0008:{}:message", ts(30)),
+            format!("slack:C0007:{}:message", ts(40)),
+        ]
+    );
+    let asked = harness.slack.asked();
+    assert_eq!(asked[1], search_call(1));
+    let payloads = harness.executed();
+    assert_eq!(payloads[0]["type"], "message.mentioned");
+    assert_eq!(
+        payloads[0]["message"]["author"],
+        json!({ "user": null, "botId": "B0009", "botName": "deployer" })
+    );
+    assert_eq!(
+        payloads[1]["message"]["author"],
+        json!({ "user": "UBOB", "botId": null, "botName": null })
+    );
+    assert_eq!(payloads[1]["message"]["threadTs"], ts(10));
+    assert_eq!(
+        payloads[1]["concurrencyKey"],
+        format!("slack:C0007:{}", ts(10))
+    );
+    assert_eq!(
+        payloads[1]["channel"],
+        json!({ "id": "C0007", "name": "general" })
+    );
+    assert_eq!(
+        harness.scratch.cursor("mentioned"),
+        Some(mentioned_cursor(&ts(0)))
+    );
+
+    let again = harness.poll(120);
+    assert!(again.iter().all(|(_, _, deduped, _)| *deduped));
+    harness.poll(960);
+    assert_eq!(
+        harness.scratch.cursor("mentioned"),
+        Some(mentioned_cursor(&ts(60)))
+    );
+}
+
+#[test]
+fn a_mention_in_a_followed_channel_fires_once() {
+    let mut harness = Harness::new();
+    harness.scratch.define(
+        "both",
+        "trigger:
+  event:
+    - { source: slack, type: message.posted, where: { channel: C0001 } }
+    - { source: slack, type: message.mentioned }
+",
+    );
+    let mut cursor = channels(&[("C0001", &ts(0))]);
+    cursor.mentions = Some(ts(0));
+    harness.scratch.set_state("both", true, Some(cursor));
+    let mention = message(20, "UBOB", "<@UME> ping");
+    harness.messages("conversations.history C0001", json!([mention]));
+    search(&harness.slack, 1, 1, json!([found("C0001", mention)]));
+
+    let fired = harness.poll(60);
+    assert_eq!(fired.len(), 2);
+    let fresh: Vec<_> = fired
+        .iter()
+        .filter(|(_, _, deduped, _)| !deduped)
+        .map(|(_, key, _, _)| key.clone())
+        .collect();
+    assert_eq!(fresh, [format!("slack:C0001:{}:message", ts(20))]);
+    assert_eq!(harness.executed().len(), 1);
+}
+
+#[test]
+fn mentions_match_channel_and_author_outside_shared_channels() {
+    let mut harness = Harness::new();
+    harness.scratch.define(
+        "filtered",
+        "trigger:
+  event:
+    - { source: slack, type: message.mentioned, where: { channel: C0002, author: UBOB } }
+    - { source: slack, type: message.mentioned, where: { channel: C0003 } }
+    - { source: slack, type: message.mentioned, where: { channel: C0004, text: DEPLOY } }
+",
+    );
+    harness
+        .scratch
+        .set_state("filtered", true, Some(mentioned_cursor(&ts(0))));
+    harness.slack.answer(
+        "conversations.info C0003",
+        Ok(json!({ "ok": true, "channel": { "name": "partners", "is_ext_shared": true } })),
+    );
+    search(
+        &harness.slack,
+        1,
+        1,
+        json!([
+            found("C0004", message(50, "UEVE", "<@UME> can you deploy?")),
+            found("C0004", message(45, "UEVE", "<@UME> unrelated")),
+            found("C0003", message(40, "UEVE", "<@UME> from a partner")),
+            found("C0002", message(30, "UEVE", "<@UME> from eve")),
+            found("C0002", message(20, "UBOB", "<@UME> from bob")),
+            found("C0001", message(10, "UBOB", "<@UME> elsewhere")),
+        ]),
+    );
+
+    assert_eq!(
+        harness.keys(60),
+        [
+            format!("slack:C0002:{}:message", ts(20)),
+            format!("slack:C0004:{}:message", ts(50)),
+        ]
+    );
+    let info: Vec<_> = harness
+        .slack
+        .asked()
+        .into_iter()
+        .filter(|call| call.starts_with("conversations.info"))
+        .collect();
+    assert_eq!(
+        info,
+        [
+            "conversations.info channel=C0002",
+            "conversations.info channel=C0003",
+            "conversations.info channel=C0004"
+        ]
+    );
+}
+
+#[test]
+fn mentions_are_searched_until_the_cursor_or_a_few_pages() {
+    let slack = Arc::new(FakeSlack::default());
+    let mut threaded = found("C0001", reply(30, 5, "UBOB", "a"));
+    threaded["permalink"] = json!("https://acme.slack.com/archives/C0001/p1?thread_ts=2.000002");
+    search(&slack, 1, 3, json!([threaded]));
+    search(
+        &slack,
+        2,
+        3,
+        json!([
+            found("C0001", message(20, "UBOB", "b")),
+            found("C0001", message(-10, "UBOB", "c"))
+        ]),
+    );
+    let reader = SlackReader::new(slack.clone());
+    let mentions = reader.mentions(ME, &ts(0)).unwrap();
+    assert_eq!(mentions.len(), 3);
+    assert_eq!(mentions[0].message.thread_ts, Some(ts(5)));
+    assert_eq!(slack.asked(), [search_call(1), search_call(2)]);
+
+    for page in 1..=6 {
+        search(
+            &slack,
+            page,
+            9,
+            json!([found("C0001", message(100 - page as i64, "UBOB", "x"))]),
+        );
+    }
+    assert_eq!(reader.mentions(ME, &ts(0)).unwrap().len(), 5);
+
+    let slack = Arc::new(FakeSlack::default());
+    let reader = SlackReader::new(slack.clone());
+    assert_eq!(reader.mentions(ME, &ts(0)).unwrap(), Vec::new());
+    slack.answer(
+        "search.messages 1",
+        Ok(json!({ "ok": true, "messages": { "matches": [{}] } })),
+    );
+    assert!(reader.mentions(ME, &ts(0)).is_err());
+}
+
+#[test]
+fn mentions_catch_up_a_day_back_and_back_off_on_failures() {
+    let mut harness = Harness::new();
+    harness.scratch.define("mentioned", MENTIONED);
+    harness.scratch.set_state(
+        "mentioned",
+        true,
+        Some(mentioned_cursor(&ts(-3 * 24 * 3600))),
+    );
+    search(
+        &harness.slack,
+        1,
+        1,
+        json!([
+            found("C0001", message(-3600, "UBOB", "<@UME> while closed")),
+            found("C0001", message(-2 * 24 * 3600, "UBOB", "<@UME> too old")),
+        ]),
+    );
+
+    assert_eq!(
+        harness.keys(0),
+        [format!("slack:C0001:{}:message", ts(-3600))]
+    );
+    assert_eq!(
+        harness.scratch.cursor("mentioned"),
+        Some(mentioned_cursor(&ts(-900)))
+    );
+
+    harness.slack.answer(
+        "search.messages 1",
+        Err("Slack is rate limiting search.messages".into()),
+    );
+    harness.poll(60);
+    harness.slack.asked();
+    harness.poll(120);
+    assert_eq!(harness.slack.asked(), Vec::<String>::new());
+    harness.poll(180);
+    assert_eq!(
+        harness.slack.asked(),
+        ["auth.test".to_string(), search_call(1)]
     );
 }
