@@ -1,5 +1,6 @@
-//! The Slack user token Slack event triggers poll with. It lives in its own Keychain item; the
-//! interface can save it once Slack accepts it, remove it and ask whose it is, never read it back.
+//! The Slack user token Slack event triggers poll with, and the app-level token their socket opens
+//! with. Each lives in its own Keychain item; the interface can save one once Slack accepts it,
+//! remove it and ask whether it is saved, or whose it is, never read it back.
 
 use std::sync::Arc;
 
@@ -8,8 +9,10 @@ use tauri::State;
 use super::super::blocking;
 use super::super::circleci::SecretItem;
 use super::api::{RestSlack, SlackAccount, SlackReader, API};
+use super::socket::{socket_url, SocketState};
 
 const USER_TOKEN_PREFIX: &str = "xoxp-";
+const APP_TOKEN_PREFIX: &str = "xapp-";
 
 /// The Keychain item holding the Slack token, and the API that checks it.
 #[derive(Clone)]
@@ -80,5 +83,73 @@ pub async fn slack_token_save(
 
 #[tauri::command]
 pub fn slack_token_remove(token: State<'_, SlackToken>) -> Result<(), String> {
+    token.remove()
+}
+
+/// The Keychain item holding the Slack app-level token, which opens the socket.
+#[derive(Clone)]
+pub struct SlackAppToken {
+    item: Arc<dyn SecretItem>,
+    pub(super) root: String,
+    state: Arc<SocketState>,
+}
+
+impl SlackAppToken {
+    pub fn new(item: Arc<dyn SecretItem>, state: Arc<SocketState>) -> Self {
+        Self::at(item, state, API)
+    }
+
+    pub(super) fn at(item: Arc<dyn SecretItem>, state: Arc<SocketState>, root: &str) -> Self {
+        Self {
+            item,
+            root: root.into(),
+            state,
+        }
+    }
+
+    pub fn read(&self) -> Result<Option<String>, String> {
+        Ok(self.item.read()?.filter(|token| !token.trim().is_empty()))
+    }
+
+    /// What the socket opened with this token and the Slack triggers tell each other.
+    pub fn state(&self) -> Arc<SocketState> {
+        self.state.clone()
+    }
+
+    /// Saves `token` once Slack opens a socket address with it.
+    fn save(&self, token: &str) -> Result<(), String> {
+        let token = token.trim();
+        if !token.starts_with(APP_TOKEN_PREFIX) {
+            return Err("Paste the App-Level Token, which starts with xapp-".into());
+        }
+        socket_url(token.to_string(), &self.root)?;
+        self.item.write(Some(token))?;
+        self.state.token_changed();
+        Ok(())
+    }
+
+    fn remove(&self) -> Result<(), String> {
+        self.item.write(None)?;
+        self.state.token_changed();
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn slack_app_token_saved(token: State<'_, SlackAppToken>) -> Result<bool, String> {
+    Ok(token.read()?.is_some())
+}
+
+#[tauri::command]
+pub async fn slack_app_token_save(
+    token: State<'_, SlackAppToken>,
+    value: String,
+) -> Result<(), String> {
+    let token = token.inner().clone();
+    blocking(move || token.save(&value)).await
+}
+
+#[tauri::command]
+pub fn slack_app_token_remove(token: State<'_, SlackAppToken>) -> Result<(), String> {
     token.remove()
 }

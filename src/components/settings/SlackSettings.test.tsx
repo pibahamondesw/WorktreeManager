@@ -16,10 +16,18 @@ afterEach(() => {
 
 const account = { url: "https://acme.slack.com/", team: "Acme", user: "ada", userId: "U1" };
 
-function answer(saved: typeof account | null | Error, save: Error | null = null) {
+function answer(
+  saved: typeof account | null | Error,
+  save: Error | null = null,
+  appTokenSaved: boolean | Error = false
+) {
   invoke.mockImplementation((command: string) => {
     if (command === "slack_account")
       return saved instanceof Error ? Promise.reject(saved) : Promise.resolve(saved);
+    if (command === "slack_app_token_saved")
+      return appTokenSaved instanceof Error
+        ? Promise.reject(appTokenSaved)
+        : Promise.resolve(appTokenSaved);
     if (save) return Promise.reject(save);
     return Promise.resolve(command === "slack_token_save" ? account : undefined);
   });
@@ -31,6 +39,7 @@ interface Manifest {
 }
 
 const tokenField = () => screen.getByLabelText("User OAuth Token");
+const appTokenField = () => screen.getByLabelText("App-Level Token");
 
 describe("SlackSettings", () => {
   it("saves a token Slack accepts and shows whose it is", async () => {
@@ -96,5 +105,49 @@ describe("SlackSettings", () => {
       await screen.findByText("Error: Paste the User OAuth Token, which starts with xoxp-")
     ).toBeVisible();
     expect(tokenField()).toHaveValue("xoxb-bot");
+  });
+
+  it("saves and removes the app-level token apart from the user token", async () => {
+    answer(account);
+    render(<SlackSettings />);
+    await waitFor(() => expect(appTokenField()).toHaveAttribute("placeholder", "xapp-…"));
+    expect(screen.getByRole("button", { name: "Save app token" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Remove app token" })).not.toBeInTheDocument();
+
+    fireEvent.change(appTokenField(), { target: { value: "xapp-token" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save app token" }));
+
+    await waitFor(() =>
+      expect(appTokenField()).toHaveAttribute(
+        "placeholder",
+        "Saved; enter a new token to replace it"
+      )
+    );
+    expect(invoke).toHaveBeenCalledWith("slack_app_token_save", { value: "xapp-token" });
+    expect(appTokenField()).toHaveValue("");
+    expect(appTokenField()).toHaveAttribute("type", "password");
+    expect(screen.getByText("Connected to Acme as ada")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove app token" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("slack_app_token_remove"));
+    await waitFor(() => expect(appTokenField()).toHaveAttribute("placeholder", "xapp-…"));
+    expect(screen.getByRole("button", { name: "Remove token" })).toBeInTheDocument();
+  });
+
+  it("shows why the app-level token was refused, keeping removal at hand", async () => {
+    answer(null, null, new Error("Failed to read from keychain: denied"));
+    render(<SlackSettings />);
+    expect(await screen.findByText("Error: Failed to read from keychain: denied")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Remove app token" })).toBeInTheDocument();
+
+    cleanup();
+    answer(null, new Error("Slack answered apps.connections.open: invalid_auth"));
+    render(<SlackSettings />);
+    fireEvent.change(appTokenField(), { target: { value: "xapp-token" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save app token" }));
+    expect(
+      await screen.findByText("Error: Slack answered apps.connections.open: invalid_auth")
+    ).toBeVisible();
+    expect(appTokenField()).toHaveValue("xapp-token");
   });
 });
