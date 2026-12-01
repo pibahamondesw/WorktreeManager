@@ -151,6 +151,18 @@ impl TabStore {
         })
     }
 
+    /// Puts a closed tab back last, under its id, so its slot finds the conversation it kept, and
+    /// whether it was closed: a concurrent reopen may have put it back already.
+    pub fn reopen(&self, task_id: &str, main_agent: &str, tab: ChatTab) -> Result<bool, String> {
+        self.change(task_id, main_agent, |tabs| {
+            let closed = !tabs.iter().any(|entry| entry.id == tab.id);
+            if closed {
+                tabs.push(tab);
+            }
+            Ok(closed)
+        })
+    }
+
     pub fn set_agent(
         &self,
         task_id: &str,

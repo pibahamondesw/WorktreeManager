@@ -171,6 +171,7 @@ impl<R: Runtime> Sessions for ChatSessions<R> {
         let request = HeadlessRequest {
             folders: task.folders.clone(),
             resume: launch.resume.clone(),
+            fork: None,
             output_schema: launch.output_schema.clone(),
             env: launch.env.clone(),
             name: Some(launch.name.clone()),

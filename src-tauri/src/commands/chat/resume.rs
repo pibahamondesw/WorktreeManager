@@ -165,6 +165,7 @@ impl ChatRegistry {
                 let request = HeadlessRequest {
                     folders: scheduled.folders.clone(),
                     resume: Some(scheduled.conversation_id.clone()),
+                    fork: None,
                     output_schema: None,
                     env: Vec::new(),
                     name: None,
