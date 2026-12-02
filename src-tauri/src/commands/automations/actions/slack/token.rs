@@ -1,6 +1,6 @@
 //! The Slack user token Slack event triggers poll with, and the app-level token their socket opens
-//! with. Each lives in its own Keychain item; the interface can save one once Slack accepts it,
-//! remove it and ask whether it is saved, or whose it is, never read it back.
+//! with, kept in Keychain with the other automation tokens. The interface can save one once Slack
+//! accepts it, remove it and ask whether it is saved, or whose it is, never read it back.
 
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ use super::socket::{socket_url, SocketState};
 const USER_TOKEN_PREFIX: &str = "xoxp-";
 const APP_TOKEN_PREFIX: &str = "xapp-";
 
-/// The Keychain item holding the Slack token, and the API that checks it.
+/// The Slack token in Keychain, and the API that checks it.
 #[derive(Clone)]
 pub struct SlackToken {
     item: Arc<dyn SecretItem>,
@@ -86,7 +86,7 @@ pub fn slack_token_remove(token: State<'_, SlackToken>) -> Result<(), String> {
     token.remove()
 }
 
-/// The Keychain item holding the Slack app-level token, which opens the socket.
+/// The Slack app-level token in Keychain, which opens the socket.
 #[derive(Clone)]
 pub struct SlackAppToken {
     item: Arc<dyn SecretItem>,

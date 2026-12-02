@@ -2,7 +2,7 @@ use tauri::Manager;
 
 use std::sync::Arc;
 
-use commands::automations::actions::{circleci, slack};
+use commands::automations::actions::{circleci, slack, tokens};
 
 pub mod cli;
 mod cli_bridge;
@@ -40,19 +40,13 @@ pub fn run() {
             }
             std::thread::spawn(commands::chat::purge_stale_chat_images);
             commands::chat::resume::start_resume_timer(app.handle().clone());
-            app.manage(circleci::CircleciToken(std::sync::Arc::new(KeychainItem {
-                service: app.config().identifier.clone(),
-                account: CIRCLECI_TOKEN_ACCOUNT,
-            })));
-            app.manage(slack::SlackToken::new(std::sync::Arc::new(KeychainItem {
-                service: app.config().identifier.clone(),
-                account: SLACK_TOKEN_ACCOUNT,
-            })));
+            let tokens = automation_tokens(&app.config().identifier);
+            app.manage(circleci::CircleciToken(
+                tokens.token(CIRCLECI_TOKEN_ACCOUNT),
+            ));
+            app.manage(slack::SlackToken::new(tokens.token(SLACK_TOKEN_ACCOUNT)));
             app.manage(slack::SlackAppToken::new(
-                std::sync::Arc::new(KeychainItem {
-                    service: app.config().identifier.clone(),
-                    account: SLACK_APP_TOKEN_ACCOUNT,
-                }),
+                tokens.token(SLACK_APP_TOKEN_ACCOUNT),
                 std::sync::Arc::default(),
             ));
             app.manage(
@@ -324,9 +318,30 @@ fn start_linear_triggers(
     Ok(())
 }
 
+const AUTOMATION_TOKENS_ACCOUNT: &str = "automation-tokens";
 const CIRCLECI_TOKEN_ACCOUNT: &str = "circleci-token";
 const SLACK_TOKEN_ACCOUNT: &str = "slack-token";
 const SLACK_APP_TOKEN_ACCOUNT: &str = "slack-app-token";
+
+/// The shared Keychain item of the CircleCI and Slack tokens, which each lived in an item named
+/// after their key before.
+fn automation_tokens(service: &str) -> Arc<tokens::SharedTokens> {
+    let item = |account| -> Arc<dyn circleci::SecretItem> {
+        Arc::new(KeychainItem {
+            service: service.into(),
+            account,
+        })
+    };
+    let previous = [
+        CIRCLECI_TOKEN_ACCOUNT,
+        SLACK_TOKEN_ACCOUNT,
+        SLACK_APP_TOKEN_ACCOUNT,
+    ]
+    .into_iter()
+    .map(|account| (account, item(account)))
+    .collect();
+    tokens::SharedTokens::new(item(AUTOMATION_TOKENS_ACCOUNT), previous)
+}
 
 /// A Keychain item of the app's own service, apart from the Linear keys the frontend owns.
 struct KeychainItem {

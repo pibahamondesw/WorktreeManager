@@ -13,6 +13,7 @@ pub mod linear;
 pub mod slack;
 #[cfg(test)]
 mod tests;
+pub mod tokens;
 
 use std::sync::Arc;
 
