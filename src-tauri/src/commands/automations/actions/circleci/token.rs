@@ -1,18 +1,19 @@
-//! The CircleCI personal token CircleCI event triggers poll with. It lives in its own Keychain
-//! item; the interface can save or remove it and ask whether one is saved, never read it back.
+//! The CircleCI personal token CircleCI event triggers poll with, kept in Keychain with the other
+//! automation tokens. The interface can save or remove it and ask whether one is saved, never read
+//! it back.
 
 use std::sync::Arc;
 
 use tauri::State;
 
-/// One Keychain item.
+/// One secret in Keychain.
 pub trait SecretItem: Send + Sync {
     fn read(&self) -> Result<Option<String>, String>;
     /// Removes the item when `value` is `None`.
     fn write(&self, value: Option<&str>) -> Result<(), String>;
 }
 
-/// The Keychain item holding the CircleCI token.
+/// The CircleCI token in Keychain.
 #[derive(Clone)]
 pub struct CircleciToken(pub Arc<dyn SecretItem>);
 
