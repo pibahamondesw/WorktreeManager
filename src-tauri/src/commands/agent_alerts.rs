@@ -15,6 +15,8 @@ use tauri::{AppHandle, Manager, Runtime};
 
 use super::agent_notifications;
 use super::agents::Agents;
+#[cfg(not(windows))]
+use super::process::spawn_and_reap;
 use super::user_file::UserFile;
 
 const LOCAL_PROFILE: &str = "com.worktreemanager.dev.local";
@@ -399,14 +401,7 @@ pub fn play_sound(sound: &str) {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    run_and_reap_in_background(afplay);
-}
-
-#[cfg(not(windows))]
-fn run_and_reap_in_background(
-    mut command: Command,
-) -> std::thread::JoinHandle<std::io::Result<std::process::ExitStatus>> {
-    std::thread::spawn(move || command.status())
+    let _ = spawn_and_reap(&mut afplay);
 }
 
 /// Where a notification click leads: the task, and the surface the agent runs in.
@@ -501,16 +496,6 @@ mod tests {
 
     fn command(state: &str) -> String {
         hook_command(TARGET, "claude", state)
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn background_command_is_waited_for_so_it_leaves_no_zombie() {
-        let status = run_and_reap_in_background(Command::new("/usr/bin/true"))
-            .join()
-            .unwrap()
-            .unwrap();
-        assert!(status.success());
     }
 
     #[cfg(not(windows))]

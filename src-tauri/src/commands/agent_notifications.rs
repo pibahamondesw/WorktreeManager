@@ -43,6 +43,8 @@ mod macos {
     use std::process::Command;
     use std::sync::Mutex;
 
+    use crate::commands::process::spawn_and_reap;
+
     use block2::RcBlock;
     use objc2::rc::Retained;
     use objc2::runtime::AnyClass;
@@ -252,9 +254,7 @@ mod macos {
     }
 
     pub fn open_settings() -> Result<(), String> {
-        Command::new(GUI_LAUNCHER)
-            .arg(NOTIFICATION_SETTINGS_URL)
-            .spawn()
+        spawn_and_reap(Command::new(GUI_LAUNCHER).arg(NOTIFICATION_SETTINGS_URL))
             .map(drop)
             .map_err(|error| error.to_string())
     }

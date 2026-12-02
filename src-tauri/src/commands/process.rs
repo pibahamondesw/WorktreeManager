@@ -1,7 +1,15 @@
-use std::process::{Child, Command};
+use std::io;
+use std::process::{Child, Command, ExitStatus};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::platform;
+
+/// Starts a fire-and-forget command and waits for it on its own thread so it leaves no zombie.
+pub fn spawn_and_reap(command: &mut Command) -> io::Result<JoinHandle<io::Result<ExitStatus>>> {
+    let mut child = command.spawn()?;
+    Ok(std::thread::spawn(move || child.wait()))
+}
 
 pub struct OwnedProcess {
     child: Child,
@@ -68,6 +76,21 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;
+
+    #[test]
+    fn spawned_command_is_waited_for_so_it_leaves_no_zombie() {
+        let status = spawn_and_reap(&mut Command::new("/usr/bin/true"))
+            .unwrap()
+            .join()
+            .unwrap()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn spawn_failure_is_reported_to_the_caller() {
+        assert!(spawn_and_reap(&mut Command::new("/nonexistent/wtm-command")).is_err());
+    }
 
     #[test]
     fn closing_one_process_group_preserves_another() {
