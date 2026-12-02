@@ -6,6 +6,7 @@ use std::process::Output;
 
 use super::agents::Agents;
 use super::login_shell::{cli_available, LoginShell};
+use super::process::spawn_and_reap;
 use super::validation::resolve_file;
 use super::workspace::TaskWorkspaceFiles;
 
@@ -204,9 +205,7 @@ const ZED_CLI: &str = "true";
 /// first folder with `open -a Zed` (plus a hint) when the CLI isn't on PATH.
 fn open_zed(folders: &[String]) -> Result<String, String> {
     if cli_available(ZED_CLI) {
-        LoginShell::program(ZED_CLI, folders)
-            .command()
-            .spawn()
+        spawn_and_reap(&mut LoginShell::program(ZED_CLI, folders).command())
             .map_err(|e| format!("Failed to launch Zed: {e}"))?;
         Ok(format!("Zed opened {} folder(s)", folders.len()))
     } else {
