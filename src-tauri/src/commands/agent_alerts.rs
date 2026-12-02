@@ -382,17 +382,31 @@ pub fn play_sound(sound: &str) {
     });
 }
 
+/// Tests launch a harmless stand-in instead of playing a sound.
+#[cfg(all(not(windows), not(test)))]
+const AFPLAY: &str = "/usr/bin/afplay";
+#[cfg(all(not(windows), test))]
+const AFPLAY: &str = "true";
+
 #[cfg(not(windows))]
 pub fn play_sound(sound: &str) {
     if !SYSTEM_SOUNDS.contains(&sound) {
         return;
     }
-    let _ = Command::new("/usr/bin/afplay")
+    let mut afplay = Command::new(AFPLAY);
+    afplay
         .arg(format!("/System/Library/Sounds/{sound}.aiff"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+        .stderr(Stdio::null());
+    run_and_reap_in_background(afplay);
+}
+
+#[cfg(not(windows))]
+fn run_and_reap_in_background(
+    mut command: Command,
+) -> std::thread::JoinHandle<std::io::Result<std::process::ExitStatus>> {
+    std::thread::spawn(move || command.status())
 }
 
 /// Where a notification click leads: the task, and the surface the agent runs in.
@@ -487,6 +501,22 @@ mod tests {
 
     fn command(state: &str) -> String {
         hook_command(TARGET, "claude", state)
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn background_command_is_waited_for_so_it_leaves_no_zombie() {
+        let status = run_and_reap_in_background(Command::new("/usr/bin/true"))
+            .join()
+            .unwrap()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn known_sound_is_played_without_waiting_for_it() {
+        play_sound("Glass");
     }
 
     #[cfg(target_os = "macos")]
