@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  AutomationDefinition,
   AutomationEntry,
   AutomationRun,
   AutomationState,
@@ -123,6 +124,46 @@ it("summarizes triggers", () => {
   expect(
     triggerSummary({ ...definition, trigger: { manual: true, schedule: null, capacity: true } })
   ).toBe("Manual · freed slots");
+});
+
+const eventsOnly = (events: Partial<AutomationDefinition["trigger"]>) => ({
+  ...entry.definition!,
+  trigger: { manual: false, schedule: null, ...events },
+});
+
+it("summarizes an automation triggered only by events", () => {
+  expect(triggerSummary(eventsOnly({ events: [{ type: "pr.merged" }] }))).toBe("App pr.merged");
+});
+
+it("groups events by source and names each type once", () => {
+  const definition = eventsOnly({
+    linearEvents: [
+      { type: "issue.created" },
+      { type: "issue.state_changed" },
+      { type: "issue.created" },
+    ],
+    slackEvents: [{ type: "reaction.added" }],
+  });
+  expect(triggerSummary(definition)).toBe(
+    "Linear issue.created, issue.state_changed · Slack reaction.added"
+  );
+});
+
+it("lists events after the schedule and before manual", () => {
+  const schedule = { cron: "0 9 * * *", tz: "UTC", catchUp: "latest" as const };
+  const definition = eventsOnly({
+    manual: true,
+    schedule,
+    githubEvents: [{ type: "pr.review_requested" }],
+    circleciEvents: [{ type: "workflow.failed" }],
+  });
+  expect(triggerSummary(definition)).toBe(
+    "Schedule 0 9 * * * (UTC) · GitHub pr.review_requested · CircleCI workflow.failed · manual"
+  );
+});
+
+it("ignores empty event lists", () => {
+  expect(triggerSummary(eventsOnly({ events: [], slackEvents: [] }))).toBe("No trigger");
 });
 
 it("describes run results, start and duration", () => {

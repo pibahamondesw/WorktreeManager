@@ -29,6 +29,11 @@ export interface AutomationDefinition {
     schedule: { cron: string; tz: string; catchUp: "latest" | "skip" } | null;
     cli?: boolean;
     capacity?: boolean;
+    events?: EventTrigger[];
+    linearEvents?: EventTrigger[];
+    githubEvents?: EventTrigger[];
+    circleciEvents?: EventTrigger[];
+    slackEvents?: EventTrigger[];
   };
   steps: PipelineStep[];
   target?: { repos: TargetRepo[] };
@@ -36,6 +41,11 @@ export interface AutomationDefinition {
   /** Present in campaigns. */
   selector?: { maxNewItems: number | null } | null;
   pools?: { active: number; openPrs: number };
+}
+
+/** An event trigger, by its type; its filters are not summarized. */
+interface EventTrigger {
+  type: string;
 }
 
 type GotoLimit = { count: number } | { budget: string };
@@ -617,15 +627,34 @@ export function toggleSummary(state: AutomationState | null): string | null {
 
 export function triggerSummary(definition: AutomationDefinition): string {
   const { manual, schedule, cli, capacity } = definition.trigger;
-  if (!schedule && !cli && !capacity) return manual ? "Manual only" : "No trigger";
+  const events = eventSummaries(definition.trigger);
+  if (!schedule && !cli && !capacity && events.length === 0)
+    return manual ? "Manual only" : "No trigger";
   const sources = [
     schedule && `Schedule ${schedule.cron} (${schedule.tz})`,
+    ...events,
     manual && "manual",
     cli && "CLI",
     capacity && "freed slots",
   ].filter(Boolean);
   const summary = sources.join(" · ");
   return summary.charAt(0).toUpperCase() + summary.slice(1);
+}
+
+const EVENT_SOURCES = [
+  ["events", "app"],
+  ["linearEvents", "Linear"],
+  ["githubEvents", "GitHub"],
+  ["circleciEvents", "CircleCI"],
+  ["slackEvents", "Slack"],
+] as const;
+
+/** One entry per event source, naming each event type it listens to once. */
+function eventSummaries(trigger: AutomationDefinition["trigger"]): string[] {
+  return EVENT_SOURCES.flatMap(([field, source]) => {
+    const types = [...new Set((trigger[field] ?? []).map((event) => event.type))];
+    return types.length > 0 ? [`${source} ${types.join(", ")}`] : [];
+  });
 }
 
 export const humanize = (value: string) => value.replace(/_/g, " ");
