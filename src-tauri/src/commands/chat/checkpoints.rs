@@ -1,6 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -158,6 +159,7 @@ pub struct RewindPreview {
 #[derive(Clone)]
 pub struct Checkpoints {
     dir: PathBuf,
+    recent_bases: Arc<Mutex<HashMap<(String, String), Arc<Tree>>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -251,6 +253,8 @@ fn same_content(file: &Option<FileState>, other: &Option<FileState>) -> bool {
 
 type Tree = BTreeMap<String, BaseFile>;
 
+const RECENT_BASES_LIMIT: usize = 8;
+
 type FileWrite = (PathBuf, Option<FileState>, Option<Vec<u8>>);
 
 pub(super) fn hash(bytes: &[u8]) -> String {
@@ -293,6 +297,7 @@ impl Checkpoints {
     pub fn new(app_data: &Path) -> Self {
         Self {
             dir: app_data.join("chat-checkpoints"),
+            recent_bases: Arc::default(),
         }
     }
 
@@ -384,7 +389,23 @@ impl Checkpoints {
 
     /// The commit's files with their content hashes. Bases saved by earlier versions are still
     /// read, so turns on commits that Git has since dropped keep working.
-    fn base(&self, folder: &str, head: &str) -> Result<Tree, String> {
+    /// Commits never change, so recent bases stay in memory for the many loads of one chat's
+    /// changes.
+    fn base(&self, folder: &str, head: &str) -> Result<Arc<Tree>, String> {
+        let key = (folder.to_string(), head.trim().to_string());
+        if let Some(base) = self.recent_bases.lock().unwrap().get(&key) {
+            return Ok(base.clone());
+        }
+        let base = Arc::new(self.read_base(folder, head)?);
+        let mut recent = self.recent_bases.lock().unwrap();
+        if recent.len() >= RECENT_BASES_LIMIT {
+            recent.clear();
+        }
+        recent.insert(key, base.clone());
+        Ok(base)
+    }
+
+    fn read_base(&self, folder: &str, head: &str) -> Result<Tree, String> {
         if let Ok(base) = self.read(&legacy_base_name(folder, head)) {
             return Ok(base);
         }
@@ -592,12 +613,12 @@ impl Checkpoints {
             if repository.delta {
                 let base = self.base(&repository.folder, &repository.head)?;
                 let removed = repository.removed.iter().cloned().collect::<BTreeSet<_>>();
-                for (path, base) in base {
-                    if !removed.contains(&path) {
+                for (path, base) in base.iter() {
+                    if !removed.contains(path) {
                         repository
                             .files
-                            .entry(path)
-                            .or_insert_with(|| base_state(&base));
+                            .entry(path.clone())
+                            .or_insert_with(|| base_state(base));
                     }
                 }
                 repository.delta = false;
@@ -775,7 +796,7 @@ impl Checkpoints {
         })
     }
 
-    fn shifted_trees(&self, baseline: &Baseline, folder: &str) -> Option<(Tree, Tree)> {
+    fn shifted_trees(&self, baseline: &Baseline, folder: &str) -> Option<(Arc<Tree>, Arc<Tree>)> {
         let shift = baseline.shift(folder)?;
         let from = self.base(folder, &shift.from).ok()?;
         let to = self.base(folder, &shift.to).ok()?;
@@ -785,7 +806,7 @@ impl Checkpoints {
     fn rebased_files(
         &self,
         folder: &str,
-        (from, to): (Tree, Tree),
+        (from, to): (Arc<Tree>, Arc<Tree>),
         mut files: BTreeMap<String, FileState>,
     ) -> BTreeMap<String, FileState> {
         let moved = from
@@ -1424,21 +1445,22 @@ pub(super) mod tests {
     fn commits_reuse_cached_object_hashes_instead_of_saving_a_base_per_commit() {
         let fixture = Fixture::new(1);
         let folder = &fixture.folders[0];
-        fixture.store.capture(&fixture.folders).unwrap();
+        let id = fixture.store.capture(&fixture.folders).unwrap();
+        let object = fixture.store.load(&id).unwrap().repositories[0].files["file.txt"]
+            .git_blob
+            .clone()
+            .unwrap();
+        let shard = hash_shard_name(&object);
+        let mut hashes: BTreeMap<String, String> = fixture.store.read(&shard).unwrap();
+        hashes.insert(object, "cached".into());
+        fixture.store.save(&shard, &hashes).unwrap();
+
         fs::write(fixture.file(0, "second.txt"), "second").unwrap();
         git(folder, &["add", "."]).unwrap();
         git(folder, &["commit", "-qm", "second"]).unwrap();
         fixture.store.capture(&fixture.folders).unwrap();
         assert_eq!(store_files(&fixture.store, "base-"), 0);
-
         let head = String::from_utf8(git(folder, &["rev-parse", "HEAD"]).unwrap()).unwrap();
-        let object = fixture.store.base(folder, &head).unwrap()["file.txt"]
-            .object
-            .clone();
-        let shard = hash_shard_name(&object);
-        let mut hashes: BTreeMap<String, String> = fixture.store.read(&shard).unwrap();
-        hashes.insert(object, "cached".into());
-        fixture.store.save(&shard, &hashes).unwrap();
         assert_eq!(
             fixture.store.base(folder, &head).unwrap()["file.txt"].hash,
             "cached"
@@ -1465,6 +1487,27 @@ pub(super) mod tests {
             .store
             .read::<StampCache>(&stamp_cache_name(&fixture.folders[1]))
             .is_ok());
+    }
+
+    #[test]
+    fn recent_bases_are_reused_until_the_memory_limit_is_reached() {
+        let fixture = Fixture::new(1);
+        let folder = &fixture.folders[0];
+        let first = fixture.store.base(folder, "HEAD\n").unwrap();
+        assert!(Arc::ptr_eq(
+            &first,
+            &fixture.store.base(folder, "HEAD").unwrap()
+        ));
+        for revision in 1..=RECENT_BASES_LIMIT {
+            fixture
+                .store
+                .base(folder, &format!("HEAD{}", "~0".repeat(revision)))
+                .unwrap();
+        }
+        assert!(!Arc::ptr_eq(
+            &first,
+            &fixture.store.base(folder, "HEAD").unwrap()
+        ));
     }
 
     #[test]
