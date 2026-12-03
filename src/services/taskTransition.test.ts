@@ -44,11 +44,13 @@ it("names the card parts and hides the embedded editor only for the transition",
 
   expect(update).toHaveBeenCalledOnce();
   expect(card.style.viewTransitionName).toBe("task-shell");
+  expect(card.dataset.viewTransitioning).toBe("");
   expect(card.querySelector<HTMLElement>("h3")!.style.viewTransitionName).toBe("task-title");
   expect(releaseEditor).not.toHaveBeenCalled();
   finish();
   await finished;
   await Promise.resolve();
   expect(card.style.viewTransitionName).toBe("");
+  expect(card.dataset.viewTransitioning).toBeUndefined();
   expect(releaseEditor).toHaveBeenCalledOnce();
 });
