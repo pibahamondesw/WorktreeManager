@@ -1,6 +1,6 @@
 use super::*;
 use crate::commands::automations::actions::slack::token::{
-    slack_app_token_remove, slack_app_token_save, slack_app_token_saved,
+    slack_app_token_remove, slack_app_token_save, slack_app_token_saved, slack_events_off,
 };
 
 fn pushed(seconds: i64, channel: &str, user: &str, text: &str) -> Value {
@@ -327,37 +327,38 @@ fn nothing_is_asked_without_slack_triggers() {
 }
 
 #[test]
-fn polling_slows_down_while_the_socket_brings_events() {
+fn only_reactions_poll_slower_while_the_socket_brings_events() {
     let mut harness = Harness::new();
     harness.scratch.define("follower", FOLLOWER);
+    harness.scratch.define("reactor", REACTOR);
     harness
         .scratch
         .set_state("follower", true, Some(channels(&[("C0001", &ts(0))])));
+    harness.scratch.set_state("reactor", true, Some(seen(&[])));
     let polled = |harness: &Harness| {
-        harness
-            .slack
-            .asked()
-            .iter()
-            .any(|call| call.starts_with("conversations.history"))
+        let asked = harness.slack.asked();
+        let read = |method: &str| asked.iter().any(|call| call.starts_with(method));
+        (read("conversations.history"), read("reactions.list"))
     };
 
     assert!(!harness.socket.wanted());
     harness.poll(0);
     assert!(harness.socket.wanted());
-    assert!(polled(&harness));
+    assert_eq!(polled(&harness), (true, true));
     harness.socket.set_live(true);
     harness.poll(60);
-    assert!(!polled(&harness));
+    assert_eq!(polled(&harness), (true, false));
     harness.poll(899);
-    assert!(!polled(&harness));
-    harness.poll(900);
-    assert!(polled(&harness));
-    harness.socket.set_live(false);
+    assert_eq!(polled(&harness), (true, false));
     harness.poll(960);
-    assert!(polled(&harness));
+    assert_eq!(polled(&harness), (true, true));
+    harness.socket.set_live(false);
+    harness.poll(1020);
+    assert_eq!(polled(&harness), (true, true));
 
     harness.scratch.set_state("follower", false, None);
-    harness.poll(1020);
+    harness.scratch.set_state("reactor", false, None);
+    harness.poll(1080);
     assert!(!harness.socket.wanted());
 }
 
@@ -405,9 +406,13 @@ fn the_app_token_is_saved_once_slack_opens_a_socket_with_it() {
         .iter()
         .all(|head| head.starts_with("post ") && head.contains(&format!("bearer {APP_TOKEN}"))));
 
+    socket.suspect(at(0));
+    socket.confirm_missed();
+    assert!(slack_events_off(state()));
     slack_app_token_remove(state()).unwrap();
     assert_eq!(item.read(), Ok(None));
     assert_eq!(socket.token_version(), 2);
+    assert!(!slack_events_off(state()));
     *item.0.lock().unwrap() = Err("Failed to read from keychain: denied".into());
     assert_eq!(
         slack_app_token_saved(state()),

@@ -12,6 +12,7 @@ import { AutomationInbox } from "./AutomationInbox";
 import { OpenConversation, OpenConversationContext } from "./openConversation";
 import { AutomationTasksContext } from "./automationTasks";
 import { InboxItem } from "../../services/automationInbox";
+import { useSlackEventsOff } from "../../hooks/useSlackEventsOff";
 
 const NO_TASKS: Task[] = [];
 
@@ -65,6 +66,7 @@ export function AutomationsModal({
     automations[0];
   const contentRef = useRef<HTMLDivElement>(null);
   const taskIds = useMemo(() => new Set(tasks.map((task) => task.id)), [tasks]);
+  const slackEventsOff = useSlackEventsOff();
 
   useEffect(() => {
     if (!open) return;
@@ -109,6 +111,7 @@ export function AutomationsModal({
                   onAnswer={(item, answer) => answerApproval(item, answer).then(onChanged)}
                   taskIds={taskIds}
                   focusKey={inbox.focusKey}
+                  slackEventsOff={slackEventsOff}
                 />
               ) : (
                 selected && (

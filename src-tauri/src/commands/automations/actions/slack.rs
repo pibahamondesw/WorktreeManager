@@ -1,9 +1,11 @@
 //! Slack messages in followed channels, messages that mention the owner anywhere and reactions
 //! fire the automations whose `event` triggers match them. With an app-level token, Slack pushes
-//! them through Socket Mode as they happen. Slack is also polled with the owner's user token for
-//! each channel an enabled automation follows, for the owner's mentions and for the owner's
-//! reactions when a trigger can match them: once a minute, or every 15 minutes while the socket
-//! brings events, backing off after failures as the other polled triggers do. Both ways share the
+//! reactions and direct messages through Socket Mode as they happen. Slack is also polled with the
+//! owner's user token for each channel an enabled automation follows, for the owner's mentions and
+//! for the owner's reactions when a trigger can match them: once a minute, reactions every 15
+//! minutes while the socket brings events, backing off after failures as the other polled triggers
+//! do. Polling that finds a reaction or a direct message the open socket did not bring tells that
+//! Slack turned the app's events off. Both ways share the
 //! matching and the trigger keys, so an event read by both fires once. Each automation keeps, per
 //! channel and for mentions, the Slack timestamp after which polled messages are new, and the
 //! owner's latest reactions it has seen: the first poll after it is enabled only records them, and
@@ -32,11 +34,12 @@ use crate::commands::automations::store::SlackCursor;
 use crate::commands::automations::watchers::backoff_ms;
 use api::{Channel, Mention, Message, Reaction, SlackAccount, SlackReader};
 pub use api::{RestSlack, SlackApi, TokenReader};
-use socket::SocketState;
+use socket::{SocketState, CLOCK_MARGIN};
 pub use token::{SlackAppToken, SlackToken};
 
 const INTERVAL_MS: u64 = 60 * 1000;
-/// How often Slack is polled while the socket brings events: only to catch up on what it missed.
+/// How often reactions are polled while the socket brings events: only to catch up on what it
+/// missed. Channel messages and mentions do not come through the socket.
 const LIVE_INTERVAL_MS: u64 = 15 * 60 * 1000;
 const MAX_BACKOFF_MS: u64 = 15 * 60 * 1000;
 /// How far back a poll catches up, and how old a thread can be for its new replies to fire.
@@ -73,11 +76,15 @@ pub struct SlackTriggers {
     channels: HashMap<String, (Timestamp, Channel)>,
     /// Whose the user token is, and when it was asked.
     account: Option<(Timestamp, Result<SlackAccount, String>)>,
+    /// The automations whose seen reactions the last reactions poll recorded: only for them does
+    /// a reaction they have not seen tell it came after that poll.
+    reactions_recorded_for: HashSet<String>,
 }
 
 #[derive(Default)]
 struct Poll {
     polled_at_ms: Option<i64>,
+    succeeded_at_ms: Option<i64>,
     failures: u32,
 }
 
@@ -178,6 +185,7 @@ impl SlackTriggers {
             polls: HashMap::new(),
             channels: HashMap::new(),
             account: None,
+            reactions_recorded_for: HashSet::new(),
         }
     }
 
@@ -190,18 +198,20 @@ impl SlackTriggers {
         definitions: &[&AutomationDefinition],
         now: Timestamp,
     ) -> Vec<EventRun> {
+        self.socket.confirm_missed();
         let now_ms = now.as_millisecond();
         let owner = self.known_owner();
         let mut listeners = listening(store, definitions, owner.as_deref());
         self.socket.want(!listeners.is_empty());
-        let interval = if self.socket.live() {
-            LIVE_INTERVAL_MS
-        } else {
-            INTERVAL_MS
-        };
+        let live = self.socket.live();
         let due: Vec<String> = resources(&listeners, owner.as_deref())
             .into_iter()
             .filter(|resource| {
+                let interval = if live && resource == REACTIONS {
+                    LIVE_INTERVAL_MS
+                } else {
+                    INTERVAL_MS
+                };
                 self.polls
                     .entry(resource.clone())
                     .or_default()
@@ -236,7 +246,9 @@ impl SlackTriggers {
             };
             match polled {
                 Ok(fired) => {
-                    self.polls.entry(resource.clone()).or_default().failures = 0;
+                    let poll = self.polls.entry(resource.clone()).or_default();
+                    poll.failures = 0;
+                    poll.succeeded_at_ms = Some(now_ms);
                     runs.extend(fired);
                 }
                 Err(error) => self.fail(resource, &error),
@@ -251,6 +263,19 @@ impl SlackTriggers {
             .as_ref()
             .and_then(|(_, answer)| answer.as_ref().ok())
             .map(|account| account.user_id.clone())
+    }
+
+    /// Polling fired on an event that happened at `at` or later: a miss of the socket when it was
+    /// open then, unless an event arrives around or after it.
+    fn missed_since(&self, at: Timestamp) {
+        let open_before = self
+            .socket
+            .delivery()
+            .open_since
+            .is_some_and(|open| open + CLOCK_MARGIN <= at);
+        if open_before {
+            self.socket.suspect(at);
+        }
     }
 
     fn fail(&mut self, resource: &str, error: &str) {
@@ -330,9 +355,17 @@ impl SlackTriggers {
                     message,
                     reaction: None,
                 };
-                runs.extend(fire_matching(
-                    store, executor, listener, &event, &info, account, now,
-                ));
+                let Some(run) =
+                    fire_matching(store, executor, listener, &event, &info, account, now)
+                else {
+                    continue;
+                };
+                if info.direct() && !run.fired.deduped {
+                    if let Some(posted_at) = instant_of(&message.ts) {
+                        self.missed_since(posted_at);
+                    }
+                }
+                runs.push(run);
             }
             if newer(&advanced, &cursor) {
                 listener
@@ -469,6 +502,12 @@ impl SlackTriggers {
         if reacting.is_empty() {
             return Ok(Vec::new());
         }
+        let previous_poll = self
+            .polls
+            .get(REACTIONS)
+            .and_then(|poll| poll.succeeded_at_ms)
+            .and_then(|ms| Timestamp::from_millisecond(ms).ok());
+        let recorded_before = std::mem::take(&mut self.reactions_recorded_for);
         let me = account.user_id.as_str();
         let seen_sets: Vec<HashSet<String>> = reacting
             .iter()
@@ -507,11 +546,21 @@ impl SlackTriggers {
             let seen = listener.seen_reactions(me).cloned();
             if let Some(seen) = &seen {
                 for (_, event) in read.iter().filter(|(key, _)| !seen.contains(key)) {
-                    if let Some(Some(info)) = infos.get(event.channel) {
-                        runs.extend(fire_matching(
-                            store, executor, listener, event, info, account, now,
-                        ));
+                    let Some(Some(info)) = infos.get(event.channel) else {
+                        continue;
+                    };
+                    let Some(run) =
+                        fire_matching(store, executor, listener, event, info, account, now)
+                    else {
+                        continue;
+                    };
+                    let recorded = recorded_before.contains(&listener.definition.name);
+                    if let Some(previous_poll) =
+                        previous_poll.filter(|_| recorded && !run.fired.deduped)
+                    {
+                        self.missed_since(previous_poll);
                     }
+                    runs.push(run);
                 }
             } else {
                 let started = format!(
@@ -527,6 +576,8 @@ impl SlackTriggers {
                 listener.cursor.reaction_user = Some(me.to_string());
                 listener.save(store);
             }
+            self.reactions_recorded_for
+                .insert(listener.definition.name.clone());
         }
         Ok(runs)
     }
@@ -1096,6 +1147,10 @@ fn micros(ts: &str) -> Option<i64> {
     let seconds: i64 = seconds.parse().ok()?;
     let fraction: i64 = format!("{fraction:0<6}").parse().ok()?;
     Some(seconds * 1_000_000 + fraction)
+}
+
+fn instant_of(ts: &str) -> Option<Timestamp> {
+    micros(ts).and_then(|micros| Timestamp::from_microsecond(micros).ok())
 }
 
 /// `instant` as a Slack timestamp.

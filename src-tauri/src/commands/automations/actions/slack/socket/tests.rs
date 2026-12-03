@@ -168,7 +168,7 @@ fn each_envelope_is_acknowledged_and_its_event_handed_over() {
 }
 
 #[test]
-fn the_socket_is_live_only_once_events_arrive_and_remembers_it_heard_them() {
+fn the_socket_is_live_only_once_events_arrive_and_records_when_it_opened_and_heard_them() {
     let mut harness = Harness::new(vec![Open::Connects(
         vec![
             Step::Frame(json!({ "type": "hello" })),
@@ -178,17 +178,29 @@ fn the_socket_is_live_only_once_events_arrive_and_remembers_it_heard_them() {
         ],
         false,
     )]);
-    harness.socket.silence = Duration::ZERO;
-    let live = Arc::new(Mutex::new(Vec::new()));
-    let state = harness.state.clone();
-    let seen = live.clone();
     harness
-        .socket
-        .step(&move |_| seen.lock().unwrap().push(state.live()));
+        .state
+        .opened(Some(Timestamp::now() - CLOCK_MARGIN * 10));
+    harness.state.suspect(Timestamp::now() - CLOCK_MARGIN * 5);
+    harness.state.confirm_missed();
+    assert!(harness.state.events_off());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let state = harness.state.clone();
+    let record = seen.clone();
+    harness.socket.step(&move |_| {
+        let clock = state.delivery();
+        record.lock().unwrap().push((
+            state.live(),
+            clock.open_since.is_some(),
+            clock.last_event_at.is_some(),
+            state.events_off(),
+        ));
+    });
 
-    assert_eq!(*live.lock().unwrap(), [true]);
+    assert_eq!(*seen.lock().unwrap(), [(true, true, true, false)]);
     assert!(!harness.state.live());
-    assert!(harness.socket.heard);
+    assert!(harness.state.delivery().open_since.is_none());
+    assert!(harness.state.delivery().last_event_at.is_some());
 }
 
 #[test]

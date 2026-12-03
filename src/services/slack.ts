@@ -23,6 +23,18 @@ export const saveSlackAppToken = (value: string) => invoke<void>("slack_app_toke
 
 export const removeSlackAppToken = () => invoke<void>("slack_app_token_remove");
 
+export const slackEventsOff = () => invoke<boolean>("slack_events_off");
+
+/** Emitted with whether Slack turned off the app's events each time that changes. */
+export const SLACK_EVENTS_OFF_EVENT = "slack-events-off";
+
+/**
+ * Events the socket brings. Slack turns off the events of an app that receives over 1,000 an hour
+ * while most deliveries fail, as they do while the app is closed, so channel messages and mentions
+ * are polled instead.
+ */
+const SLACK_USER_EVENTS = ["message.im", "message.mpim", "reaction_added"];
+
 /**
  * User scopes only, no bot: the token sees what its owner sees. Slack leaves Enable Events off in
  * Event Subscriptions whatever the manifest says, so the owner turns it on for the socket.
@@ -51,13 +63,7 @@ const SLACK_APP_MANIFEST = {
   },
   settings: {
     event_subscriptions: {
-      user_events: [
-        "message.channels",
-        "message.groups",
-        "message.im",
-        "message.mpim",
-        "reaction_added",
-      ],
+      user_events: SLACK_USER_EVENTS,
     },
     org_deploy_enabled: false,
     socket_mode_enabled: true,

@@ -149,6 +149,7 @@ pub fn run() {
                 slack::token::slack_app_token_saved,
                 slack::token::slack_app_token_save,
                 slack::token::slack_app_token_remove,
+                slack::token::slack_events_off,
                 commands::terminal::terminal_open,
                 commands::terminal::terminal_write,
                 commands::terminal::terminal_resize,
@@ -322,6 +323,7 @@ const AUTOMATION_TOKENS_ACCOUNT: &str = "automation-tokens";
 const CIRCLECI_TOKEN_ACCOUNT: &str = "circleci-token";
 const SLACK_TOKEN_ACCOUNT: &str = "slack-token";
 const SLACK_APP_TOKEN_ACCOUNT: &str = "slack-app-token";
+const SLACK_EVENTS_OFF_EVENT: &str = "slack-events-off";
 
 /// The shared Keychain item of the CircleCI and Slack tokens, which each lived in an item named
 /// after their key before.
@@ -416,11 +418,16 @@ fn start_slack_triggers(
 ) -> Result<(), String> {
     use commands::automations::{definition, store::RunStore};
     use std::sync::PoisonError;
+    use tauri::Emitter;
     let store = RunStore::of(app)?;
     let saved = app.state::<slack::SlackToken>().inner().clone();
     let token: slack::TokenReader = Arc::new(move || saved.read());
     let app_token = app.state::<slack::SlackAppToken>().inner().clone();
     let socket_state = app_token.state();
+    let events_off_app = app.clone();
+    socket_state.on_events_off(move |off| {
+        let _ = events_off_app.emit_to("main", SLACK_EVENTS_OFF_EVENT, off);
+    });
     let triggers = Arc::new(std::sync::Mutex::new(slack::SlackTriggers::new(
         Arc::new(slack::RestSlack::new(token)),
         socket_state.clone(),
@@ -447,7 +454,9 @@ fn start_slack_triggers(
         executor.clone(),
     );
     std::thread::spawn(move || {
-        log::info!("Slack triggers poll every minute, or every 15 while the socket brings events");
+        log::info!(
+            "Slack triggers poll every minute, reactions every 15 while the socket brings events"
+        );
         loop {
             match definition::load_current(&poll_app) {
                 Ok(entries) => {

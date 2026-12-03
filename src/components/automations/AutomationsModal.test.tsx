@@ -12,6 +12,7 @@ import { useEditorOcclusion } from "../../hooks/useEditorOcclusion";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("../../hooks/useEditorOcclusion", () => ({ useEditorOcclusion: vi.fn() }));
+vi.mock("../../hooks/useSlackEventsOff", () => ({ useSlackEventsOff: () => true }));
 
 const summary = (name: string): AutomationSummary => ({
   entry: {
@@ -139,6 +140,7 @@ it("opens an Inbox entry's conversation from the Inbox tab", () => {
   fireEvent.keyDown(screen.getByRole("tab", { name: /babysitter/ }), { key: "ArrowUp" });
   expect(inbox).toHaveFocus();
   expect(screen.getByRole("tabpanel", { name: "Inbox" })).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("Slack turned off your Slack app's events");
 
   fireEvent.click(screen.getByRole("button", { name: "Unread: Findings to review" }));
 

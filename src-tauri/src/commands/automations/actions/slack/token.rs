@@ -149,6 +149,12 @@ pub async fn slack_app_token_save(
     blocking(move || token.save(&value)).await
 }
 
+/// Whether Slack turned off the app's events, so the socket brings nothing.
+#[tauri::command]
+pub fn slack_events_off(token: State<'_, SlackAppToken>) -> bool {
+    token.state.events_off()
+}
+
 #[tauri::command]
 pub fn slack_app_token_remove(token: State<'_, SlackAppToken>) -> Result<(), String> {
     token.remove()

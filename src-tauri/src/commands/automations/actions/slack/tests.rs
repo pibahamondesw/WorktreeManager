@@ -8,6 +8,7 @@ use std::thread;
 use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 use tauri::Manager;
 
+mod events_off;
 mod pushed;
 
 use super::super::circleci::SecretItem;

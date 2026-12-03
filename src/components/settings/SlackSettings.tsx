@@ -2,6 +2,8 @@ import { FormEvent, useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
+import { SlackEventsOffNotice } from "../automations/SlackEventsOffNotice";
+import { useSlackEventsOff } from "../../hooks/useSlackEventsOff";
 import {
   removeSlackAppToken,
   removeSlackToken,
@@ -22,6 +24,7 @@ export function SlackSettings() {
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const eventsOff = useSlackEventsOff();
 
   useEffect(() => {
     slackAccount().then(
@@ -58,6 +61,7 @@ export function SlackSettings() {
   const saved = connection.status === "connected" || connection.status === "unknown";
   return (
     <div className="px-6 pt-3 pb-6 space-y-6">
+      {eventsOff && <SlackEventsOffNotice />}
       <form onSubmit={handleSubmit} className="space-y-3">
         <p className="text-xs text-text-muted">
           Automations with Slack event triggers poll Slack with your user token. Create a Slack app
@@ -154,6 +158,12 @@ function SlackAppTokenForm() {
         app&apos;s Event Subscriptions, generate an App-Level Token with the connections:write scope
         in Basic Information, and paste it here. Polling still catches up on what happened while the
         app was closed.
+      </p>
+      <p className="text-xs text-text-muted">
+        Subscribe the app only to message.im, message.mpim and reaction_added. If its Event
+        Subscriptions list message.channels or message.groups, remove them under Subscribe to events
+        on behalf of users: Slack turns off the events of an app that receives too many while
+        WorktreeManager is closed. Channel messages and mentions are polled every minute.
       </p>
       <Input
         type="password"
