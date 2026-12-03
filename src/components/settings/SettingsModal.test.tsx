@@ -15,6 +15,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 vi.mock("@tauri-apps/api/path", () => ({ homeDir: vi.fn().mockResolvedValue("/Users/test") }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: () => Promise.resolve(() => undefined) }));
 
 afterEach(() => {
   saveToolVisibility("all");
@@ -264,4 +265,16 @@ it("turns off moving inactive tasks to Finished from preferences", () => {
   fireEvent.click(screen.getByRole("tab", { name: "Preferences" }));
   fireEvent.click(screen.getByRole("checkbox", { name: /Move tasks inactive for/ }));
   expect(onAutoShelveInactiveDaysChange).toHaveBeenCalledWith(null);
+});
+
+it("groups the CircleCI and Slack blocks under Integrations", async () => {
+  renderSettings();
+  fireEvent.click(screen.getByRole("tab", { name: "Integrations" }));
+  const panel = screen.getByRole("tabpanel");
+  expect(panel).toHaveAccessibleName("Integrations");
+  expect(screen.getByRole("heading", { name: "CircleCI" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Slack" })).toBeInTheDocument();
+  expect(screen.getByLabelText("Personal API token")).toBeInTheDocument();
+  expect(screen.getByLabelText("User OAuth Token")).toBeInTheDocument();
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("circleci_token_saved", undefined));
 });
