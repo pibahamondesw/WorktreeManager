@@ -58,7 +58,7 @@ pub(crate) use sessions::{
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -1149,6 +1149,11 @@ fn handoff_store<R: Runtime>(app: &AppHandle<R>) -> Result<HandoffStore, String>
         .app_data_dir()
         .map(|dir| HandoffStore::new(&dir))
         .map_err(|e| format!("app data dir: {e}"))
+}
+
+/// Forgets what chat checkpoints cache about worktrees that were removed.
+pub fn forget_removed_worktrees(app_data: &Path, paths: &[String]) {
+    checkpoints::Checkpoints::new(app_data).forget_folders(paths);
 }
 
 fn canonical(path: &str) -> String {

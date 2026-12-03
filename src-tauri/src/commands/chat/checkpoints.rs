@@ -97,6 +97,16 @@ fn stamp_cache_name(folder: &str) -> String {
     format!("stamps-{}.json", hash(folder.as_bytes()))
 }
 
+fn canonical_location(path: &str) -> String {
+    let path = Path::new(path);
+    path.parent()
+        .and_then(|parent| fs::canonicalize(parent).ok())
+        .zip(path.file_name())
+        .map_or_else(|| path.to_path_buf(), |(parent, name)| parent.join(name))
+        .to_string_lossy()
+        .to_string()
+}
+
 fn legacy_base_name(folder: &str, head: &str) -> String {
     format!("base-{}.json", hash(format!("{folder}\0{head}").as_bytes()))
 }
@@ -283,6 +293,16 @@ impl Checkpoints {
     pub fn new(app_data: &Path) -> Self {
         Self {
             dir: app_data.join("chat-checkpoints"),
+        }
+    }
+
+    /// Drops the stamp caches of removed worktrees. Sessions key them by canonical path, which a
+    /// removed folder no longer resolves, so its parent is canonicalized instead.
+    pub fn forget_folders(&self, folders: &[String]) {
+        for folder in folders {
+            for name in [folder.clone(), canonical_location(folder)] {
+                let _ = fs::remove_file(self.dir.join(stamp_cache_name(&name)));
+            }
         }
     }
 
@@ -1423,6 +1443,28 @@ pub(super) mod tests {
             fixture.store.base(folder, &head).unwrap()["file.txt"].hash,
             "cached"
         );
+    }
+
+    #[test]
+    fn forgetting_a_removed_worktree_drops_its_stamps_and_keeps_the_others() {
+        let fixture = Fixture::new(2);
+        let canonical = fs::canonicalize(&fixture.folders[0])
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        fixture
+            .store
+            .capture(&[canonical, fixture.folders[1].clone()])
+            .unwrap();
+        fs::remove_dir_all(&fixture.folders[0]).unwrap();
+        fixture
+            .store
+            .forget_folders(&[fixture.folders[0].clone(), "relative".into()]);
+        assert_eq!(store_files(&fixture.store, "stamps-"), 1);
+        assert!(fixture
+            .store
+            .read::<StampCache>(&stamp_cache_name(&fixture.folders[1]))
+            .is_ok());
     }
 
     #[test]
