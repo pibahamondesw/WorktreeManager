@@ -3,7 +3,6 @@ import { useState, useEffect, useRef, useContext, memo, KeyboardEvent } from "re
 import { Badge } from "../ui/Badge";
 import {
   SpinnerIcon,
-  ExternalLinkIcon,
   WarningCircleIcon,
   BranchIcon,
   CopyIcon,
@@ -130,6 +129,8 @@ export const WorktreeCard = memo(function WorktreeCard({
   // Repo used for git-remote / PR-compare links: the first member (order = workspace repo order).
   const primaryRepo = task.members[0];
   const showRepoChips = workspace.repos.length > 1 || task.members.length > 1;
+  const pinned = task.pinOrder !== undefined;
+  const showIndex = index !== undefined && index <= 9;
 
   useEffect(() => {
     if (requestDelete) {
@@ -212,40 +213,62 @@ export const WorktreeCard = memo(function WorktreeCard({
       data-task-card={task.id}
       data-selected={selected ? "true" : undefined}
       data-attention={agentActivity?.state === "waiting" ? "" : undefined}
-      className={`group bg-bg-secondary border rounded-xl p-4 hover:border-border-light hover:bg-bg-tertiary/50 transition-all cursor-pointer outline-none ${
+      className={`group relative bg-bg-secondary border rounded-xl p-3 pl-1 hover:border-border-light hover:bg-bg-tertiary/50 transition-all cursor-pointer outline-none ${
         selected ? "border-accent/50 bg-bg-tertiary/30" : "border-border"
       }`}
     >
+      {pinned && (
+        <span
+          className="absolute left-1 w-3 flex justify-center top-1/2 -translate-y-1/2 text-text-muted cursor-grab"
+          title="Drag to reorder pinned tasks"
+        >
+          <GripIcon size={12} />
+        </span>
+      )}
       <div className="flex items-start justify-between gap-3">
-        {task.pinOrder !== undefined && (
-          <span className="text-text-muted cursor-grab pt-0.5" title="Drag to reorder pinned tasks">
-            <GripIcon size={12} />
-          </span>
-        )}
-        {/* Index number */}
-        {index !== undefined && index <= 9 && (
-          <span className="text-xs font-mono text-text-muted/40 flex-shrink-0 w-4 pt-0.5 text-right">
-            {shortcutLabel(`list.jump.${index}`)}
-          </span>
-        )}
+        <span className="group/pin relative flex-shrink-0 w-3 h-5 flex items-center justify-center">
+          {showIndex && (
+            <span
+              className={`text-xs font-mono text-text-muted/40 ${
+                onTogglePin ? "group-hover:invisible group-has-[:focus-visible]/pin:invisible" : ""
+              }`}
+            >
+              {shortcutLabel(`list.jump.${index}`)}
+            </span>
+          )}
+          {onTogglePin && (
+            <button
+              onClick={(event) => {
+                event.stopPropagation();
+                onTogglePin();
+              }}
+              aria-pressed={pinned}
+              title={pinned ? "Unpin task" : "Pin task"}
+              className={`absolute inset-0 flex items-center justify-center cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100 outline-none ${
+                pinned ? "text-accent" : "text-text-muted hover:text-text-primary"
+              }`}
+            >
+              <PinIcon size={12} />
+            </button>
+          )}
+        </span>
 
         <div className="min-w-0 flex-1">
-          {/* Row 1: identifier + status + age */}
-          <div className="flex items-center gap-2 mb-1">
+          {/* Row 1: identifier + status + branch + age */}
+          <div className="flex items-center gap-2 h-5 mb-1">
             {task.linearIssueIdentifier ? (
               <div className="flex items-center gap-1 flex-shrink-0">
                 <button
                   data-task-part="identifier"
                   onClick={(event) => runActionFromClick(event, "open-linear")}
-                  className="text-xs font-mono text-accent hover:text-accent-hover transition-colors cursor-pointer inline-flex items-center gap-1"
+                  className="text-xs font-mono text-accent hover:text-accent-hover transition-colors cursor-pointer"
                   title="Open Linear issue"
                 >
                   {task.linearIssueIdentifier}
-                  <ExternalLinkIcon size={10} />
                 </button>
                 <button
                   onClick={(event) => runActionFromClick(event, "copy-linear-id")}
-                  className="text-text-muted hover:text-text-primary transition-colors cursor-pointer"
+                  className="text-text-muted hover:text-text-primary transition-colors cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                   title="Copy Linear ID"
                 >
                   <CopyIcon size={12} />
@@ -284,12 +307,49 @@ export const WorktreeCard = memo(function WorktreeCard({
             )}
             {indicator && <TaskIndicatorDot indicator={indicator} />}
             {agentActivity?.state === "waiting" && <Badge variant="warning">Needs input</Badge>}
-            {agentActivity?.state === "done" && agentActivity.unread && (
-              <Badge variant="success">Done</Badge>
-            )}
             {snoozed && task.snoozedUntil && (
               <Badge>{`Snoozed until ${snoozeDateLabel(task.snoozedUntil)}`}</Badge>
             )}
+            <div className="flex justify-end min-w-0 flex-1">
+              <div data-task-part="branch" className="flex items-center gap-1.5 min-w-0">
+                <BranchIcon size={12} className="text-text-muted flex-shrink-0" />
+                <span className="text-xs font-mono text-text-muted truncate select-text">
+                  {task.branchName}
+                </span>
+                <button
+                  onClick={(event) => runActionFromClick(event, "copy-branch")}
+                  className="text-text-muted hover:text-text-primary transition-colors cursor-pointer flex-shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                  title="Copy branch name"
+                >
+                  <CopyIcon size={12} />
+                </button>
+                {gitStatus && (
+                  <div className="flex items-center gap-2 flex-shrink-0">
+                    {(gitStatus.ahead > 0 || gitStatus.behind > 0) && (
+                      <span className="text-xs text-text-muted">
+                        {gitStatus.ahead > 0 && (
+                          <span className="text-success" title={`${gitStatus.ahead} ahead of main`}>
+                            ↑{gitStatus.ahead}
+                          </span>
+                        )}
+                        {gitStatus.ahead > 0 && gitStatus.behind > 0 && " "}
+                        {gitStatus.behind > 0 && (
+                          <span className="text-warning" title={`${gitStatus.behind} behind main`}>
+                            ↓{gitStatus.behind}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                    {gitStatus.dirty && (
+                      <span
+                        className="w-2 h-2 rounded-full bg-warning flex-shrink-0"
+                        title="Uncommitted changes"
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
             {age && age.label && (
               <span
                 className={`text-xs ml-auto flex-shrink-0 ${
@@ -311,54 +371,7 @@ export const WorktreeCard = memo(function WorktreeCard({
             onError={onOpenError}
           />
 
-          {/* Row 3: branch + git status */}
-          <div className="flex items-center gap-3 mt-2">
-            <div data-task-part="branch" className="flex items-center gap-1.5 min-w-0">
-              <BranchIcon size={12} className="text-text-muted flex-shrink-0" />
-              <button
-                onClick={(event) => runActionFromClick(event, "copy-path")}
-                className="text-xs font-mono text-text-muted hover:text-text-primary truncate transition-colors cursor-pointer text-left"
-                title={copyPathLabel}
-              >
-                {task.branchName}
-              </button>
-              <button
-                onClick={(event) => runActionFromClick(event, "copy-branch")}
-                className="text-text-muted hover:text-text-primary transition-colors cursor-pointer"
-                title="Copy branch name"
-              >
-                <CopyIcon size={12} />
-              </button>
-            </div>
-
-            {gitStatus && (
-              <div className="flex items-center gap-2 flex-shrink-0">
-                {(gitStatus.ahead > 0 || gitStatus.behind > 0) && (
-                  <span className="text-xs text-text-muted">
-                    {gitStatus.ahead > 0 && (
-                      <span className="text-success" title={`${gitStatus.ahead} ahead of main`}>
-                        ↑{gitStatus.ahead}
-                      </span>
-                    )}
-                    {gitStatus.ahead > 0 && gitStatus.behind > 0 && " "}
-                    {gitStatus.behind > 0 && (
-                      <span className="text-warning" title={`${gitStatus.behind} behind main`}>
-                        ↓{gitStatus.behind}
-                      </span>
-                    )}
-                  </span>
-                )}
-                {gitStatus.dirty && (
-                  <span
-                    className="w-2 h-2 rounded-full bg-warning flex-shrink-0"
-                    title="Uncommitted changes"
-                  />
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Row 4: PR info. Multi-repo tasks get one row per member repo (replacing the old
+          {/* Row 3: PR info. Multi-repo tasks get one row per member repo (replacing the old
               repo chips). pointer-events-none containers so empty space clicks pass through to card */}
           {showRepoChips ? (
             <div
@@ -440,20 +453,7 @@ export const WorktreeCard = memo(function WorktreeCard({
         </div>
 
         {/* Right side: action buttons */}
-        <div className="flex flex-col items-center gap-1 flex-shrink-0">
-          {onTogglePin && (
-            <button
-              onClick={(event) => {
-                event.stopPropagation();
-                onTogglePin();
-              }}
-              aria-pressed={task.pinOrder !== undefined}
-              title={task.pinOrder !== undefined ? "Unpin task" : "Pin task"}
-              className={`w-8 h-8 flex items-center justify-center rounded-lg hover:bg-bg-hover cursor-pointer ${task.pinOrder !== undefined ? "text-accent" : "text-text-muted opacity-0 group-hover:opacity-100 focus:opacity-100"}`}
-            >
-              <PinIcon />
-            </button>
-          )}
+        <div className="flex flex-col items-center justify-between self-stretch flex-shrink-0 -my-1.5 -mr-1.5">
           {/* Context menu */}
           <div className="relative" ref={menuRef}>
             <button
@@ -461,7 +461,7 @@ export const WorktreeCard = memo(function WorktreeCard({
                 e.stopPropagation();
                 setMenuOpen(!menuOpen);
               }}
-              className="w-8 h-8 flex items-center justify-center rounded-lg text-text-muted hover:text-text-primary hover:bg-bg-hover transition-colors opacity-0 group-hover:opacity-100 cursor-pointer"
+              className="w-8 h-8 flex items-center justify-center rounded-lg text-text-muted hover:text-text-primary hover:bg-bg-hover transition-colors cursor-pointer"
               title="More actions"
             >
               <MoreVerticalIcon />
@@ -547,7 +547,9 @@ export const WorktreeCard = memo(function WorktreeCard({
             disabled={deletion.deleting}
             data-genie-target
             className={`w-8 h-8 flex items-center justify-center rounded-lg text-text-muted hover:text-danger hover:bg-danger/10 transition-colors cursor-pointer ${
-              deletion.deleting ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+              deletion.deleting
+                ? "opacity-100"
+                : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
             }`}
             title={`Delete task (${shortcutLabel("list.delete")})`}
           >

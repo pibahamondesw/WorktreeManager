@@ -668,7 +668,7 @@ export function WorktreeList({
             onGoForward={onGoForward}
           />
 
-          <div ref={listRef} className="flex-1 overflow-y-auto p-6">
+          <div ref={listRef} className="flex-1 overflow-y-auto p-3">
             {workspaceSwitching ? (
               <div key="skeleton" className="grid gap-3">
                 {Array.from({ length: Math.max(tasks.length, 3) }).map((_, i) => (
