@@ -233,6 +233,10 @@ const SUPERSEDED_SUPPORT_FILES: &[SupersededFile] = &[
         rel_path: "skills/wtm-automation/SKILL.md",
         previous: include_str!("superseded_vault_files/wtm-automation-templates-SKILL.md"),
     },
+    SupersededFile {
+        rel_path: "skills/wtm-automation/SKILL.md",
+        previous: include_str!("superseded_vault_files/wtm-automation-slack-SKILL.md"),
+    },
 ];
 
 const GUIDE_SECTIONS: &[GuideSection] = &[
@@ -898,6 +902,22 @@ mod tests {
         let skill = root.join("skills/wtm-automation/SKILL.md");
         fs::create_dir_all(skill.parent().unwrap()).unwrap();
         fs::write(&skill, SUPERSEDED_SUPPORT_FILES[2].previous).unwrap();
+
+        ensure_task_note_support(&root).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(skill).unwrap(),
+            support_file_contents("skills/wtm-automation/SKILL.md")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn upgrade_updates_an_unedited_automation_skill_from_its_slack_release() {
+        let root = temp_dir("automation-skill-slack-unedited");
+        let skill = root.join("skills/wtm-automation/SKILL.md");
+        fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        fs::write(&skill, SUPERSEDED_SUPPORT_FILES[3].previous).unwrap();
 
         ensure_task_note_support(&root).unwrap();
 

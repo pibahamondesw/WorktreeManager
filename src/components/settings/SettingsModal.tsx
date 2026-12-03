@@ -10,12 +10,11 @@ import { useEffect, useRef } from "react";
 import { Modal } from "../ui/Modal";
 import {
   BellIcon,
-  MessageIcon,
   BotIcon,
   DocumentIcon,
   GearIcon,
+  GlobeIcon,
   NotebookIcon,
-  RefreshIcon,
   SunIcon,
   WrenchIcon,
 } from "../ui/Icons";
@@ -36,8 +35,7 @@ export type SettingsSection =
   | "dependencies"
   | "alerts"
   | "firstPrompt"
-  | "circleci"
-  | "slack"
+  | "integrations"
   | "preferences";
 
 const SECTIONS = [
@@ -47,8 +45,7 @@ const SECTIONS = [
   { id: "dependencies", label: "Dependencies", icon: WrenchIcon },
   { id: "alerts", label: "Agent alerts", icon: BellIcon },
   { id: "firstPrompt", label: "First prompt", icon: BotIcon },
-  { id: "circleci", label: "CircleCI", icon: RefreshIcon },
-  { id: "slack", label: "Slack", icon: MessageIcon },
+  { id: "integrations", label: "Integrations", icon: GlobeIcon },
   { id: "preferences", label: "Preferences", icon: GearIcon },
 ] as const;
 
@@ -189,8 +186,14 @@ export function SettingsModal(props: SettingsModalProps) {
                     )}
                   </>
                 )}
-                {id === "circleci" && section === id && <CircleciSettings />}
-                {id === "slack" && section === id && <SlackSettings />}
+                {id === "integrations" && section === id && (
+                  <>
+                    <h4 className="px-6 pt-4 text-xs font-semibold text-text-primary">CircleCI</h4>
+                    <CircleciSettings />
+                    <h4 className="px-6 text-xs font-semibold text-text-primary">Slack</h4>
+                    <SlackSettings />
+                  </>
+                )}
                 {id === "firstPrompt" && section === id && props.onFirstPromptTemplateChange && (
                   <FirstPromptSettings
                     template={props.firstPromptTemplate ?? ""}

@@ -392,7 +392,9 @@ impl RestSlack {
     fn token(&self) -> Result<String, String> {
         (self.token)()?
             .filter(|token| !token.trim().is_empty())
-            .ok_or_else(|| "No Slack token is saved; add one in Settings > Slack".into())
+            .ok_or_else(|| {
+                "No Slack token is saved; add one in Settings > Integrations > Slack".into()
+            })
     }
 
     fn fetch(&self, method: &str, query: &[(&str, String)], token: &str) -> Result<Value, String> {

@@ -1151,7 +1151,7 @@ fn failures_never_carry_the_token() {
         failure.starts_with("Slack could not be reached: "),
         "{failure}"
     );
-    let missing = "No Slack token is saved; add one in Settings > Slack";
+    let missing = "No Slack token is saved; add one in Settings > Integrations > Slack";
     for (saved, expected) in [
         (Ok(None), missing),
         (Ok(Some("  ")), missing),

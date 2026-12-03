@@ -265,7 +265,9 @@ impl RestCircleci {
     fn token(&self) -> Result<String, String> {
         (self.token)()?
             .filter(|token| !token.trim().is_empty())
-            .ok_or_else(|| "No CircleCI token is saved; add one in Settings > CircleCI".into())
+            .ok_or_else(|| {
+                "No CircleCI token is saved; add one in Settings > Integrations > CircleCI".into()
+            })
     }
 
     fn fetch(&self, request: reqwest::blocking::RequestBuilder) -> Result<Value, String> {

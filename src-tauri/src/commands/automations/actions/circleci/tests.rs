@@ -866,7 +866,7 @@ fn failures_never_carry_the_token() {
         "{failure}"
     );
     failures.push(failure);
-    let missing = "No CircleCI token is saved; add one in Settings > CircleCI";
+    let missing = "No CircleCI token is saved; add one in Settings > Integrations > CircleCI";
     for (saved, expected) in [
         (Ok(None), missing),
         (Ok(Some("  ")), missing),
