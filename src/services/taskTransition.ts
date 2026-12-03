@@ -17,12 +17,16 @@ function nameCardParts(taskId: string) {
     (element) => element.dataset.taskCard === taskId
   );
   if (!card) return () => undefined;
+  card.dataset.viewTransitioning = "";
   const parts = [card, ...card.querySelectorAll<HTMLElement>("[data-task-part]")];
   for (const element of parts) {
     const part = (element.dataset.taskPart ?? "shell") as TaskTransitionPart;
     element.style.viewTransitionName = taskTransitionName(part);
   }
-  return () => parts.forEach((element) => (element.style.viewTransitionName = ""));
+  return () => {
+    delete card.dataset.viewTransitioning;
+    parts.forEach((element) => (element.style.viewTransitionName = ""));
+  };
 }
 
 /** Morphs the task's card into the task header (or back) while `update` swaps the views. */

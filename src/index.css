@@ -110,11 +110,13 @@ body,
 }
 
 /* Skips layout and paint of list rows while off-screen. Pair with a contain-intrinsic-size estimate.
-   Rows holding something drawn past their box (menus, rings) render normally so it is not clipped. */
+   Rows holding something drawn past their box (menus, rings) render normally so it is not clipped,
+   and so does the card morphing to or from the task view, which must be painted when captured. */
 .offscreen-lazy {
   content-visibility: auto;
 }
-.offscreen-lazy:has([data-overflows-row]) {
+.offscreen-lazy:has([data-overflows-row]),
+.offscreen-lazy:has([data-view-transitioning]) {
   content-visibility: visible;
 }
 
