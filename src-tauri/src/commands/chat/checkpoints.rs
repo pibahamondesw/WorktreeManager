@@ -97,6 +97,14 @@ fn stamp_cache_name(folder: &str) -> String {
     format!("stamps-{}.json", hash(folder.as_bytes()))
 }
 
+fn legacy_base_name(folder: &str, head: &str) -> String {
+    format!("base-{}.json", hash(format!("{folder}\0{head}").as_bytes()))
+}
+
+fn hash_shard_name(object: &str) -> String {
+    format!("hashes-{}.json", object.chars().take(2).collect::<String>())
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnCheckpoints {
@@ -354,14 +362,56 @@ impl Checkpoints {
         self.store(&Checkpoint { repositories })
     }
 
-    fn base(&self, folder: &str, head: &str) -> Result<BTreeMap<String, BaseFile>, String> {
-        let key = format!("base-{}.json", hash(format!("{folder}\0{head}").as_bytes()));
-        if let Ok(base) = self.read(&key) {
+    /// The commit's files with their content hashes. Bases saved by earlier versions are still
+    /// read, so turns on commits that Git has since dropped keep working.
+    fn base(&self, folder: &str, head: &str) -> Result<Tree, String> {
+        if let Ok(base) = self.read(&legacy_base_name(folder, head)) {
             return Ok(base);
         }
-        let base = checkpoint_git::read_base(folder, head.trim())?;
-        self.save(&key, &base)?;
-        Ok(base)
+        let tree = checkpoint_git::read_tree(folder, head.trim())?;
+        let objects = tree.values().map(|(object, _)| object.clone()).collect();
+        let hashes = self.object_hashes(folder, objects)?;
+        tree.into_iter()
+            .map(|(path, (object, mode))| {
+                let hash = hashes
+                    .get(&object)
+                    .cloned()
+                    .ok_or("Git object hash is missing")?;
+                Ok((path, BaseFile { object, hash, mode }))
+            })
+            .collect()
+    }
+
+    /// Content hashes of Git objects, shared by every commit and repository because an object id
+    /// names its content. Only objects never seen before are read from Git.
+    fn object_hashes(
+        &self,
+        folder: &str,
+        objects: BTreeSet<String>,
+    ) -> Result<BTreeMap<String, String>, String> {
+        let mut shards = BTreeMap::<String, BTreeMap<String, String>>::new();
+        for object in &objects {
+            shards
+                .entry(hash_shard_name(object))
+                .or_insert_with_key(|name| self.read(name).unwrap_or_default());
+        }
+        let missing = objects
+            .iter()
+            .filter(|object| !shards[&hash_shard_name(object)].contains_key(*object))
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        if !missing.is_empty() {
+            let mut changed = BTreeSet::new();
+            for (object, hash) in checkpoint_git::hash_objects(folder, missing)? {
+                let name = hash_shard_name(&object);
+                shards.entry(name.clone()).or_default().insert(object, hash);
+                changed.insert(name);
+            }
+            for name in changed {
+                let _ = self.save(&name, &shards[&name]);
+            }
+        }
+        Ok(shards.into_values().flatten().collect())
     }
 
     fn compact(&self, mut checkpoint: Checkpoint) -> Result<Checkpoint, String> {
@@ -1334,6 +1384,68 @@ pub(super) mod tests {
             staged_index
         );
         assert_eq!(git(&fixture.folders[0], &["show-ref"]).unwrap(), refs);
+    }
+
+    fn store_files(store: &Checkpoints, prefix: &str) -> usize {
+        fs::read_dir(&store.dir)
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(prefix)
+            })
+            .count()
+    }
+
+    #[test]
+    fn commits_reuse_cached_object_hashes_instead_of_saving_a_base_per_commit() {
+        let fixture = Fixture::new(1);
+        let folder = &fixture.folders[0];
+        fixture.store.capture(&fixture.folders).unwrap();
+        fs::write(fixture.file(0, "second.txt"), "second").unwrap();
+        git(folder, &["add", "."]).unwrap();
+        git(folder, &["commit", "-qm", "second"]).unwrap();
+        fixture.store.capture(&fixture.folders).unwrap();
+        assert_eq!(store_files(&fixture.store, "base-"), 0);
+
+        let head = String::from_utf8(git(folder, &["rev-parse", "HEAD"]).unwrap()).unwrap();
+        let object = fixture.store.base(folder, &head).unwrap()["file.txt"]
+            .object
+            .clone();
+        let shard = hash_shard_name(&object);
+        let mut hashes: BTreeMap<String, String> = fixture.store.read(&shard).unwrap();
+        hashes.insert(object, "cached".into());
+        fixture.store.save(&shard, &hashes).unwrap();
+        assert_eq!(
+            fixture.store.base(folder, &head).unwrap()["file.txt"].hash,
+            "cached"
+        );
+    }
+
+    #[test]
+    fn bases_saved_by_earlier_versions_outlive_their_commit() {
+        let fixture = Fixture::new(1);
+        let folder = &fixture.folders[0];
+        let head = String::from_utf8(git(folder, &["rev-parse", "HEAD"]).unwrap()).unwrap();
+        let base = fixture.store.base(folder, &head).unwrap();
+        let gone = "0000000000000000000000000000000000000000\n";
+        assert!(fixture.store.base(folder, gone).is_err());
+        fixture
+            .store
+            .save(&legacy_base_name(folder, gone), &base)
+            .unwrap();
+        assert_eq!(
+            fixture
+                .store
+                .base(folder, gone)
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            base.keys().collect::<Vec<_>>()
+        );
     }
 
     #[test]

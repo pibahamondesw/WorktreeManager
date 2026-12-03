@@ -15,7 +15,8 @@ pub struct BaseFile {
     pub mode: u32,
 }
 
-pub fn read_base(folder: &str, head: &str) -> Result<BTreeMap<String, BaseFile>, String> {
+/// The blobs of a commit by path, as their Git object id and mode.
+pub fn read_tree(folder: &str, head: &str) -> Result<BTreeMap<String, (String, u32)>, String> {
     let output = git_command()
         .args(["-C", folder, "ls-tree", "-rz", "--full-tree", head])
         .output()
@@ -48,24 +49,10 @@ pub fn read_base(folder: &str, head: &str) -> Result<BTreeMap<String, BaseFile>,
             std::str::from_utf8(path).map_err(|_| "Non-UTF-8 file names cannot be checkpointed")?;
         entries.insert(path.to_string(), (object.to_string(), mode));
     }
-    let objects = entries
-        .values()
-        .map(|(object, _)| object.clone())
-        .collect::<BTreeSet<_>>();
-    let hashes = hash_objects(folder, objects)?;
-    entries
-        .into_iter()
-        .map(|(path, (object, mode))| {
-            let hash = hashes
-                .get(&object)
-                .ok_or("Git object hash is missing")?
-                .clone();
-            Ok((path, BaseFile { object, hash, mode }))
-        })
-        .collect()
+    Ok(entries)
 }
 
-fn hash_objects(
+pub fn hash_objects(
     folder: &str,
     objects: BTreeSet<String>,
 ) -> Result<BTreeMap<String, String>, String> {
@@ -232,7 +219,7 @@ mod tests {
     #[test]
     fn missing_revisions_and_batch_failures_are_reported() {
         let fixture = Fixture::new(1);
-        assert!(read_base(&fixture.folders[0], "missing").is_err());
+        assert!(read_tree(&fixture.folders[0], "missing").is_err());
         assert!(hash_objects(
             &fixture.folders[0],
             ["deadbeef".into()].into_iter().collect()
@@ -274,7 +261,7 @@ mod tests {
             .status()
             .unwrap()
             .success());
-        let base = read_base(&fixture.folders[0], "HEAD").unwrap();
+        let base = read_tree(&fixture.folders[0], "HEAD").unwrap();
         assert!(!base.contains_key("submodule"));
         assert!(base.contains_key("file.txt"));
     }
