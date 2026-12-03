@@ -4,6 +4,7 @@ import { ApprovalAnswer } from "../../services/automations";
 import { AutomationApproval } from "./AutomationApproval";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
+import { SlackEventsOffNotice } from "./SlackEventsOffNotice";
 
 type View = "inbox" | "archived";
 
@@ -36,6 +37,7 @@ interface AutomationInboxProps {
   taskIds?: ReadonlySet<string>;
   /** The entry to focus on mount, after the modal places its own focus. */
   focusKey?: string | null;
+  slackEventsOff?: boolean;
 }
 
 /** Enter opens an entry, arrows move between entries, E archives and U toggles read. */
@@ -47,6 +49,7 @@ export function AutomationInbox({
   onAnswer,
   taskIds,
   focusKey,
+  slackEventsOff = false,
 }: AutomationInboxProps) {
   const [view, setView] = useState<View>("inbox");
   const [focusIndex, setFocusIndex] = useState(0);
@@ -130,6 +133,11 @@ export function AutomationInbox({
           </Button>
         </div>
       </div>
+      {slackEventsOff && (
+        <div className="px-6 pt-3">
+          <SlackEventsOffNotice />
+        </div>
+      )}
       {error && (
         <p role="alert" className="px-6 pt-3 text-xs text-danger select-text">
           {error}

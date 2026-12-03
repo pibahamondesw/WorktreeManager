@@ -8,6 +8,7 @@ const invoke = vi.hoisted(() => vi.fn());
 const openUrl = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: () => Promise.resolve(() => undefined) }));
 
 afterEach(() => {
   cleanup();
@@ -19,9 +20,11 @@ const account = { url: "https://acme.slack.com/", team: "Acme", user: "ada", use
 function answer(
   saved: typeof account | null | Error,
   save: Error | null = null,
-  appTokenSaved: boolean | Error = false
+  appTokenSaved: boolean | Error = false,
+  eventsOff = false
 ) {
   invoke.mockImplementation((command: string) => {
+    if (command === "slack_events_off") return Promise.resolve(eventsOff);
     if (command === "slack_account")
       return saved instanceof Error ? Promise.reject(saved) : Promise.resolve(saved);
     if (command === "slack_app_token_saved")
@@ -82,11 +85,29 @@ describe("SlackSettings", () => {
     expect(manifest.oauth_config.scopes.user).toContain("reactions:read");
     expect(manifest.oauth_config.scopes.bot).toBeUndefined();
     expect(manifest.settings.socket_mode_enabled).toBe(true);
-    expect(manifest.settings.event_subscriptions.user_events).toContain("reaction_added");
+    expect(manifest.settings.event_subscriptions.user_events).toEqual([
+      "message.im",
+      "message.mpim",
+      "reaction_added",
+    ]);
 
     openUrl.mockRejectedValue(new Error("no browser"));
     fireEvent.click(screen.getByRole("button", { name: "Create Slack app" }));
     expect(await screen.findByText("Error: no browser")).toBeVisible();
+  });
+
+  it("says when Slack turned the app's events off", async () => {
+    answer(account, null, true, true);
+    render(<SlackSettings />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Slack turned off your Slack app's events"
+    );
+
+    cleanup();
+    answer(account, null, true, false);
+    render(<SlackSettings />);
+    expect(await screen.findByText("Connected to Acme as ada")).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("shows why Slack or Keychain refused, keeping removal at hand", async () => {

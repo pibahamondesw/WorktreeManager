@@ -9,9 +9,10 @@ use std::fmt::Display;
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
+use jiff::Timestamp;
 use serde_json::{json, Value};
 use tungstenite::Message;
 
@@ -27,8 +28,11 @@ const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE: Duration = Duration::from_secs(5);
 const RETRY_MS: u64 = 5 * 1000;
 const MAX_RETRY_MS: u64 = 5 * 60 * 1000;
-/// How long an open socket may bring no event before the missing event subscription is logged.
-const SILENCE: Duration = Duration::from_secs(10 * 60);
+
+/// How far Slack's clock and this computer's may be apart.
+pub(super) const CLOCK_MARGIN: jiff::SignedDuration = jiff::SignedDuration::from_secs(60);
+
+type EventsOffListener = Arc<dyn Fn(bool) + Send + Sync>;
 
 /// What the Slack triggers and the socket tell each other.
 #[derive(Default)]
@@ -36,6 +40,19 @@ pub struct SocketState {
     wanted: AtomicBool,
     live: AtomicBool,
     token_changes: AtomicU64,
+    delivery: Mutex<Delivery>,
+    events_off_listener: Mutex<Option<EventsOffListener>>,
+}
+
+/// When the open socket said hello, when the last event arrived through any socket, the latest
+/// event polling found that the socket may have missed, and whether Slack turned the app's events
+/// off. One lock, so an event arriving cannot be lost between a check and its verdict.
+#[derive(Clone, Copy, Default)]
+pub struct Delivery {
+    pub open_since: Option<Timestamp>,
+    pub last_event_at: Option<Timestamp>,
+    suspected_at: Option<Timestamp>,
+    events_off: bool,
 }
 
 impl SocketState {
@@ -57,13 +74,93 @@ impl SocketState {
         self.live.store(live, Ordering::Relaxed);
     }
 
-    /// The app-level token was saved or removed: an open socket closes and opens again.
+    /// The app-level token was saved or removed: an open socket closes and opens again, maybe for
+    /// another Slack app, so whether events are off is unknown again.
     pub fn token_changed(&self) {
         self.token_changes.fetch_add(1, Ordering::Relaxed);
+        self.update(|delivery| {
+            delivery.suspected_at = None;
+            delivery.events_off = false;
+        });
     }
 
     pub(super) fn token_version(&self) -> u64 {
         self.token_changes.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn delivery(&self) -> Delivery {
+        *self.delivery.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn opened(&self, open_since: Option<Timestamp>) {
+        self.update(|delivery| delivery.open_since = open_since);
+    }
+
+    /// An event arrived, so Slack delivers the app's events.
+    pub(super) fn heard(&self, at: Timestamp) {
+        self.update(|delivery| {
+            delivery.last_event_at = Some(at);
+            delivery.events_off = false;
+        });
+    }
+
+    /// Polling fired on an event that happened at `at` while the socket was open. It is a miss
+    /// only if no event arrives around or after it by the next [`Self::confirm_missed`], since its
+    /// delivery may still be on its way.
+    pub(super) fn suspect(&self, at: Timestamp) {
+        self.update(|delivery| {
+            delivery.suspected_at = delivery.suspected_at.max(Some(at));
+        });
+    }
+
+    /// Slack turned the app's events off when no event arrived around or after the suspected one.
+    pub(super) fn confirm_missed(&self) {
+        self.update(|delivery| {
+            let Some(suspected_at) = delivery.suspected_at.take() else {
+                return;
+            };
+            let heard_since = delivery
+                .last_event_at
+                .is_some_and(|last| last + CLOCK_MARGIN > suspected_at);
+            if !heard_since {
+                delivery.events_off = true;
+            }
+        });
+    }
+
+    /// Whether polling found an event the open socket should have brought and no event arrived
+    /// since: Slack turned the app's events off.
+    pub fn events_off(&self) -> bool {
+        self.delivery().events_off
+    }
+
+    fn update(&self, change: impl FnOnce(&mut Delivery)) {
+        let mut delivery = self.delivery.lock().unwrap_or_else(PoisonError::into_inner);
+        let was_off = delivery.events_off;
+        change(&mut delivery);
+        let off = delivery.events_off;
+        if off == was_off {
+            return;
+        }
+        if off {
+            log::warn!("Slack's socket missed an event: Slack turned off the app's events; turn Enable Events on again in the Slack app's Event Subscriptions");
+        }
+        let listener = self
+            .events_off_listener
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(listener) = listener {
+            listener(off);
+        }
+    }
+
+    /// Calls `listener` each time whether the app's events are off changes.
+    pub fn on_events_off(&self, listener: impl Fn(bool) + Send + Sync + 'static) {
+        *self
+            .events_off_listener
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(listener));
     }
 }
 
@@ -191,9 +288,6 @@ pub struct SlackSocket {
     api: Arc<dyn SocketApi>,
     state: Arc<SocketState>,
     failures: u32,
-    silence: Duration,
-    /// Some socket brought an event, so the app's events are on.
-    heard: bool,
 }
 
 impl SlackSocket {
@@ -202,8 +296,6 @@ impl SlackSocket {
             api,
             state,
             failures: 0,
-            silence: SILENCE,
-            heard: false,
         }
     }
 
@@ -220,6 +312,7 @@ impl SlackSocket {
             Err(error) => Ended::Lost(error),
         };
         self.state.set_live(false);
+        self.state.opened(None);
         match ended {
             Ended::Closed => {
                 self.failures = 0;
@@ -241,21 +334,13 @@ impl SlackSocket {
         version: u64,
         deliver: &dyn Fn(Value),
     ) -> Ended {
-        let opened = Instant::now();
-        let mut silence_logged = false;
         loop {
             if !self.state.wanted() || self.state.token_version() != version {
                 return Ended::Closed;
             }
             let text = match connection.read() {
                 Ok(Some(text)) => text,
-                Ok(None) => {
-                    if !silence_logged && !self.heard && opened.elapsed() >= self.silence {
-                        silence_logged = true;
-                        log::warn!("Slack's socket brings no events: turn on Enable Events in the Slack app's Event Subscriptions");
-                    }
-                    continue;
-                }
+                Ok(None) => continue,
                 Err(error) => return Ended::Lost(error),
             };
             let frame: Value = serde_json::from_str(&text).unwrap_or_default();
@@ -267,6 +352,7 @@ impl SlackSocket {
             match frame["type"].as_str().unwrap_or_default() {
                 "hello" => {
                     self.failures = 0;
+                    self.state.opened(Some(Timestamp::now()));
                     log::info!("Slack's socket is open");
                 }
                 "disconnect" if frame["reason"] == "link_disabled" => {
@@ -275,7 +361,7 @@ impl SlackSocket {
                 "disconnect" => return Ended::Closed,
                 "events_api" => {
                     self.state.set_live(true);
-                    self.heard = true;
+                    self.state.heard(Timestamp::now());
                     deliver(frame["payload"].clone());
                 }
                 _ => {}

@@ -50,9 +50,18 @@ pub struct Channel {
     pub is_ext_shared: bool,
     #[serde(default)]
     pub is_pending_ext_shared: bool,
+    #[serde(default)]
+    pub is_im: bool,
+    #[serde(default)]
+    pub is_mpim: bool,
 }
 
 impl Channel {
+    /// A direct message, with one person or several: the socket brings its messages.
+    pub fn direct(&self) -> bool {
+        self.is_im || self.is_mpim
+    }
+
     /// Shared, or being shared, with another organization.
     pub fn external(&self) -> bool {
         self.is_ext_shared || self.is_pending_ext_shared
