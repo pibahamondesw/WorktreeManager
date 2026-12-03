@@ -159,7 +159,7 @@ pub struct RewindPreview {
 #[derive(Clone)]
 pub struct Checkpoints {
     dir: PathBuf,
-    recent_bases: Arc<Mutex<HashMap<(String, String), Arc<Tree>>>>,
+    recent_bases: Arc<Mutex<RecentBases>>,
 }
 
 #[derive(Clone, Debug)]
@@ -254,6 +254,8 @@ fn same_content(file: &Option<FileState>, other: &Option<FileState>) -> bool {
 type Tree = BTreeMap<String, BaseFile>;
 
 const RECENT_BASES_LIMIT: usize = 8;
+
+type RecentBases = HashMap<(String, String), Arc<Tree>>;
 
 type FileWrite = (PathBuf, Option<FileState>, Option<Vec<u8>>);
 
