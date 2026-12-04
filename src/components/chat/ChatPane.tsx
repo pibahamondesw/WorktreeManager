@@ -44,6 +44,7 @@ import { useChatChanges } from "../../hooks/useChatChanges";
 import { useVirtualRows } from "../../hooks/useVirtualRows";
 import { SessionStatus } from "../../hooks/useTerminalSession";
 import {
+  ApiRetry,
   ChatChanges,
   ChatImage,
   ChatItem,
@@ -117,6 +118,9 @@ const unsavedFileEdits = new Map<string, UnsavedFileEdit>();
 
 const sameSource = (a: MarkdownSource, b: MarkdownSource) =>
   JSON.stringify(a) === JSON.stringify(b);
+
+const retryNotice = (agent: string, { attempt, maxRetries, reason }: ApiRetry) =>
+  `${agent} is retrying (${attempt}/${maxRetries})${reason ? ` · ${reason}` : ""}…`;
 
 function sessionStatus(status: ChatStatus): SessionStatus {
   if (status.kind === "starting") return { kind: "connecting" };
@@ -620,7 +624,9 @@ export function ChatPane({
               busy &&
               pending.length === 0 && (
                 <p className="text-xs text-text-muted motion-pulse-steps">
-                  {agentLabel} is working…
+                  {snapshot.retry
+                    ? retryNotice(agentLabel, snapshot.retry)
+                    : `${agentLabel} is working…`}
                 </p>
               )
             )}

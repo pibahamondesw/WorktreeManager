@@ -2260,6 +2260,25 @@ describe("switching agents", () => {
     });
   });
 
+  it("shows an API retry in place of the working notice until the agent responds", async () => {
+    mocks.invoke.mockImplementation((command: string) =>
+      Promise.resolve(command === "chat_open" ? snapshot({ items: [] }) : undefined)
+    );
+    render(<ChatPane taskId="t1" agent="claude" folders={["/wt/a"]} />);
+    await screen.findByRole("textbox", { name: "Message Claude Code" });
+    emit(3, { type: "status", status: { kind: "busy" } });
+    emit(3, { type: "retry", retry: { attempt: 2, maxRetries: 10, reason: "overloaded" } });
+    expect(screen.getByText("Claude Code is retrying (2/10) · overloaded…")).toBeInTheDocument();
+    emit(3, { type: "retry", retry: { attempt: 3, maxRetries: 10, reason: null } });
+    expect(screen.getByText("Claude Code is retrying (3/10)…")).toBeInTheDocument();
+    emit(3, { type: "retry", retry: null });
+    expect(screen.getByText("Claude Code is working…")).toBeInTheDocument();
+    emit(3, { type: "retry", retry: { attempt: 1, maxRetries: 10, reason: null } });
+    emit(3, { type: "status", status: { kind: "idle" } });
+    emit(3, { type: "status", status: { kind: "busy" } });
+    expect(screen.getByText("Claude Code is working…")).toBeInTheDocument();
+  });
+
   it("switches an empty chat directly and refuses while the agent works", async () => {
     const onSwitchAgent = vi.fn();
     mocks.invoke.mockImplementation((command: string) =>
