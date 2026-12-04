@@ -216,7 +216,15 @@ export type ChatEvent =
   | { type: "resolved"; id: string }
   | { type: "status"; status: ChatStatus }
   | { type: "controls"; controls: ChatControls }
-  | { type: "earlier"; items: ChatItem[]; earlier: number };
+  | { type: "earlier"; items: ChatItem[]; earlier: number }
+  | { type: "retry"; retry: ApiRetry | null };
+
+/** The agent retries a failed API request. */
+export interface ApiRetry {
+  attempt: number;
+  maxRetries: number;
+  reason: string | null;
+}
 
 export interface ChatSnapshot {
   generation: number;
@@ -226,6 +234,7 @@ export interface ChatSnapshot {
   earlier?: number;
   pending: PendingRequest[];
   controls: ChatControls;
+  retry?: ApiRetry;
 }
 
 export interface ChatResponse {
@@ -262,6 +271,8 @@ export interface ChatInfo {
   /** The turn running, or the last one, is an idle compaction the app started, not the user. */
   idleCompaction?: boolean;
 }
+
+const turnInProgress = (status: ChatStatus) => status.kind === "busy" || status.kind === "starting";
 
 export const isLive = (status: ChatStatus) => status.kind !== "exited" && status.kind !== "failed";
 
@@ -303,11 +314,14 @@ export function applyChatEvent(snapshot: ChatSnapshot, event: ChatEvent): ChatSn
         ...snapshot,
         status: event.status,
         pending: isLive(event.status) ? snapshot.pending : [],
+        retry: turnInProgress(event.status) ? snapshot.retry : undefined,
       };
     case "controls":
       return { ...snapshot, controls: event.controls };
     case "earlier":
       return { ...snapshot, items: [...event.items, ...snapshot.items], earlier: event.earlier };
+    case "retry":
+      return { ...snapshot, retry: event.retry ?? undefined };
   }
 }
 

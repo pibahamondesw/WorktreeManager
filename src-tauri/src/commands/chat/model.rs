@@ -547,6 +547,18 @@ pub enum ChatEvent {
         items: Vec<ChatItem>,
         earlier: usize,
     },
+    /// The agent retries a failed API request; `None` once it gets a response again.
+    Retry {
+        retry: Option<ApiRetry>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiRetry {
+    pub attempt: u64,
+    pub max_retries: u64,
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -563,6 +575,8 @@ pub struct ChatSnapshot {
     #[serde(skip)]
     pub denied: Vec<PermissionDenial>,
     pub controls: ChatControls,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry: Option<ApiRetry>,
     #[serde(skip)]
     pub background_agents: bool,
     /// The last turn was stopped before it finished.
@@ -581,6 +595,7 @@ impl ChatSnapshot {
             unanswered: Vec::new(),
             denied: Vec::new(),
             controls: ChatControls::default(),
+            retry: None,
             background_agents: false,
             interrupted: false,
         }
@@ -632,6 +647,9 @@ impl ChatSnapshot {
                 if !status.is_live() {
                     self.pending.clear();
                 }
+                if !status.turn_in_progress() {
+                    self.retry = None;
+                }
                 self.status = status.clone();
             }
             ChatEvent::Controls { controls } => self.controls = controls.clone(),
@@ -639,6 +657,7 @@ impl ChatSnapshot {
                 self.items.splice(0..0, items.iter().cloned());
                 self.earlier = *earlier;
             }
+            ChatEvent::Retry { retry } => self.retry = retry.clone(),
         }
     }
 
@@ -905,6 +924,25 @@ mod tests {
             status: ChatStatus::Exited { code: Some(1) },
         });
         assert!(snapshot.pending.is_empty());
+    }
+
+    #[test]
+    fn an_api_retry_clears_once_no_turn_is_in_progress() {
+        let mut snapshot = ChatSnapshot::new(1);
+        let retry = ApiRetry {
+            attempt: 1,
+            max_retries: 10,
+            reason: None,
+        };
+        snapshot.apply(&ChatEvent::Retry { retry: Some(retry) });
+        snapshot.apply(&ChatEvent::Status {
+            status: ChatStatus::Busy,
+        });
+        assert!(snapshot.retry.is_some());
+        snapshot.apply(&ChatEvent::Status {
+            status: ChatStatus::Idle,
+        });
+        assert_eq!(snapshot.retry, None);
     }
 
     fn command(output: &str) -> ChatItem {

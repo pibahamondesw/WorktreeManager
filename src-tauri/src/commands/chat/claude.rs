@@ -68,6 +68,7 @@ pub struct ClaudeProvider {
     agent_calls: HashMap<String, String>,
     /// Digest of the conversation this one continues, sent ahead of the first message.
     handoff: Option<String>,
+    retrying: bool,
 }
 
 struct QueuedMessage {
@@ -190,6 +191,7 @@ impl ClaudeProvider {
             background_agents: false,
             agent_calls: HashMap::new(),
             handoff: None,
+            retrying: false,
         }
     }
 
@@ -589,6 +591,17 @@ impl ClaudeProvider {
         ChatItem::new(format!("error-{}", self.errors), ItemKind::Error, message)
     }
 
+    fn end_retry_on_response(&mut self, message: &Value, out: &mut ProviderOutput) {
+        let response = matches!(
+            message["type"].as_str(),
+            Some("stream_event" | "assistant" | "user" | "result")
+        );
+        if self.retrying && response {
+            self.retrying = false;
+            out.event(ChatEvent::Retry { retry: None });
+        }
+    }
+
     fn handle_stream_event(
         &mut self,
         event: &Value,
@@ -756,6 +769,7 @@ impl ChatProvider for ClaudeProvider {
         let Ok(message) = serde_json::from_str::<Value>(line) else {
             return;
         };
+        self.end_retry_on_response(&message, out);
         match message["type"].as_str() {
             Some("stream_event") => self.handle_stream_event(&message["event"], snapshot, out),
             Some("assistant") => {
@@ -776,6 +790,12 @@ impl ChatProvider for ClaudeProvider {
                 }
                 out.controls(&self.controls);
                 self.begin_wake_turn(snapshot, out);
+            }
+            Some("system") if message["subtype"] == "api_retry" => {
+                self.retrying = true;
+                out.event(ChatEvent::Retry {
+                    retry: Some(api_retry(&message)),
+                });
             }
             Some("system") if message["subtype"] == "background_tasks_changed" => {
                 self.track_background_tasks(&message["tasks"], out)
@@ -1222,6 +1242,17 @@ const USAGE_WINDOWS: [(&str, &str); 4] = [
     ("seven_day_opus", "Weekly limit (Opus)"),
     ("seven_day_sonnet", "Weekly limit (Sonnet)"),
 ];
+
+fn api_retry(message: &Value) -> ApiRetry {
+    ApiRetry {
+        attempt: message["attempt"].as_u64().unwrap_or_default(),
+        max_retries: message["max_retries"].as_u64().unwrap_or_default(),
+        reason: message["error"]
+            .as_str()
+            .filter(|error| *error != "unknown")
+            .map(|error| error.replace('_', " ")),
+    }
+}
 
 /// When the usage limit that refused a request renews, from the `rate_limit_info` reporting it.
 fn rejected_until(info: &Value) -> Option<i64> {
@@ -2263,6 +2294,56 @@ mod tests {
             feed(&mut provider, &mut snapshot, result).background_agents,
             Some(false)
         );
+    }
+
+    fn api_retry_line(attempt: u64, error: &str) -> Value {
+        json!({ "type": "system", "subtype": "api_retry", "attempt": attempt, "max_retries": 10,
+            "retry_delay_ms": 5000, "error_status": 529, "error": error,
+            "uuid": "u1", "session_id": "s1" })
+    }
+
+    #[test]
+    fn an_api_retry_shows_until_the_next_response_without_adding_items() {
+        let (mut provider, mut snapshot) = started();
+        feed(
+            &mut provider,
+            &mut snapshot,
+            api_retry_line(1, "overloaded"),
+        );
+        feed(
+            &mut provider,
+            &mut snapshot,
+            api_retry_line(2, "rate_limit"),
+        );
+        assert!(snapshot.items.is_empty());
+        assert_eq!(
+            snapshot.retry,
+            Some(ApiRetry {
+                attempt: 2,
+                max_retries: 10,
+                reason: Some("rate limit".into()),
+            })
+        );
+        let usage = json!({ "type": "rate_limit_event", "rate_limit_info": {} });
+        feed(&mut provider, &mut snapshot, usage);
+        assert!(snapshot.retry.is_some());
+        let start = json!({ "type": "stream_event", "event": { "type": "message_start", "message": { "id": "m1" } } });
+        let resumed = feed(&mut provider, &mut snapshot, start.clone());
+        assert_eq!(snapshot.retry, None);
+        assert!(resumed.events.contains(&ChatEvent::Retry { retry: None }));
+        let again = feed(&mut provider, &mut snapshot, start);
+        assert!(!again.events.contains(&ChatEvent::Retry { retry: None }));
+    }
+
+    #[test]
+    fn an_api_retry_with_an_unknown_error_shows_no_reason_and_ends_with_the_turn() {
+        let (mut provider, mut snapshot) = started();
+        feed(&mut provider, &mut snapshot, api_retry_line(3, "unknown"));
+        assert_eq!(snapshot.retry.as_ref().unwrap().reason, None);
+        let result =
+            json!({ "type": "result", "is_error": true, "result": "API Error: overloaded" });
+        feed(&mut provider, &mut snapshot, result);
+        assert_eq!(snapshot.retry, None);
     }
 
     #[test]
