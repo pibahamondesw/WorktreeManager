@@ -20,6 +20,7 @@ import { LinearProvider } from "../../contexts/LinearContext";
 import { useEphemeralToast } from "../../hooks/useEphemeralToast";
 import { useRevealRing } from "../../hooks/useRevealRing";
 import { useProgressiveRows } from "../../hooks/useProgressiveRows";
+import { useRecoverSkippedRows } from "../../hooks/useRecoverSkippedRows";
 import { useWorktreeListKeyboardShortcuts } from "../../hooks/useWorktreeListKeyboardShortcuts";
 import { useWorktreeData } from "../../hooks/useWorktreeData";
 import { useShowAutomationTasks } from "../../hooks/useShowAutomationTasks";
@@ -539,6 +540,9 @@ export function WorktreeList({
     [hasPrReady]
   );
 
+  const rows = withExits(tasks, exits);
+  useRecoverSkippedRows(listRef, rows.map((row) => row.task.id).join());
+
   if (!workspace) return <WorktreeNoRepoPlaceholder />;
 
   const renderCard = (task: Task, i: number) => (
@@ -559,7 +563,6 @@ export function WorktreeList({
     />
   );
 
-  const rows = withExits(tasks, exits);
   const rowsIn = (section: TaskSection) =>
     rows.filter((row) => taskSection(row.task, now) === section);
 
