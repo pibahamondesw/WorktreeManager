@@ -186,7 +186,7 @@ Repairs failing CI on the PRs of the owner's tasks: when a task's PR turns red, 
 
 **Adapt:** `where.workspace` and `target` (one repository: app events cannot filter by repository, so the body skips PRs of others); the effort; `pools.active` to the tasks that may fail at once; the approval, which can go once the user trusts the fixes; the repair rules in the body, or `skill:` on `repair`.
 
-**Traps:** it edits the owner's worktree, so the approval is also the moment to look at the commit. App events fire only while the app runs, and only for PRs of tasks. A Test run carries no task: set `target.existing_task` to a scratch task's id for it and remove it before enabling, and expect the agent's commits there to be real (only the push is staged). `run_deadline` outlasts the approval's timeout, or the run would fail while it waits. An unrelated or flaky failure ends as `noop` or `blocked` rather than a speculative fix.
+**Traps:** it edits the owner's worktree, so the approval is also the moment to look at the commit. App events fire only while the app runs, and only for PRs of tasks. Test it in a scratch task with a PR (`wtm automation run pr-babysitter --test --task <id> --payload @event.json`; the task picker beside Test run reuses the newest payload of that task only) and expect the agent's commits there to be real (only the push is staged). `run_deadline` outlasts the approval's timeout, or the run would fail while it waits. An unrelated or flaky failure ends as `noop` or `blocked` rather than a speculative fix.
 
 ```markdown
 ---

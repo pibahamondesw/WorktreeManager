@@ -174,7 +174,17 @@ pub async fn automation_next<R: Runtime>(
         let run = definition
             .trigger
             .manual
-            .then(|| start_run(&store, executor.as_ref(), &definition, false, None, now()))
+            .then(|| {
+                start_run(
+                    &store,
+                    executor.as_ref(),
+                    &definition,
+                    false,
+                    None,
+                    None,
+                    now(),
+                )
+            })
             .transpose()?;
         Ok(NextResult { state, run })
     })

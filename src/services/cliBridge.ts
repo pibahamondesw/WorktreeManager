@@ -434,7 +434,7 @@ export async function dispatchCliBridge(
       "automation.get": ["name"],
       "automation.runs": ["name", "before", "limit"],
       "automation.status": ["name", "runId"],
-      "automation.run": ["name", "payload", "test"],
+      "automation.run": ["name", "payload", "test", "task"],
       "automation.fire": ["name", "key", "payload"],
       "automation.pause": ["name", "reason"],
       "automation.resume": ["name", "reason"],
@@ -586,6 +586,7 @@ export async function dispatchCliBridge(
           name: text(params.name),
           test: params.test === true,
           payload: payloadObject(params.payload),
+          taskId: params.task === undefined ? null : text(params.task),
         });
         break;
       case "automation.fire":

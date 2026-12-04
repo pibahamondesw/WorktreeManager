@@ -36,7 +36,12 @@ export interface AutomationDefinition {
     slackEvents?: EventTrigger[];
   };
   steps: PipelineStep[];
-  target?: { repos: TargetRepo[] };
+  target?: {
+    workspaceId: string;
+    repos: TargetRepo[];
+    task: "per-run" | "per-item" | "existing" | "none";
+    existingTask: string | null;
+  };
   report?: ReportPolicy;
   /** Present in campaigns. */
   selector?: { maxNewItems: number | null } | null;
@@ -386,8 +391,9 @@ export interface StartedRun {
 export const startAutomationRun = (
   name: string,
   test: boolean,
-  payload: Record<string, unknown> | null = null
-) => invoke<StartedRun>("automation_run", { name, test, payload });
+  payload: Record<string, unknown> | null = null,
+  taskId: string | null = null
+) => invoke<StartedRun>("automation_run", { name, test, payload, taskId });
 
 type Operator = Exclude<Actor, "auto">;
 

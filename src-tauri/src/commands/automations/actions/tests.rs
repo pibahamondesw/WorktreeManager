@@ -120,6 +120,16 @@ impl Harness {
     }
 
     fn run(&self, name: &str, test: bool, payload: Option<Value>) -> Result<StartedRun, String> {
+        self.run_in(name, test, payload, None)
+    }
+
+    fn run_in(
+        &self,
+        name: &str,
+        test: bool,
+        payload: Option<Value>,
+        task_id: Option<&str>,
+    ) -> Result<StartedRun, String> {
         let engine = self.app.state::<AutomationEngine>();
         tauri::async_runtime::block_on(automation_run(
             self.app.handle().clone(),
@@ -127,6 +137,7 @@ impl Harness {
             name.into(),
             test,
             payload,
+            task_id.map(String::from),
         ))
     }
 
@@ -238,6 +249,71 @@ fn test_runs_are_flagged_and_reuse_the_latest_payload() {
     assert!(executed.iter().all(|(request, _)| request.test));
     let run = harness.scratch.store().run("demo", &reused.run_id).unwrap();
     assert!(run.trigger.unwrap().trigger_key.starts_with("test:"));
+}
+
+const EVENT_TASK_TARGET: &str = "target: { workspace: Acme, repos: [api], task: existing }\nagent: { id: claude }\ntrigger:\n  manual: false\n  event:\n    - { source: app, type: pr.checks_failed }\n";
+
+#[test]
+fn a_test_run_works_in_the_task_it_is_given_in_place_of_the_event_task() {
+    let harness = Harness::new(EVENT_TASK_TARGET);
+
+    let started = harness.run_in("demo", true, None, Some("t1")).unwrap();
+
+    let run = harness
+        .scratch
+        .store()
+        .run("demo", &started.run_id)
+        .unwrap();
+    assert_eq!(run.trigger.unwrap().task_id.as_deref(), Some("t1"));
+    assert_eq!(harness.executed().len(), 1);
+}
+
+#[test]
+fn a_test_run_in_a_task_reuses_only_a_payload_of_that_task() {
+    let harness = Harness::new(&format!(
+        "{EVENT_TASK_TARGET}concurrency: {{ max_runs: 5 }}\n"
+    ));
+    harness
+        .run_in("demo", true, Some(json!({ "pr": 1 })), Some("t1"))
+        .unwrap();
+    harness
+        .run_in("demo", true, Some(json!({ "pr": 2 })), Some("t2"))
+        .unwrap();
+
+    harness.run_in("demo", true, None, Some("t1")).unwrap();
+    harness.run_in("demo", true, None, Some("t3")).unwrap();
+
+    let payloads: Vec<_> = harness
+        .executed()
+        .into_iter()
+        .map(|(_, payload)| payload)
+        .collect();
+    assert_eq!(payloads[2..], [Some(json!({ "pr": 1 })), None]);
+}
+
+#[test]
+fn a_test_run_without_the_event_task_it_needs_is_refused_before_it_starts() {
+    let harness = Harness::new(EVENT_TASK_TARGET);
+
+    assert_eq!(
+        harness.run("demo", true, None),
+        Err("A Test run of demo needs a task to work in; pick one (--task <id>)".into())
+    );
+    assert!(harness.scratch.store().run_ids("demo").unwrap().is_empty());
+}
+
+#[test]
+fn a_run_given_a_task_it_would_not_use_is_refused() {
+    let harness = Harness::new(&hourly("  manual: true\n"));
+
+    assert_eq!(
+        harness.run_in("demo", true, None, Some("t1")),
+        Err(
+            "demo does not take a task: only target.task: existing without existing_task does"
+                .into()
+        )
+    );
+    assert!(harness.executed().is_empty());
 }
 
 #[test]
@@ -386,7 +462,7 @@ fn fire_starts_a_cli_run_once_per_trigger_key() {
         (RunSource::Cli, "cli:pr:7@abc")
     );
     assert_eq!(
-        store.latest_payload("demo").unwrap(),
+        store.latest_payload("demo", None).unwrap(),
         Some(json!({ "pr": 7 }))
     );
 
@@ -400,7 +476,7 @@ fn fire_starts_a_cli_run_once_per_trigger_key() {
     );
     assert!(harness.executed().is_empty());
     assert_eq!(
-        store.latest_payload("demo").unwrap(),
+        store.latest_payload("demo", None).unwrap(),
         Some(json!({ "pr": 7 }))
     );
 

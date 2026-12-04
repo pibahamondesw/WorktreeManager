@@ -57,7 +57,7 @@ Per automation, under the app data directory, owned by the run store (WOR-247):
 
 - `automations/<name>/state.json`: `enabled`, `pause_reason`, `next_run_at`, `consecutive_failures`, `cursor`, decisions, `archived` (who archived it and when), typed operator overrides (caps, batch size), permission grants, and the hash of the last loaded definition.
 - `automations/<name>/runs/<run_id>/events.jsonl`: append-only event log. Run, item and step state is derived by reducing it.
-- `automations/<name>/runs/<run_id>/payload.json`: the trigger payload, when the run carried one. A Test run without a payload reuses the newest one.
+- `automations/<name>/runs/<run_id>/payload.json`: the trigger payload, when the run carried one. A Test run without a payload reuses the newest one, or with `--task` the newest of a run in that task.
 
 Every agent step records the tool requests its unattended policy denied or resolved by timeout (`permission_requested` events, with the step's unattended `mode`). The run detail lists them all. The Inbox lists the questions, the requests allowed by default and the denials under `strict`, so the owner can add the needed rules to `agent.permission.allow`; denials under `auto` stay in the run detail only (see unattended modes).
 
@@ -136,7 +136,7 @@ The app reports these events with `source: app`. Each carries its task, and the 
 - `workspace` is a workspace name or id; `agent` an agent of the catalog.
 - Task and pull request events of a task the automation created never fire it. Agent events of sessions any automation started are never reported, so automations cannot fire each other in a loop.
 - Runs fired by events for one task serialize: `concurrency.max_runs` counts the active runs for that task; the `active` pool still counts every run.
-- `target.task: existing` without `existing_task` works in the event's task.
+- `target.task: existing` without `existing_task` works in the event's task. A Test run carries no event, so it takes the task to work in from the app's task picker or `wtm automation run <name> --test --task <id>`, and is refused without one. It reuses only a payload of that task, so a task the automation never fired for needs `--payload`; only publish effects are staged, so the agent's commits in that task are real.
 
 #### Linear events
 
@@ -232,7 +232,7 @@ With `source: slack`, the app reads Slack in two ways, both from the app process
 | `repos`         | list of strings                                 | required                  | Non-empty; repositories of that workspace. Each run or item task gets one worktree per listed repository, as for any multi-repo task. Optional with `task: none`. |
 | `base`          | string or map                                   | `origin/<default branch>` | Ref new branches start from and repo-scoped definitions are read from. A map sets it per repository. A base that does not resolve fails task creation.            |
 | `task`          | `per-run` \| `per-item` \| `existing` \| `none` | `per-run`                 | See below.                                                                                                                                                        |
-| `existing_task` | string                                          | none                      | Task id for `task: existing`. May be omitted only when the trigger supplies a task (app events) or the automation declares `inputs` (calls supply it).                                                                  |
+| `existing_task` | string                                          | none                      | Task id for `task: existing`. May be omitted only when the trigger supplies a task (app events) or the automation declares `inputs` (calls supply it); then a Test run is given its task (`--task <id>`).                                                                  |
 | `branch`        | template                                        | see below                 | Branch name for created tasks. A rendered name git rejects fails task creation with `branch "<name>" is not a valid git branch name`.                             |
 
 - `per-run`: each run creates a task named after the automation and run. Default branch `wtm/{automation}/{run.short_id}`. Routines only.

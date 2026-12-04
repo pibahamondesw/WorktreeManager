@@ -377,12 +377,23 @@ impl RunStore {
         Ok(self.automation_dir(name)?.join("definitions").join(file))
     }
 
-    /// The trigger payload of the newest run that carried one.
-    pub fn latest_payload(&self, name: &str) -> Result<Option<serde_json::Value>, String> {
+    /// The trigger payload of the newest run that carried one, among the runs in `task_id` when
+    /// given, so a run in one task never acts on another task's event.
+    pub fn latest_payload(
+        &self,
+        name: &str,
+        task_id: Option<&str>,
+    ) -> Result<Option<serde_json::Value>, String> {
         let runs_dir = self.automation_dir(name)?.join("runs");
         let mut ids = run_ids(&runs_dir)?;
         ids.sort_unstable_by(|a, b| b.cmp(a));
-        Ok(ids.iter().find_map(|id| {
+        let in_task = |id: &String| match task_id {
+            None => true,
+            Some(task_id) => self.run(name, id).is_ok_and(|run| {
+                run.trigger.and_then(|trigger| trigger.task_id).as_deref() == Some(task_id)
+            }),
+        };
+        Ok(ids.iter().filter(|id| in_task(id)).find_map(|id| {
             let bytes = fs::read(runs_dir.join(id).join(PAYLOAD_FILE)).ok()?;
             serde_json::from_slice(&bytes).ok()
         }))
