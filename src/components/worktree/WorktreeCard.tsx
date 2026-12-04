@@ -213,20 +213,20 @@ export const WorktreeCard = memo(function WorktreeCard({
       data-task-card={task.id}
       data-selected={selected ? "true" : undefined}
       data-attention={agentActivity?.state === "waiting" ? "" : undefined}
-      className={`group relative bg-bg-secondary border rounded-xl p-3 pl-1 hover:border-border-light hover:bg-bg-tertiary/50 transition-all cursor-pointer outline-none ${
+      className={`group relative bg-bg-secondary border rounded-xl p-3 pl-2 hover:border-border-light hover:bg-bg-tertiary/50 transition-all cursor-pointer outline-none ${
         selected ? "border-accent/50 bg-bg-tertiary/30" : "border-border"
       }`}
     >
-      {pinned && (
-        <span
-          className="absolute left-1 w-3 flex justify-center top-1/2 -translate-y-1/2 text-text-muted cursor-grab"
-          title="Drag to reorder pinned tasks"
-        >
-          <GripIcon size={12} />
-        </span>
-      )}
-      <div className="flex items-start justify-between gap-3">
-        <span className="group/pin relative flex-shrink-0 w-3 h-5 flex items-center justify-center">
+      <div className="relative flex items-start justify-between gap-3">
+        {pinned && (
+          <span
+            className="absolute left-0 w-3 flex justify-center top-1/2 -translate-y-1/2 text-text-muted cursor-grab"
+            title="Drag to reorder pinned tasks"
+          >
+            <GripIcon size={12} />
+          </span>
+        )}
+        <span className="group/pin relative flex-shrink-0 w-3 h-5 -mr-1 flex items-center justify-center">
           {showIndex && (
             <span
               className={`text-xs font-mono text-text-muted/40 ${
@@ -562,7 +562,7 @@ export const WorktreeCard = memo(function WorktreeCard({
       {confirmDelete && (
         <div className="motion-expand">
           <div
-            className="mt-3 flex items-center justify-between gap-3 pt-3 border-t border-border"
+            className="mt-3 flex items-center justify-between gap-3 pt-3 pl-5 border-t border-border"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="min-w-0">
@@ -601,7 +601,10 @@ export const WorktreeCard = memo(function WorktreeCard({
 
       {deletion.outcome && deletion.outcome.kind !== "deleted" && (
         <div className="motion-expand">
-          <div className="mt-3 pt-3 border-t border-border" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="mt-3 pt-3 pl-5 border-t border-border"
+            onClick={(e) => e.stopPropagation()}
+          >
             <DeleteOutcomeView
               outcome={deletion.outcome}
               deleting={deletion.deleting}
