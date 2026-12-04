@@ -2,9 +2,9 @@ import { Skeleton } from "../ui/Skeleton";
 
 export function WorktreeCardSkeleton({ index }: { index: number }) {
   return (
-    <div className="bg-bg-secondary border border-border rounded-xl p-3 pl-1">
+    <div className="bg-bg-secondary border border-border rounded-xl p-3 pl-2">
       <div className="flex items-start justify-between gap-3">
-        <span className="w-3 pt-0.5 flex-shrink-0">
+        <span className="w-3 -mr-1 pt-0.5 flex-shrink-0">
           {index <= 9 && <Skeleton className="h-3 w-3" />}
         </span>
         <div className="min-w-0 flex-1">
