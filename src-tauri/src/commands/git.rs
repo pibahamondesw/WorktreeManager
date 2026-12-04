@@ -373,10 +373,13 @@ fn worktree_add_blocking(
     }
 }
 
-fn copy_missing_configs(src: &Path, dst: &Path) -> std::io::Result<bool> {
-    if dst
-        .symlink_metadata()
-        .is_ok_and(|metadata| metadata.file_type().is_symlink())
+const AGENT_WORKTREES_DIR: &str = ".claude/worktrees";
+
+fn copy_missing_configs(src: &Path, dst: &Path, skipped: &Path) -> std::io::Result<bool> {
+    if src.starts_with(skipped)
+        || dst
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.file_type().is_symlink())
         || (dst.exists() && !(src.is_dir() && dst.is_dir()))
     {
         return Ok(false);
@@ -386,7 +389,7 @@ fn copy_missing_configs(src: &Path, dst: &Path) -> std::io::Result<bool> {
         std::fs::create_dir_all(dst)?;
         for entry in std::fs::read_dir(src)? {
             let entry = entry?;
-            copied |= copy_missing_configs(&entry.path(), &dst.join(entry.file_name()))?;
+            copied |= copy_missing_configs(&entry.path(), &dst.join(entry.file_name()), skipped)?;
         }
         Ok(copied)
     } else {
@@ -400,7 +403,8 @@ fn copy_missing_configs(src: &Path, dst: &Path) -> std::io::Result<bool> {
 
 /// Copy gitignored local config from the base repo into a new worktree: the repo-relative `paths`
 /// plus the files `.worktreeinclude` selects, or `fallback_paths` when the repository has none.
-/// Preserves existing files and fills missing directory entries. Returns the paths actually copied.
+/// Preserves existing files and fills missing directory entries, and never copies Claude Code's
+/// agent worktrees. Returns the paths actually copied.
 #[tauri::command]
 pub async fn copy_local_configs(
     source_repo: String,
@@ -427,6 +431,7 @@ fn copy_local_configs_blocking(
 ) -> Result<Vec<String>, String> {
     let src_root = std::path::Path::new(&source_repo);
     let dst_root = std::path::Path::new(&worktree_path);
+    let agent_worktrees = src_root.join(AGENT_WORKTREES_DIR);
     let mut copied = Vec::new();
 
     for rel in paths {
@@ -439,7 +444,7 @@ fn copy_local_configs_blocking(
         let dst = dst_root.join(&rel);
 
         if src.exists()
-            && copy_missing_configs(&src, &dst)
+            && copy_missing_configs(&src, &dst, &agent_worktrees)
                 .map_err(|e| format!("Failed to copy {}: {}", rel, e))?
         {
             copied.push(rel);
@@ -1007,6 +1012,25 @@ mod tests {
         std::os::unix::fs::symlink(source.join("absent"), target.join(".config/missing")).unwrap();
         assert!(copy().is_empty());
         assert!(!source.join("absent").exists());
+    }
+
+    #[test]
+    fn config_copy_skips_claude_code_agent_worktrees() {
+        let repo = TestRepo::new();
+        let source = repo.0.join("source");
+        let target = repo.0.join("target");
+        std::fs::create_dir_all(source.join(".claude/worktrees/agent")).unwrap();
+        std::fs::write(source.join(".claude/settings.local.json"), "{}").unwrap();
+        std::fs::write(source.join(".claude/worktrees/agent/file"), "checkout").unwrap();
+        let copied = copy_local_configs_blocking(
+            source.to_string_lossy().into_owned(),
+            target.to_string_lossy().into_owned(),
+            vec![".claude".into(), ".claude/worktrees/agent".into()],
+        )
+        .unwrap();
+        assert_eq!(copied, vec![".claude"]);
+        assert!(target.join(".claude/settings.local.json").exists());
+        assert!(!target.join(".claude/worktrees").exists());
     }
 
     #[test]
