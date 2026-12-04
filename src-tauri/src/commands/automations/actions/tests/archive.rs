@@ -282,7 +282,7 @@ fn a_resume_or_run_that_raced_an_archive_is_refused_under_the_lock() {
     let executor = harness.executor.as_ref();
     for test in [false, true] {
         assert_eq!(
-            start_run(&store, executor, &definition, test, None, now()).map(drop),
+            start_run(&store, executor, &definition, test, None, None, now()).map(drop),
             refused
         );
     }

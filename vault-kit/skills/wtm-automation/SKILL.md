@@ -50,7 +50,7 @@ wtm automation run <name> --test            # prints the run_id
 wtm automation status <name> <run_id>       # status, items, step attempts and effects
 ```
 
-An automation fired by an event or the CLI needs a sample payload: add `--payload <json|@file>` to the Test run. A Test run stages publish effects instead of executing them and leaves the automation's state unchanged. Inspect the attempts: staged effects (what would be pushed, opened or written), agent replies and verdicts, command exit codes and `permission_requested` events, which tell what to add to `agent.permission.allow` or `authorization`. For a campaign, check the selector's items in the status before trusting it with real work.
+An automation fired by an event or the CLI needs a sample payload: add `--payload <json|@file>` to the Test run. One that works in the event's task (`target.task: existing` without `existing_task`) also needs a scratch task to work in: add `--task <id>`. A Test run stages publish effects instead of executing them and leaves the automation's state unchanged. Inspect the attempts: staged effects (what would be pushed, opened or written), agent replies and verdicts, command exit codes and `permission_requested` events, which tell what to add to `agent.permission.allow` or `authorization`. For a campaign, check the selector's items in the status before trusting it with real work.
 
 ## Safety
 

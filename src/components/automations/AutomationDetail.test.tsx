@@ -7,7 +7,8 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { AutomationDetail } from "./AutomationDetail";
 import { AutomationRun, AutomationSummary } from "../../services/automations";
 import { openEditorForWorktree } from "../../services/openEditor";
-import { EditorApp } from "../../types";
+import { EditorApp, Task } from "../../types";
+import { AutomationTasksContext } from "./automationTasks";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn() }));
@@ -184,6 +185,7 @@ it("runs now, test runs and enables the automation, then reloads it", async () =
     name: "pr-babysitter",
     test: false,
     payload: null,
+    taskId: null,
   });
   expect(onChanged).toHaveBeenCalledTimes(1);
 
@@ -200,6 +202,7 @@ it("runs now, test runs and enables the automation, then reloads it", async () =
     name: "pr-babysitter",
     test: true,
     payload: null,
+    taskId: null,
   });
 
   answer({ automation_resume: new Error("pr-babysitter has definition errors; fix them first") });
@@ -213,6 +216,48 @@ it("runs now, test runs and enables the automation, then reloads it", async () =
     reason: null,
   });
   expect(onChanged).toHaveBeenCalledTimes(2);
+});
+
+it("test runs an automation that works in the event's task in a task picked from its workspace", async () => {
+  answer({
+    automation_run: { run_id: "1761800000011-abcdef12", status: "starting", skip_reason: null },
+  });
+  const task = (id: string, workspaceId: string): Task => ({
+    id,
+    workspaceId,
+    branchName: `feature/${id}`,
+    members: [],
+    createdAt: "2026-10-30T12:00:00Z",
+  });
+  const definition = {
+    ...summary.entry.definition!,
+    trigger: { manual: false, schedule: null },
+    target: { workspaceId: "w1", repos: [], task: "existing" as const, existingTask: null },
+  };
+  render(
+    <AutomationTasksContext.Provider value={[task("t1", "w1"), task("t2", "w2")]}>
+      <AutomationDetail
+        summary={{ ...summary, entry: { ...summary.entry, definition } }}
+        editorApp="cursor"
+        onChanged={onChanged}
+      />
+    </AutomationTasksContext.Provider>
+  );
+  const testRun = screen.getByRole("button", { name: "Test run" });
+  expect(testRun).toBeDisabled();
+  const picker = screen.getByRole("combobox", { name: "Task to test in" });
+  expect(within(picker).queryByText("feature/t2")).not.toBeInTheDocument();
+
+  fireEvent.change(picker, { target: { value: "t1" } });
+  fireEvent.click(testRun);
+
+  expect(await screen.findByText("Test run 1761800000011-abcdef12 started")).toBeInTheDocument();
+  expect(invoke).toHaveBeenCalledWith("automation_run", {
+    name: "pr-babysitter",
+    test: true,
+    payload: null,
+    taskId: "t1",
+  });
 });
 
 it("pauses an enabled automation and says who last changed it", async () => {

@@ -523,18 +523,21 @@ it("starts, pauses and resumes automations for the CLI", async () => {
     name: "babysitter",
     test: false,
     payload: null,
+    taskId: null,
   });
   await call("automation.run", { name: "babysitter", payload: { pr: 7 } });
   expect(invokeCommand).toHaveBeenLastCalledWith("automation_run", {
     name: "babysitter",
     test: false,
     payload: { pr: 7 },
+    taskId: null,
   });
-  await call("automation.run", { name: "babysitter", test: true });
+  await call("automation.run", { name: "babysitter", test: true, task: " t1 " });
   expect(invokeCommand).toHaveBeenLastCalledWith("automation_run", {
     name: "babysitter",
     test: true,
     payload: null,
+    taskId: "t1",
   });
   await call("automation.fire", { name: "babysitter", key: " pr:7 ", payload: { pr: 7 } });
   expect(invokeCommand).toHaveBeenLastCalledWith("automation_fire", {

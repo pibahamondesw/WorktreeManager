@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Runtime, State};
 
-use super::definition::{self, AutomationDefinition};
+use super::definition::{self, AutomationDefinition, TaskMode};
 use super::operator::pass_limits;
 use super::scheduler::{capacity_skip, is_active, reschedule, Automation, Executor, RunRequest};
 use super::selector::has_free_slot;
@@ -48,13 +48,14 @@ pub struct StartedRun {
 
 /// Claims a run and hands it to `executor` without waiting for it. Paused automations still run;
 /// a run over the automation's capacity is recorded as skipped. A test run without a payload
-/// reuses the newest one a run carried.
+/// reuses the newest one a run carried. `task_id` stands in for the task an app event supplies.
 pub fn start_run(
     store: &RunStore,
     executor: &dyn Executor,
     definition: &AutomationDefinition,
     test: bool,
     payload: Option<Value>,
+    task_id: Option<String>,
     now: Timestamp,
 ) -> Result<StartedRun, String> {
     let name = &definition.name;
@@ -63,6 +64,7 @@ pub fn start_run(
             "{name} does not allow manual runs (trigger.manual is false); use a test run"
         ));
     }
+    check_run_task(definition, test, task_id.as_deref())?;
     check_payload(payload.as_ref())?;
     let payload = match payload {
         None if test => store.latest_payload(name)?,
@@ -78,12 +80,33 @@ pub fn start_run(
         scheduled_for: None,
         definition_hash: Some(definition.hash.clone()),
         test,
-        task_id: None,
+        task_id,
     };
     let (Claim::Created(run_id) | Claim::Existing(run_id)) = writer.claim(trigger)?;
     let skip = capacity_skip(&Automation::of(definition), &active);
     let request = run_request(definition, run_id, test, now);
     launch(writer, executor, request, skip, payload)
+}
+
+/// Only an `existing` target without `existing_task` works in a task the run brings, and a Test
+/// run of one fails without it.
+fn check_run_task(
+    definition: &AutomationDefinition,
+    test: bool,
+    task_id: Option<&str>,
+) -> Result<(), String> {
+    let target = &definition.target;
+    let takes_task = target.task == TaskMode::Existing && target.existing_task.is_none();
+    let name = &definition.name;
+    match (takes_task, task_id) {
+        (false, Some(_)) => Err(format!(
+            "{name} does not take a task: only target.task: existing without existing_task does"
+        )),
+        (true, None) if test => Err(format!(
+            "A Test run of {name} needs a task to work in; pick one (--task <id>)"
+        )),
+        _ => Ok(()),
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -324,12 +347,21 @@ pub async fn automation_run<R: Runtime>(
     name: String,
     test: bool,
     payload: Option<Value>,
+    task_id: Option<String>,
 ) -> Result<StartedRun, String> {
     let executor = engine.0.clone();
     blocking(move || {
         let definition = valid_definition(&app, &name)?;
         let store = RunStore::of(&app)?;
-        start_run(&store, executor.as_ref(), &definition, test, payload, now())
+        start_run(
+            &store,
+            executor.as_ref(),
+            &definition,
+            test,
+            payload,
+            task_id,
+            now(),
+        )
     })
     .await
 }

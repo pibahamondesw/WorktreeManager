@@ -63,11 +63,13 @@ automation get <name>
 automation runs <name> [--before <run_id>] [--limit <n>]   Newest first, 20 per
                                      page (max 200); pass next_before as --before.
 automation status <name> <run_id>
-automation run <name> [--payload <json|@file>] [--test]
+automation run <name> [--payload <json|@file>] [--test] [--task <id>]
                                      Starts a run now and prints its run_id without
                                      waiting; the payload is a JSON object (≤ 64 KiB).
                                      --test starts a Test run: publish effects are
                                      staged and the automation's state is unchanged.
+                                     --task gives a target.task: existing automation
+                                     without existing_task the task an event would.
 automation fire <name> --key <trigger_key> [--payload <json|@file>]
                                      For external callers of automations with
                                      trigger.cli. Fires once per key: firing it again
@@ -288,6 +290,12 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
                     json!(args.next().ok_or("--item requires an item ID")?),
                 );
             }
+            "--task" if !params.contains_key("task") => {
+                params.insert(
+                    "task".into(),
+                    json!(args.next().ok_or("--task requires a task ID")?),
+                );
+            }
             "--test" if !params.contains_key("test") => {
                 params.insert("test".into(), json!(true));
             }
@@ -351,7 +359,7 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
         "automation.get" => (&["name"], false, &[]),
         "automation.runs" => (&["name"], false, &["before", "limit"]),
         "automation.status" => (&["name", "runId"], false, &[]),
-        "automation.run" => (&["name"], false, &["payload", "test"]),
+        "automation.run" => (&["name"], false, &["payload", "test", "task"]),
         "automation.fire" => (&["name"], false, &["key", "payload"]),
         "automation.pause" | "automation.resume" => (&["name"], false, &["reason"]),
         "automation.archive" => (&["name"], false, &["force"]),
@@ -1378,6 +1386,18 @@ mod tests {
             *json!({ "name": "babysitter", "test": true })
                 .as_object()
                 .unwrap()
+        );
+        assert_eq!(
+            parse(&args("automation run babysitter --test --task t1"))
+                .unwrap()
+                .params,
+            *json!({ "name": "babysitter", "test": true, "task": "t1" })
+                .as_object()
+                .unwrap()
+        );
+        assert_eq!(
+            parse(&args("automation run babysitter --task")).err(),
+            Some("--task requires a task ID".into())
         );
         assert!(parse(&args("automation get babysitter --test")).is_err());
         let reasoned = [

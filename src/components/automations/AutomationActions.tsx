@@ -9,6 +9,7 @@ import {
 } from "../../services/automations";
 import { Button } from "../ui/Button";
 import { AutomationArchive } from "./AutomationArchive";
+import { useAutomationTasks } from "./automationTasks";
 
 type Action = "run" | "test" | "toggle" | "unarchive";
 
@@ -28,8 +29,15 @@ export function AutomationActions({ summary, onChanged }: AutomationActionsProps
   const [busy, setBusy] = useState<Action | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [testTaskId, setTestTaskId] = useState("");
+  const tasks = useAutomationTasks();
   const enabled = state?.enabled ?? false;
   const valid = entry.definition !== null;
+  const target = entry.definition?.target;
+  const takesEventTask = target?.task === "existing" && !target.existingTask;
+  const testTasks = takesEventTask
+    ? tasks.filter((task) => task.workspaceId === target.workspaceId)
+    : [];
 
   const act = async (action: Action, perform: () => Promise<string | null>) => {
     setBusy(action);
@@ -46,9 +54,10 @@ export function AutomationActions({ summary, onChanged }: AutomationActionsProps
   };
 
   const start = (test: boolean) =>
-    act(test ? "test" : "run", async () =>
-      startedMessage(await startAutomationRun(entry.name, test), test)
-    );
+    act(test ? "test" : "run", async () => {
+      const taskId = test && takesEventTask ? testTaskId : null;
+      return startedMessage(await startAutomationRun(entry.name, test, null, taskId), test);
+    });
 
   const toggle = () =>
     act("toggle", async () => {
@@ -95,11 +104,27 @@ export function AutomationActions({ summary, onChanged }: AutomationActionsProps
             Run now
           </Button>
         )}
+        {takesEventTask && (
+          <select
+            value={testTaskId}
+            onChange={(event) => setTestTaskId(event.target.value)}
+            className="h-7 max-w-48 bg-bg-tertiary border border-border rounded-md px-2 text-xs text-text-primary cursor-pointer"
+            aria-label="Task to test in"
+            title="The task a Test run works in, as the triggering event's task would be"
+          >
+            <option value="">Task to test in…</option>
+            {testTasks.map((task) => (
+              <option key={task.id} value={task.id}>
+                {task.branchName}
+              </option>
+            ))}
+          </select>
+        )}
         <Button
           variant="secondary"
           className="h-7 px-3 text-xs"
           loading={busy === "test"}
-          disabled={!valid || busy !== null}
+          disabled={!valid || busy !== null || (takesEventTask && !testTaskId)}
           title="Runs without changing the automation's state; captures the permissions it asks for"
           onClick={() => void start(true)}
         >
