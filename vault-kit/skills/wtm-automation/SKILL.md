@@ -26,7 +26,7 @@ When the request matches a loop in [templates.md](templates.md), copy that templ
 ## Pick the shape
 
 - **Routine** (no `selector`): one implicit item per run, usually one agent step. Reports, triage, a periodic fix in one task.
-- **Campaign** (`selector`): a script lists items and every item runs the steps in its own task, typically to one PR each, bounded by pools and budgets and finished by `completion`.
+- **Campaign** (`selector`): a GitHub search, a Linear filter, a file, a script or an agent lists items and every item runs the steps in its own task, typically to one PR each, bounded by pools and budgets and finished by `completion`.
 
 Start with the smallest shape that works: a routine with one read-only agent step and `report.inbox: on_findings` covers most recurring checks.
 

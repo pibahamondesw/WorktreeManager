@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::Path;
 
+use sha2::{Digest, Sha256};
+
 use super::user_file::UserFile;
 
 /// Vault assets, embedded at build time. `vault-kit/vault/` in the repo is the
@@ -215,27 +217,197 @@ const SUPERSEDED_GUIDE_TEXT: &[SupersededText] = &[
     },
 ];
 
-struct SupersededFile {
+/// A support file version some release installed. A vault file that still matches one was
+/// never edited, so it follows the current version. Editing a support file adds its new hash.
+struct ReleasedSupportFile {
     rel_path: &'static str,
-    previous: &'static str,
+    sha256: &'static str,
 }
 
-const SUPERSEDED_SUPPORT_FILES: &[SupersededFile] = &[
-    SupersededFile {
+const RELEASED_SUPPORT_FILES: &[ReleasedSupportFile] = &[
+    ReleasedSupportFile {
+        rel_path: "skills/task-log/SKILL.md",
+        sha256: "ec56e1d41f15b2fe794176669c8eb67455cae6644145e2b01136332b8afdd00e",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/task-log/SKILL.md",
+        sha256: "c4ae0ac30afd929eac0a5ac21944b9b7621195f405ab88f57598d218059b8b28",
+    },
+    ReleasedSupportFile {
+        rel_path: "scripts/new-task-note.sh",
+        sha256: "8fc0361f5ce1d233c1f73599cb9e0974e169987cdfc333059f334cea8eb1c803",
+    },
+    ReleasedSupportFile {
+        rel_path: "scripts/new-task-note.sh",
+        sha256: "1915bee2f7b55fd28eba8fe2fd0eddca749de5a16b7816a2b8f7d58495344e12",
+    },
+    ReleasedSupportFile {
+        rel_path: "scripts/archive-task-note.sh",
+        sha256: "4490348bcb79da1ab81a35e4c789c21a0dcb69ffd777a3fea2e612564a63d9f7",
+    },
+    ReleasedSupportFile {
+        rel_path: "scripts/archive-task-note.sh",
+        sha256: "e2d4a0ab366c4765563d198dae1dfeb19c1f97852db3d5269c0b3c733a4a977a",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm/SKILL.md",
+        sha256: "3aca54b328ec34e23ec8c32f8c6219ee633bdd80f62310efcbb7293a676c37ea",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm/SKILL.md",
+        sha256: "abd57f97fbd5f7c10959f84ef14bc815e51d649f8a2c0d33b1f3013d23ffb5e8",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm/SKILL.md",
+        sha256: "7b7c1088928c80c33aa0a11652211474e5e07fbfd5d6f47f7b3bb6f840b8ee8a",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm/SKILL.md",
+        sha256: "6b2d19e8bbfc177699ac11b05d7fac74f1a9ee3040be7162625dba6199dec4e7",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm/SKILL.md",
+        sha256: "2a278247bb0989a1fe488d83a3c6222da725c43e873e487809bcb9644d39ade2",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm/SKILL.md",
+        sha256: "8b48192a4a009c3c1224d0f1a3ee1dbb5c45b2656d35bbca6bb1329b934542ac",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm/SKILL.md",
+        sha256: "adf5dccb83559f98d9ab3425f5b49bdbecc2c6fda6b24d04a4aaad67a773791b",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm/SKILL.md",
+        sha256: "3fdabdde7c543e5564c9fbd03fd08a30ce400ab7e21061dce029ae7c029dc9cc",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-start-task/SKILL.md",
+        sha256: "5383d48801a47bf203d60fd3b4de12a5052964482205191016a2a667864363cc",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-where-am-i/SKILL.md",
+        sha256: "b9c4532c76c247a43c2b4c8cb7ab000175f64f42c0bb409b4a7dfb3a04d5641e",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-split-work/SKILL.md",
+        sha256: "293caecb5371d4839580414a8bc605f39f0e4c40da01adea526eefd449de02a0",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-split-work/SKILL.md",
+        sha256: "bd130fe3a00795bb2c1b632ddd8dc249185dcb1e876cf56ecc3c585d17da315b",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-split-work/SKILL.md",
+        sha256: "aa1f78b708e022020285c4d9c7f181f98700a856b24f454c1d420b5a247c0979",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-vault-project/SKILL.md",
+        sha256: "dfffe0af32ffd71f5f6da05edf8b0a6ddcaa9bc37a99eef3562d85375a30f286",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-finish-task/SKILL.md",
+        sha256: "5e3c061a1005be81abaa141e49ada3aa7fca750f4c1b84df220db34d73139e9b",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-repo-setup/SKILL.md",
+        sha256: "b6c19cb1e9a5d104223028d6c3b92d541eddaef4812e84240425de47e6c38c17",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/SKILL.md",
+        sha256: "09c36508ce31c61cb11324dff38309368a4b333944926fcd710e2fa35cd3ac83",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/SKILL.md",
+        sha256: "744f217a0675ae9c18d49edadc7af80203c5d06e76fa57b1807ab9752762fe19",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/SKILL.md",
+        sha256: "9ec8ccb5e9834b8285880589813d8d6ac02333756f1919f25854b71e74613f70",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/SKILL.md",
+        sha256: "9863741a5c483097fd88720f4a411ec8f11f81629c38aaa920b111483fe3f5b2",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/SKILL.md",
+        sha256: "f746cb46c803954018e0b1d1674468bb4980a2b61cd79d8e0d6a918789a4db5c",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/SKILL.md",
+        sha256: "947176d9d0a86e48c9df31ffa8f348fb2bdab9a4f6e9e84beac4f31109f53fd5",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/reference.md",
+        sha256: "9b67680259d5fc345b84ff1afd9258c4fc0f8352bf83f9b721df40b3e252b4bf",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/reference.md",
+        sha256: "2fd0b8ffc26acc03734313ed2ceb41820b4543adc4ff05b078a45d2358fd7262",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/reference.md",
+        sha256: "87e92ea81a852ee3467081da2eebd8782acf23c53e4d69eed86be0e8c45f4199",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/reference.md",
+        sha256: "825b6345e9f3d56414edae605495796bca0669944f237a76cd43efa7d838fa84",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/reference.md",
+        sha256: "309fa7ab51e039b398f1a1809b2dd3549b27afe8bd2ccd537b8703e529ae597a",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/reference.md",
+        sha256: "bf268799889c4e8341eac6808eab97795a34dd33b20266548aa5d465121edf9b",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/reference.md",
+        sha256: "f33cf8428c0676f47375a7898efa36267701785d699dc9feb115335e15d02420",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/reference.md",
+        sha256: "1f6805fe04d0f3bf085ac94ac820d822b3158e3ed614f971556e1ae22bbfc8ad",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/reference.md",
+        sha256: "829b9dd42e8030a4e5e409d81af9f1752613386921ba037929c1b317af9f7b69",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/reference.md",
+        sha256: "4ab0e3e7ea0b8e983c259ccb321b4f8b27721ddcd4a2ce974592f7862c51d6f0",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/reference.md",
+        sha256: "720e87b710ba8581d9339caa257aa3cbbe5987ba3d2605aaf2ed69552e36c547",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/reference.md",
+        sha256: "bbfa5150a01fcf55d54b318f6a75b45cf52bfb26a7ca1841a0bfe31bd18c4d13",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/reference.md",
+        sha256: "4a4492d7b0f239391710bd25ea00e4584f906bfcbefd5e1319775b53bd978de9",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/templates.md",
+        sha256: "69d2821fa2644638e16c894ce90e675b4130e5c7f5c5de0abd40bfd1e7087d3b",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/templates.md",
+        sha256: "9b4963f7e3a02fa9720ffad11c073688c6424b0d95171ec683a16f14bdd6b27b",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/templates.md",
+        sha256: "25d4dccc2b07f603ecfe6114fc7b26729a91a67042168ce1aeee43e60829c55c",
+    },
+    ReleasedSupportFile {
         rel_path: "skills/wtm-html-preview/SKILL.md",
-        previous: include_str!("superseded_vault_files/wtm-html-preview-SKILL.md"),
+        sha256: "dd4ee9142d5c4bb88d2068768eed511fc982f93d206be5b579aaae74dc46e08a",
     },
-    SupersededFile {
-        rel_path: "skills/wtm-automation/SKILL.md",
-        previous: include_str!("superseded_vault_files/wtm-automation-SKILL.md"),
-    },
-    SupersededFile {
-        rel_path: "skills/wtm-automation/SKILL.md",
-        previous: include_str!("superseded_vault_files/wtm-automation-templates-SKILL.md"),
-    },
-    SupersededFile {
-        rel_path: "skills/wtm-automation/SKILL.md",
-        previous: include_str!("superseded_vault_files/wtm-automation-slack-SKILL.md"),
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-html-preview/SKILL.md",
+        sha256: "ccad02225dddd446891b969fecc0f9b2c24867eda5ef12f8f845162b4edf989f",
     },
 ];
 
@@ -258,15 +430,30 @@ const GUIDE_SECTIONS: &[GuideSection] = &[
     },
 ];
 
-fn update_unedited_support_file(path: &Path, file: &VaultFile) -> Result<(), String> {
-    let installed = fs::read_to_string(path).ok();
-    let Some(superseded) = SUPERSEDED_SUPPORT_FILES.iter().find(|superseded| {
-        superseded.rel_path == file.rel_path && installed.as_deref() == Some(superseded.previous)
-    }) else {
+fn sha256_hex(contents: &str) -> String {
+    format!("{:x}", Sha256::digest(contents.as_bytes()))
+}
+
+fn is_released_version(released: &[ReleasedSupportFile], rel_path: &str, contents: &str) -> bool {
+    let sha256 = sha256_hex(contents);
+    released
+        .iter()
+        .any(|released| released.rel_path == rel_path && released.sha256 == sha256)
+}
+
+fn update_unedited_support_file(
+    path: &Path,
+    file: &VaultFile,
+    released: &[ReleasedSupportFile],
+) -> Result<(), String> {
+    let Ok(installed) = fs::read_to_string(path) else {
         return Ok(());
     };
+    if installed == file.contents || !is_released_version(released, file.rel_path, &installed) {
+        return Ok(());
+    }
     UserFile::new(path)
-        .unchanged_from(superseded.previous)
+        .unchanged_from(&installed)
         .replace(file.contents)
 }
 
@@ -282,7 +469,7 @@ fn ensure_task_note_support(root: &Path) -> Result<(), String> {
     for file in SUPPORT_FILES {
         let path = root.join(file.rel_path);
         if path.exists() {
-            update_unedited_support_file(&path, file)?;
+            update_unedited_support_file(&path, file, RELEASED_SUPPORT_FILES)?;
             continue;
         }
         fs::create_dir_all(path.parent().unwrap())
@@ -837,94 +1024,90 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    #[test]
-    fn upgrade_updates_an_unedited_html_preview_skill_once() {
-        let root = temp_dir("html-preview-skill-unedited");
-        let skill = root.join("skills/wtm-html-preview/SKILL.md");
-        fs::create_dir_all(skill.parent().unwrap()).unwrap();
-        fs::write(&skill, SUPERSEDED_SUPPORT_FILES[0].previous).unwrap();
-
-        ensure_task_note_support(&root).unwrap();
-        ensure_task_note_support(&root).unwrap();
-
-        assert_eq!(
-            fs::read_to_string(skill).unwrap(),
-            support_file_contents("skills/wtm-html-preview/SKILL.md")
-        );
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn upgrade_keeps_an_edited_html_preview_skill() {
-        let root = temp_dir("html-preview-skill-edited");
-        let skill = root.join("skills/wtm-html-preview/SKILL.md");
-        let edited = format!("{}\nPrefer tables.\n", SUPERSEDED_SUPPORT_FILES[0].previous);
-        fs::create_dir_all(skill.parent().unwrap()).unwrap();
-        fs::write(&skill, &edited).unwrap();
-
-        ensure_task_note_support(&root).unwrap();
-
-        assert_eq!(fs::read_to_string(skill).unwrap(), edited);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    fn support_file_contents(rel_path: &str) -> &'static str {
+    fn support_file(rel_path: &str) -> &'static VaultFile {
         SUPPORT_FILES
             .iter()
             .find(|file| file.rel_path == rel_path)
             .unwrap()
-            .contents
+    }
+
+    const OLD_REFERENCE: &str = "# Old automation reference\n";
+
+    fn released_old_reference() -> [ReleasedSupportFile; 1] {
+        [ReleasedSupportFile {
+            rel_path: "skills/wtm-automation/reference.md",
+            sha256: Box::leak(sha256_hex(OLD_REFERENCE).into_boxed_str()),
+        }]
+    }
+
+    fn installed_reference(name: &str, contents: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let root = temp_dir(name);
+        let reference = root.join("skills/wtm-automation/reference.md");
+        fs::create_dir_all(reference.parent().unwrap()).unwrap();
+        fs::write(&reference, contents).unwrap();
+        (root, reference)
     }
 
     #[test]
-    fn upgrade_points_an_unedited_automation_skill_to_its_templates() {
-        let root = temp_dir("automation-skill-unedited");
-        let skill = root.join("skills/wtm-automation/SKILL.md");
-        fs::create_dir_all(skill.parent().unwrap()).unwrap();
-        fs::write(&skill, SUPERSEDED_SUPPORT_FILES[1].previous).unwrap();
+    fn every_support_file_version_is_registered_as_released() {
+        for file in SUPPORT_FILES {
+            assert!(
+                is_released_version(RELEASED_SUPPORT_FILES, file.rel_path, file.contents),
+                "add the sha256 of {} to RELEASED_SUPPORT_FILES",
+                file.rel_path
+            );
+        }
+    }
 
-        ensure_task_note_support(&root).unwrap();
+    #[test]
+    fn upgrade_updates_an_unedited_released_support_file_once() {
+        let (root, reference) = installed_reference("support-file-unedited", OLD_REFERENCE);
+        let file = support_file("skills/wtm-automation/reference.md");
 
-        assert_eq!(
-            fs::read_to_string(skill).unwrap(),
-            support_file_contents("skills/wtm-automation/SKILL.md")
-        );
-        assert_eq!(
-            fs::read_to_string(root.join("skills/wtm-automation/templates.md")).unwrap(),
-            support_file_contents("skills/wtm-automation/templates.md")
-        );
+        update_unedited_support_file(&reference, file, &released_old_reference()).unwrap();
+        update_unedited_support_file(&reference, file, &released_old_reference()).unwrap();
+
+        assert_eq!(fs::read_to_string(reference).unwrap(), file.contents);
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn upgrade_updates_an_unedited_automation_skill_from_its_templates_release() {
-        let root = temp_dir("automation-skill-templates-unedited");
-        let skill = root.join("skills/wtm-automation/SKILL.md");
-        fs::create_dir_all(skill.parent().unwrap()).unwrap();
-        fs::write(&skill, SUPERSEDED_SUPPORT_FILES[2].previous).unwrap();
+    fn upgrade_keeps_an_edited_support_file() {
+        let edited = format!("{OLD_REFERENCE}Prefer tables.\n");
+        let (root, reference) = installed_reference("support-file-edited", &edited);
+        let file = support_file("skills/wtm-automation/reference.md");
 
-        ensure_task_note_support(&root).unwrap();
+        update_unedited_support_file(&reference, file, &released_old_reference()).unwrap();
 
-        assert_eq!(
-            fs::read_to_string(skill).unwrap(),
-            support_file_contents("skills/wtm-automation/SKILL.md")
-        );
+        assert_eq!(fs::read_to_string(reference).unwrap(), edited);
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn upgrade_updates_an_unedited_automation_skill_from_its_slack_release() {
-        let root = temp_dir("automation-skill-slack-unedited");
-        let skill = root.join("skills/wtm-automation/SKILL.md");
-        fs::create_dir_all(skill.parent().unwrap()).unwrap();
-        fs::write(&skill, SUPERSEDED_SUPPORT_FILES[3].previous).unwrap();
+    fn upgrade_ignores_a_released_version_of_another_support_file() {
+        let (root, skill) = installed_reference("support-file-other-path", OLD_REFERENCE);
+        let file = support_file("skills/wtm-automation/SKILL.md");
 
-        ensure_task_note_support(&root).unwrap();
+        update_unedited_support_file(&skill, file, &released_old_reference()).unwrap();
 
-        assert_eq!(
-            fs::read_to_string(skill).unwrap(),
-            support_file_contents("skills/wtm-automation/SKILL.md")
-        );
+        assert_eq!(fs::read_to_string(skill).unwrap(), OLD_REFERENCE);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn upgrade_skips_an_unreadable_support_file() {
+        let root = temp_dir("support-file-unreadable");
+        let reference = root.join("skills/wtm-automation/reference.md");
+        fs::create_dir_all(&reference).unwrap();
+
+        update_unedited_support_file(
+            &reference,
+            support_file("skills/wtm-automation/reference.md"),
+            &released_old_reference(),
+        )
+        .unwrap();
+
+        assert!(reference.is_dir());
         fs::remove_dir_all(root).unwrap();
     }
 
