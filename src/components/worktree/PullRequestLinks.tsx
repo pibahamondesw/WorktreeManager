@@ -69,6 +69,22 @@ export function PullRequestLinks({
           )}
         </button>
         {showBadges && draft && state !== "draft" && <Badge>draft</Badge>}
+        {showBadges && status && state === "open" && draft && onReady && (
+          <button
+            type="button"
+            disabled={entry.pendingReady}
+            className="pointer-events-auto text-accent hover:text-accent-hover disabled:opacity-50 cursor-pointer"
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+            }}
+            onClick={(event) => {
+              event.stopPropagation();
+              void onReady(pr).catch((error) => onOpenError?.(String(error)));
+            }}
+          >
+            {entry.pendingReady ? "Marking ready…" : "Mark as ready"}
+          </button>
+        )}
         {showBadges && status && state === "open" && (
           <>
             {status.ci !== "none" && (
@@ -99,22 +115,6 @@ export function PullRequestLinks({
                   ? "Changes requested"
                   : "Review pending"}
             </Badge>
-            {draft && onReady && (
-              <button
-                type="button"
-                disabled={entry.pendingReady}
-                className="pointer-events-auto text-accent hover:text-accent-hover disabled:opacity-50 cursor-pointer"
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" || event.key === " ") event.stopPropagation();
-                }}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void onReady(pr).catch((error) => onOpenError?.(String(error)));
-                }}
-              >
-                {entry.pendingReady ? "Marking ready…" : "Mark as ready"}
-              </button>
-            )}
           </>
         )}
         {index < prs.length - 1 && <span className="-ml-1 text-text-muted">,</span>}
