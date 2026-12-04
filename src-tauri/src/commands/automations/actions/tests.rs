@@ -269,6 +269,29 @@ fn a_test_run_works_in_the_task_it_is_given_in_place_of_the_event_task() {
 }
 
 #[test]
+fn a_test_run_in_a_task_reuses_only_a_payload_of_that_task() {
+    let harness = Harness::new(&format!(
+        "{EVENT_TASK_TARGET}concurrency: {{ max_runs: 5 }}\n"
+    ));
+    harness
+        .run_in("demo", true, Some(json!({ "pr": 1 })), Some("t1"))
+        .unwrap();
+    harness
+        .run_in("demo", true, Some(json!({ "pr": 2 })), Some("t2"))
+        .unwrap();
+
+    harness.run_in("demo", true, None, Some("t1")).unwrap();
+    harness.run_in("demo", true, None, Some("t3")).unwrap();
+
+    let payloads: Vec<_> = harness
+        .executed()
+        .into_iter()
+        .map(|(_, payload)| payload)
+        .collect();
+    assert_eq!(payloads[2..], [Some(json!({ "pr": 1 })), None]);
+}
+
+#[test]
 fn a_test_run_without_the_event_task_it_needs_is_refused_before_it_starts() {
     let harness = Harness::new(EVENT_TASK_TARGET);
 
@@ -439,7 +462,7 @@ fn fire_starts_a_cli_run_once_per_trigger_key() {
         (RunSource::Cli, "cli:pr:7@abc")
     );
     assert_eq!(
-        store.latest_payload("demo").unwrap(),
+        store.latest_payload("demo", None).unwrap(),
         Some(json!({ "pr": 7 }))
     );
 
@@ -453,7 +476,7 @@ fn fire_starts_a_cli_run_once_per_trigger_key() {
     );
     assert!(harness.executed().is_empty());
     assert_eq!(
-        store.latest_payload("demo").unwrap(),
+        store.latest_payload("demo", None).unwrap(),
         Some(json!({ "pr": 7 }))
     );
 

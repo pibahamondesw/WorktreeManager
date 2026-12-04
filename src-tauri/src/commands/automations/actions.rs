@@ -67,7 +67,7 @@ pub fn start_run(
     check_run_task(definition, test, task_id.as_deref())?;
     check_payload(payload.as_ref())?;
     let payload = match payload {
-        None if test => store.latest_payload(name)?,
+        None if test => store.latest_payload(name, task_id.as_deref())?,
         payload => payload,
     };
     let writer = store.writer(name)?;
