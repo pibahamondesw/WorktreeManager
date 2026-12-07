@@ -2328,6 +2328,22 @@ describe("switching agents", () => {
     expect(screen.getByText("Claude Code is working…")).toBeInTheDocument();
   });
 
+  it("shows an API retry without a count when the agent does not report one", async () => {
+    mocks.invoke.mockImplementation((command: string) =>
+      Promise.resolve(command === "chat_open" ? snapshot({ items: [] }) : undefined)
+    );
+    render(<ChatPane taskId="t1" agent="codex" folders={["/wt/a"]} />);
+    await screen.findByRole("textbox", { name: "Message Codex" });
+    emit(3, { type: "status", status: { kind: "busy" } });
+    emit(3, {
+      type: "retry",
+      retry: { attempt: null, maxRetries: null, reason: "server overloaded" },
+    });
+    expect(screen.getByText("Codex is retrying · server overloaded…")).toBeInTheDocument();
+    emit(3, { type: "retry", retry: { attempt: null, maxRetries: null, reason: null } });
+    expect(screen.getByText("Codex is retrying…")).toBeInTheDocument();
+  });
+
   it("switches an empty chat directly and refuses while the agent works", async () => {
     const onSwitchAgent = vi.fn();
     mocks.invoke.mockImplementation((command: string) =>

@@ -560,8 +560,8 @@ pub enum ChatEvent {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiRetry {
-    pub attempt: u64,
-    pub max_retries: u64,
+    pub attempt: Option<u64>,
+    pub max_retries: Option<u64>,
     pub reason: Option<String>,
 }
 
@@ -972,8 +972,8 @@ mod tests {
     fn an_api_retry_clears_once_no_turn_is_in_progress() {
         let mut snapshot = ChatSnapshot::new(1);
         let retry = ApiRetry {
-            attempt: 1,
-            max_retries: 10,
+            attempt: Some(1),
+            max_retries: Some(10),
             reason: None,
         };
         snapshot.apply(&ChatEvent::Retry { retry: Some(retry) });

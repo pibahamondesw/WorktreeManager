@@ -119,8 +119,10 @@ const unsavedFileEdits = new Map<string, UnsavedFileEdit>();
 const sameSource = (a: MarkdownSource, b: MarkdownSource) =>
   JSON.stringify(a) === JSON.stringify(b);
 
-const retryNotice = (agent: string, { attempt, maxRetries, reason }: ApiRetry) =>
-  `${agent} is retrying (${attempt}/${maxRetries})${reason ? ` · ${reason}` : ""}…`;
+function retryNotice(agent: string, { attempt, maxRetries, reason }: ApiRetry) {
+  const count = attempt !== null && maxRetries !== null ? ` (${attempt}/${maxRetries})` : "";
+  return `${agent} is retrying${count}${reason ? ` · ${reason}` : ""}…`;
+}
 
 function sessionStatus(status: ChatStatus): SessionStatus {
   if (status.kind === "starting") return { kind: "connecting" };

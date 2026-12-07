@@ -104,6 +104,7 @@ pub struct CodexProvider {
     thread_id: Option<String>,
     turn_id: Option<String>,
     busy: bool,
+    retrying: bool,
     errors: u64,
     controls: ChatControls,
     selection_restored: bool,
@@ -171,6 +172,7 @@ impl CodexProvider {
             thread_id: None,
             turn_id: None,
             busy: false,
+            retrying: false,
             errors: 0,
             controls: ChatControls {
                 modes: vec![
@@ -845,6 +847,7 @@ impl CodexProvider {
         {
             return;
         }
+        self.end_retry_on_response(method, out);
         match method {
             "turn/started" => {
                 self.turn_id = params["turn"]["id"].as_str().map(String::from);
@@ -861,6 +864,7 @@ impl CodexProvider {
                 out.interrupted = params["turn"]["status"] == "interrupted";
                 self.turn_id = None;
                 self.busy = false;
+                self.retrying = false;
                 let error = &params["turn"]["error"];
                 if let Some(message) = error["message"].as_str() {
                     let item = self
@@ -955,7 +959,13 @@ impl CodexProvider {
                     out.event(ChatEvent::Resolved { id });
                 }
             }
-            "error" if params["willRetry"] != true => {
+            "error" if params["willRetry"] == true => {
+                self.retrying = true;
+                out.event(ChatEvent::Retry {
+                    retry: Some(api_retry(&params["error"])),
+                });
+            }
+            "error" => {
                 let message = params["error"]["message"]
                     .as_str()
                     .unwrap_or("Codex reported an error")
@@ -966,6 +976,13 @@ impl CodexProvider {
                 out.upsert(item);
             }
             _ => {}
+        }
+    }
+
+    fn end_retry_on_response(&mut self, method: &str, out: &mut ProviderOutput) {
+        if self.retrying && method.starts_with("item/") {
+            self.retrying = false;
+            out.event(ChatEvent::Retry { retry: None });
         }
     }
 
@@ -1986,6 +2003,28 @@ pub(super) fn map_item(item: &Value) -> Option<ChatItem> {
         _ => return None,
     };
     Some(mapped)
+}
+
+fn api_retry(error: &Value) -> ApiRetry {
+    let info = &error["codexErrorInfo"];
+    let kind = info
+        .as_str()
+        .or_else(|| info.as_object()?.keys().next().map(String::as_str));
+    ApiRetry {
+        attempt: None,
+        max_retries: None,
+        reason: kind.filter(|kind| *kind != "other").map(spaced_words),
+    }
+}
+
+fn spaced_words(camel_case: &str) -> String {
+    camel_case
+        .chars()
+        .flat_map(|c| {
+            let space = c.is_uppercase().then_some(' ');
+            space.into_iter().chain(c.to_lowercase())
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -3731,6 +3770,75 @@ mod tests {
             } } }),
         );
         assert_eq!(resets_at(&snapshot), Some(1_791_000_000));
+    }
+
+    fn retrying_error(info: Value) -> Value {
+        json!({ "method": "error", "params": { "threadId": "th1", "turnId": "t1", "willRetry": true, "error": {
+            "message": "Reconnecting... 2/5", "codexErrorInfo": info, "additionalDetails": "stream closed",
+        } } })
+    }
+
+    #[test]
+    fn a_retrying_error_shows_until_the_next_item_without_adding_items() {
+        let (mut provider, mut snapshot) = busy();
+        let items = snapshot.items.clone();
+        let disconnected = json!({ "responseStreamDisconnected": { "httpStatusCode": null } });
+        feed(&mut provider, &mut snapshot, retrying_error(disconnected));
+        assert_eq!(snapshot.items, items);
+        assert_eq!(
+            snapshot.retry,
+            Some(ApiRetry {
+                attempt: None,
+                max_retries: None,
+                reason: Some("response stream disconnected".into()),
+            })
+        );
+        let usage = json!({ "method": "thread/tokenUsage/updated", "params": { "threadId": "th1", "tokenUsage": {} } });
+        feed(&mut provider, &mut snapshot, usage);
+        assert!(snapshot.retry.is_some());
+        let delta = json!({ "method": "item/agentMessage/delta", "params": { "threadId": "th1", "itemId": "a1", "delta": "Hi" } });
+        let resumed = feed(&mut provider, &mut snapshot, delta.clone());
+        assert_eq!(snapshot.retry, None);
+        assert!(resumed.events.contains(&ChatEvent::Retry { retry: None }));
+        let again = feed(&mut provider, &mut snapshot, delta);
+        assert!(!again.events.contains(&ChatEvent::Retry { retry: None }));
+    }
+
+    #[test]
+    fn a_retrying_error_names_simple_reasons_and_omits_other() {
+        let (mut provider, mut snapshot) = busy();
+        feed(
+            &mut provider,
+            &mut snapshot,
+            retrying_error(json!("serverOverloaded")),
+        );
+        assert_eq!(
+            snapshot.retry.as_ref().unwrap().reason.as_deref(),
+            Some("server overloaded")
+        );
+        feed(&mut provider, &mut snapshot, retrying_error(json!("other")));
+        assert_eq!(snapshot.retry.as_ref().unwrap().reason, None);
+        feed(&mut provider, &mut snapshot, retrying_error(Value::Null));
+        assert_eq!(snapshot.retry.as_ref().unwrap().reason, None);
+    }
+
+    #[test]
+    fn a_retry_ends_with_the_turn() {
+        let (mut provider, mut snapshot) = busy();
+        feed(
+            &mut provider,
+            &mut snapshot,
+            retrying_error(json!("serverOverloaded")),
+        );
+        feed(
+            &mut provider,
+            &mut snapshot,
+            json!({ "method": "turn/completed", "params": { "threadId": "th1", "turn": { "id": "t1", "status": "failed" } } }),
+        );
+        assert_eq!(snapshot.retry, None);
+        let delta = json!({ "method": "item/agentMessage/delta", "params": { "threadId": "th1", "itemId": "a1", "delta": "Hi" } });
+        let next = feed(&mut provider, &mut snapshot, delta);
+        assert!(!next.events.contains(&ChatEvent::Retry { retry: None }));
     }
 
     #[test]
