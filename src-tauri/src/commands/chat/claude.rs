@@ -69,6 +69,7 @@ pub struct ClaudeProvider {
     /// Digest of the conversation this one continues, sent ahead of the first message.
     handoff: Option<String>,
     retrying: bool,
+    compacting: bool,
 }
 
 struct QueuedMessage {
@@ -192,6 +193,7 @@ impl ClaudeProvider {
             agent_calls: HashMap::new(),
             handoff: None,
             retrying: false,
+            compacting: false,
         }
     }
 
@@ -212,7 +214,13 @@ impl ClaudeProvider {
             "message": { "role": "user", "content": message.content },
             "parent_tool_use_id": null, "session_id": self.session_id,
         }));
-        out.upsert(message.item);
+        if is_compact_command(&message.text) {
+            out.event(ChatEvent::Remove {
+                id: message.item.id,
+            });
+        } else {
+            out.upsert(message.item);
+        }
         self.turns = 1;
         out.status(ChatStatus::Busy);
     }
@@ -602,6 +610,27 @@ impl ClaudeProvider {
         }
     }
 
+    fn set_compacting(&mut self, compacting: bool, out: &mut ProviderOutput) {
+        if self.compacting != compacting {
+            self.compacting = compacting;
+            out.event(ChatEvent::Compacting { compacting });
+        }
+    }
+
+    /// Takes the place of the `/compact` that asked for it, as Codex shows its compactions.
+    fn finish_compaction(&mut self, message: &Value, out: &mut ProviderOutput) {
+        self.set_compacting(false, out);
+        let id = message["uuid"]
+            .as_str()
+            .map_or_else(|| uuid::Uuid::new_v4().to_string(), String::from);
+        out.upsert(compaction_notice(&id));
+        self.control(
+            out,
+            Control::ContextUsage,
+            json!({ "subtype": "get_context_usage", "detail": "summary" }),
+        );
+    }
+
     fn handle_stream_event(
         &mut self,
         event: &Value,
@@ -797,6 +826,12 @@ impl ChatProvider for ClaudeProvider {
                     retry: Some(api_retry(&message)),
                 });
             }
+            Some("system") if message["subtype"] == "status" => {
+                self.set_compacting(message["status"] == "compacting", out)
+            }
+            Some("system") if message["subtype"] == "compact_boundary" => {
+                self.finish_compaction(&message, out)
+            }
             Some("system") if message["subtype"] == "background_tasks_changed" => {
                 self.track_background_tasks(&message["tasks"], out)
             }
@@ -847,6 +882,7 @@ impl ChatProvider for ClaudeProvider {
                 }
             }
             Some("result") => {
+                self.set_compacting(false, out);
                 let interrupted = interrupted_result(&message);
                 out.completes_turn = true;
                 out.interrupted = interrupted;
@@ -1013,8 +1049,15 @@ impl ChatProvider for ClaudeProvider {
         Ok(())
     }
 
-    fn compact(&mut self, out: &mut ProviderOutput) -> Result<(), String> {
-        self.send("/compact", &[], out)
+    fn compact(
+        &mut self,
+        instructions: Option<&str>,
+        out: &mut ProviderOutput,
+    ) -> Result<(), String> {
+        match instructions.map(str::trim).filter(|text| !text.is_empty()) {
+            Some(instructions) => self.send(&format!("/compact {instructions}"), &[], out),
+            None => self.send("/compact", &[], out),
+        }
     }
 
     /// A Claude subscription caches prompts for an hour; with an API key it lasts 5 minutes,
@@ -1593,6 +1636,15 @@ fn tag_text<'a>(body: &'a str, name: &str) -> Option<&'a str> {
     Some(body[start..end].trim())
 }
 
+fn is_compact_command(text: &str) -> bool {
+    text.strip_prefix("/compact")
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+}
+
+fn compaction_notice(id: &str) -> ChatItem {
+    ChatItem::new(id, ItemKind::Notice, "Context compacted")
+}
+
 /// The prompt a user typed to run a skill or custom slash command, as the transcript records it.
 /// Built-in commands such as `/clear` start with `<command-name>` and stay hidden.
 fn slash_command_prompt(text: &str) -> Option<String> {
@@ -1798,7 +1850,10 @@ fn parse_transcript(text: &str, parent: Option<&str>) -> Vec<ChatItem> {
             continue;
         };
         record_handback(&mut snapshot, &agent_calls, &mut reports, &entry["origin"]);
-        if (parent.is_none() && entry["isSidechain"] == true) || entry["isMeta"] == true {
+        if (parent.is_none() && entry["isSidechain"] == true)
+            || entry["isMeta"] == true
+            || entry["isCompactSummary"] == true
+        {
             continue;
         }
         let message = &entry["message"];
@@ -1868,6 +1923,11 @@ fn parse_transcript(text: &str, parent: Option<&str>) -> Vec<ChatItem> {
                         item: item.with_parent(parent),
                     });
                 }
+            }
+            Some("system") if parent.is_none() && entry["subtype"] == "compact_boundary" => {
+                snapshot.apply(&ChatEvent::Upsert {
+                    item: compaction_notice(entry["uuid"].as_str().unwrap_or_default()),
+                })
             }
             Some("attachment") if entry["attachment"]["type"] == "queued_command" => {
                 if let Some(prompt) = entry["attachment"]["prompt"].as_str() {
@@ -2293,6 +2353,163 @@ mod tests {
         assert_eq!(
             feed(&mut provider, &mut snapshot, result).background_agents,
             Some(false)
+        );
+    }
+
+    fn compacting_line(status: Value) -> Value {
+        json!({ "type": "system", "subtype": "status", "status": status, "session_id": "s1" })
+    }
+
+    fn compact_boundary_line(trigger: &str) -> Value {
+        json!({ "type": "system", "subtype": "compact_boundary", "uuid": "b1", "session_id": "s1",
+            "compact_metadata": { "trigger": trigger, "pre_tokens": 180000 } })
+    }
+
+    fn kinds(snapshot: &ChatSnapshot) -> Vec<(ItemKind, &str)> {
+        snapshot
+            .items
+            .iter()
+            .map(|item| (item.kind, item.text.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn a_compaction_shows_while_it_runs_and_leaves_a_notice_instead_of_the_command() {
+        let (mut provider, mut snapshot) = started();
+        let mut out = ProviderOutput::default();
+        provider
+            .compact(Some(" keep the API notes "), &mut out)
+            .unwrap();
+        for event in &out.events {
+            snapshot.apply(event);
+        }
+        assert_eq!(
+            sent_user(&out).unwrap()["message"]["content"],
+            "/compact keep the API notes"
+        );
+        assert!(snapshot.items.is_empty());
+        feed(
+            &mut provider,
+            &mut snapshot,
+            compacting_line(json!("compacting")),
+        );
+        assert!(snapshot.compacting);
+        let done = feed(
+            &mut provider,
+            &mut snapshot,
+            compact_boundary_line("manual"),
+        );
+        assert!(!snapshot.compacting);
+        assert_eq!(snapshot.items[0].id, "b1");
+        assert_eq!(kinds(&snapshot), [(ItemKind::Notice, "Context compacted")]);
+        assert_eq!(written(&done)[0]["request"]["subtype"], "get_context_usage");
+        let settled = feed(&mut provider, &mut snapshot, compacting_line(Value::Null));
+        assert!(settled.events.is_empty());
+    }
+
+    #[test]
+    fn an_automatic_compaction_mid_turn_leaves_the_turn_and_its_messages() {
+        let (mut provider, mut snapshot) = started();
+        sent(&mut provider, &mut snapshot, "go");
+        feed(
+            &mut provider,
+            &mut snapshot,
+            compacting_line(json!("compacting")),
+        );
+        assert!(snapshot.compacting);
+        feed(&mut provider, &mut snapshot, compacting_line(Value::Null));
+        assert!(!snapshot.compacting);
+        feed(&mut provider, &mut snapshot, compact_boundary_line("auto"));
+        assert_eq!(
+            kinds(&snapshot),
+            [
+                (ItemKind::User, "go"),
+                (ItemKind::Notice, "Context compacted")
+            ]
+        );
+        assert_eq!(snapshot.status, ChatStatus::Busy);
+    }
+
+    #[test]
+    fn a_compaction_asked_mid_turn_shows_queued_until_it_runs() {
+        let (mut provider, mut snapshot) = started();
+        sent(&mut provider, &mut snapshot, "go");
+        sent(&mut provider, &mut snapshot, "/compact");
+        assert_eq!(
+            user_item(&snapshot, "/compact").status.as_deref(),
+            Some(QUEUED)
+        );
+        feed(
+            &mut provider,
+            &mut snapshot,
+            json!({ "type": "result", "subtype": "success", "is_error": false }),
+        );
+        assert_eq!(kinds(&snapshot), [(ItemKind::User, "go")]);
+    }
+
+    #[test]
+    fn a_compaction_ended_without_a_boundary_stops_showing_with_its_turn() {
+        let (mut provider, mut snapshot) = started();
+        sent(&mut provider, &mut snapshot, "/compact");
+        sent(&mut provider, &mut snapshot, "next");
+        feed(
+            &mut provider,
+            &mut snapshot,
+            compacting_line(json!("compacting")),
+        );
+        feed(
+            &mut provider,
+            &mut snapshot,
+            json!({ "type": "result", "subtype": "error_during_execution", "is_error": true }),
+        );
+        assert_eq!(snapshot.status, ChatStatus::Busy);
+        assert!(!snapshot.compacting);
+    }
+
+    #[test]
+    fn only_the_compact_command_counts_as_one() {
+        assert!(is_compact_command("/compact"));
+        assert!(is_compact_command("/compact keep the API notes"));
+        assert!(!is_compact_command("/compaction-report"));
+        assert!(!is_compact_command("compact"));
+    }
+
+    #[test]
+    fn history_shows_a_compaction_as_a_notice_without_its_command_or_summary() {
+        let lines = [
+            json!({ "type": "user", "uuid": "u1", "message": { "content": "go" } }),
+            json!({ "type": "system", "subtype": "compact_boundary", "uuid": "b1", "isMeta": false,
+                "content": "Conversation compacted",
+                "compactMetadata": { "trigger": "manual", "preTokens": 180000 } }),
+            json!({ "type": "user", "uuid": "u2", "isCompactSummary": true, "isVisibleInTranscriptOnly": true,
+                "message": { "content": "This session is being continued from a previous conversation." } }),
+            json!({ "type": "user", "uuid": "u3", "isMeta": true,
+                "message": { "content": "<local-command-caveat>Caveat</local-command-caveat>" } }),
+            json!({ "type": "user", "uuid": "u4",
+                "message": { "content": "<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args></command-args>" } }),
+            json!({ "type": "user", "uuid": "u5",
+                "message": { "content": "<local-command-stdout>Compacted </local-command-stdout>" } }),
+            json!({ "type": "user", "uuid": "u6", "message": { "content": "next" } }),
+        ];
+        let text = lines
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let items = parse_history(&text);
+
+        let shown: Vec<_> = items
+            .iter()
+            .map(|i| (i.id.as_str(), i.kind, i.text.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("u1", ItemKind::User, "go"),
+                ("b1", ItemKind::Notice, "Context compacted"),
+                ("u6", ItemKind::User, "next")
+            ]
         );
     }
 
@@ -3835,7 +4052,7 @@ mod tests {
             json!({ "subtype": "set_permission_mode", "mode": "bypassPermissions" })
         );
         let mut out = ProviderOutput::default();
-        provider.compact(&mut out).unwrap();
+        provider.compact(None, &mut out).unwrap();
         assert_eq!(written(&out)[0]["message"]["content"], "/compact");
         let mut out = ProviderOutput::default();
         assert!(provider.configure(&ChatSetting::Hooks, &mut out).is_err());

@@ -151,6 +151,10 @@ describe("localCommand", () => {
       value: "plan",
     });
     expect(localCommand("/compact", controls)).toEqual({ kind: "compact" });
+    expect(localCommand("/compact  keep the API notes ", controls)).toEqual({
+      kind: "compact",
+      instructions: "keep the API notes",
+    });
     expect(localCommand("/status", controls)).toEqual({ kind: "status" });
     expect(localCommand("/review 12", controls)).toBeNull();
     expect(localCommand("/unknown", controls)).toBeNull();

@@ -453,7 +453,7 @@ impl Shared {
         self.idle_since = None;
         let mut out = ProviderOutput::default();
         out.keep(idle_compaction::notice());
-        if self.provider.compact(&mut out).is_ok() {
+        if self.provider.compact(None, &mut out).is_ok() {
             out.idle_compaction = true;
             self.commit(out, conversation, notify);
         }
@@ -1558,9 +1558,10 @@ pub fn chat_compact(
     task_id: String,
     agent: String,
     tab: Option<String>,
+    instructions: Option<String>,
 ) -> Result<(), String> {
     registry.with_session(&task_id, &tabs::slot(&agent, tab.as_deref()), |session| {
-        session.with_provider(|provider, _, out| provider.compact(out))
+        session.with_provider(|provider, _, out| provider.compact(instructions.as_deref(), out))
     })
 }
 
@@ -1983,7 +1984,11 @@ pub(crate) mod tests {
         fn configure(&mut self, _: &ChatSetting, _: &mut ProviderOutput) -> Result<(), String> {
             Ok(())
         }
-        fn compact(&mut self, out: &mut ProviderOutput) -> Result<(), String> {
+        fn compact(
+            &mut self,
+            _instructions: Option<&str>,
+            out: &mut ProviderOutput,
+        ) -> Result<(), String> {
             out.upsert(ChatItem::new("compact", ItemKind::User, "/compact"));
             out.starts_turn = true;
             out.status(ChatStatus::Busy);
