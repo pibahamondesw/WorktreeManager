@@ -408,6 +408,13 @@ export interface ChatSessionList {
 export const chatSessions = (taskId: string, agent: AgentId, folders: string[]) =>
   invoke<ChatSessionList>("chat_sessions", { taskId, agent, folders });
 
+export const chatTabHasMessages = (
+  taskId: string,
+  agent: AgentId,
+  folders: string[],
+  tab?: string
+) => invoke<boolean>("chat_tab_has_messages", { taskId, agent, folders, tab });
+
 export const chatSessionRename = (
   taskId: string,
   agent: AgentId,

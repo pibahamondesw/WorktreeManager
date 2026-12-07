@@ -74,6 +74,8 @@ function backend(tabs: Tab[], sessions: Sessions = {}) {
         return Promise.resolve([]);
       case "chat_tab_open":
         return Promise.resolve({ id: `new${++opened}`, agent: args?.agent });
+      case "chat_tab_has_messages":
+        return Promise.resolve(true);
       case "chat_sessions": {
         const listed = sessions[args?.agent as string] ?? [];
         return typeof listed === "string"
@@ -460,6 +462,7 @@ interface AutomationBackend {
   item?: { status: string; phase: string; steps: ReturnType<typeof attempt>[] };
   automations?: string;
   takeOver?: { status: string; conversation_id: string | null } | string;
+  hasMessages?: boolean | string | ((tab: string | undefined) => boolean);
 }
 
 function automationBackend({
@@ -470,6 +473,7 @@ function automationBackend({
   item = { status: "active", phase: "review", steps: [attempt("review", "as1")] },
   automations,
   takeOver = { status: "paused", conversation_id: "conv1" },
+  hasMessages = true,
 }: AutomationBackend) {
   backend(tabs, sessions);
   const chatBackend = mocks.invoke.getMockImplementation()!;
@@ -486,6 +490,13 @@ function automationBackend({
             ]);
       case "automation_runs_list":
         return Promise.resolve({ runs: [run], next_before: null });
+      case "chat_tab_has_messages":
+        if (typeof hasMessages === "string") return Promise.reject(hasMessages);
+        return Promise.resolve(
+          typeof hasMessages === "function"
+            ? hasMessages((invoked as { tab?: string }).tab)
+            : hasMessages
+        );
       case "automation_take_over":
         return typeof takeOver === "string"
           ? Promise.reject(takeOver)
@@ -532,6 +543,67 @@ it("keeps the owner's conversation selected when the task has one", async () => 
     "true"
   );
   expect(chatOpens()).toEqual([expect.objectContaining({ agent: "claude", tab: undefined })]);
+});
+
+it("opens on the automation when the owner's conversation has no messages", async () => {
+  automationBackend({
+    taskId: "auto-empty",
+    tabs: [{ id: "main", agent: "claude", conversationId: "c1" }],
+    hasMessages: false,
+  });
+  renderWorkspace({ taskId: "auto-empty" });
+  await waitFor(() =>
+    expect(screen.getByRole("tab", { name: "nightly · Review the diff" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    )
+  );
+  expect(mocks.invoke).toHaveBeenCalledWith("chat_tab_has_messages", {
+    taskId: "auto-empty",
+    agent: "claude",
+    folders: ["/wt/a"],
+    tab: undefined,
+  });
+  expect(chatOpens()).toEqual([expect.objectContaining({ sessionId: "as1" })]);
+});
+
+it("keeps the owner's conversation selected when another tab's has no messages", async () => {
+  const onStatusChange = vi.fn();
+  automationBackend({
+    taskId: "auto-mixed",
+    tabs: [
+      { id: "main", agent: "claude", conversationId: "c1" },
+      { id: "a1", agent: "claude", conversationId: "c2" },
+    ],
+    sessions: { claude: [{ id: "c1", title: "Fix the login" }] },
+    hasMessages: (tab) => tab !== "a1",
+  });
+  renderWorkspace({ taskId: "auto-mixed", onStatusChange });
+  await waitFor(() =>
+    expect(chatOpens()).toEqual([expect.objectContaining({ agent: "claude", tab: undefined })])
+  );
+  expect(screen.getByRole("tab", { name: "Fix the login" })).toHaveAttribute(
+    "aria-selected",
+    "true"
+  );
+  expect(onStatusChange).not.toHaveBeenCalledWith({ kind: "exited", code: null });
+});
+
+it("keeps the owner's conversation selected when its messages cannot be checked", async () => {
+  automationBackend({
+    taskId: "auto-unchecked",
+    tabs: [{ id: "main", agent: "claude", conversationId: "c1" }],
+    hasMessages: "history unreadable",
+  });
+  renderWorkspace({ taskId: "auto-unchecked" });
+  await screen.findByRole("tab", { name: "nightly · Review the diff" });
+  await waitFor(() =>
+    expect(chatOpens()).toEqual([expect.objectContaining({ agent: "claude", tab: undefined })])
+  );
+  expect(screen.getByRole("tab", { name: "nightly · Review the diff" })).toHaveAttribute(
+    "aria-selected",
+    "false"
+  );
 });
 
 it("hides a closed automation tab without stopping its session", async () => {

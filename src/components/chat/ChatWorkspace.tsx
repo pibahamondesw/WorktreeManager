@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../ui/Button";
 import { PlusIcon } from "../ui/Icons";
 import { ChatPane } from "./ChatPane";
@@ -24,6 +24,7 @@ import {
   ChatTab,
   chatTabClose,
   chatTabOpen,
+  chatTabHasMessages,
   chatTabSetAgent,
   isLive,
   MAIN_TAB,
@@ -81,19 +82,56 @@ const keepingTab = (tabs: ChatTab[] | null, session: AutomationSession) =>
   tabs?.find((tab) => tab.id === session.chat.tab && tab.agent === session.chat.agent) ?? null;
 
 /**
- * The tab a task opens on: the one it showed last, unless the task has no conversation in its tabs
- * and an automation is working in it apart from them, which it then shows.
+ * The tab a task opens on: the one it showed last, unless the task has no conversation with
+ * messages in its tabs and an automation is working in it apart from them, which it then shows.
  */
 function openingTab(
   tabs: ChatTab[],
   driven: ReadonlySet<string>,
+  emptyTabs: ReadonlySet<string>,
   automationTabs: AutomationSession[],
   remembered: string | null
 ): string | null {
-  const conversation = tabs.some((tab) => tab.conversationId || driven.has(tab.id));
+  const conversation = tabs.some(
+    (tab) => (tab.conversationId && !emptyTabs.has(tab.id)) || driven.has(tab.id)
+  );
   if (conversation || automationTabs.length === 0) return remembered ?? tabs[0]?.id ?? null;
   const shown = automationTabs.find((session) => automationTabId(session) === remembered);
   return automationTabId(shown ?? automationTabs[0]);
+}
+
+/**
+ * The tabs among `conversationTabs` whose conversation has no messages, or null until they are
+ * known. A tab whose messages cannot be checked counts as having them.
+ */
+function useEmptyTabs(
+  taskId: string,
+  foldersKey: string,
+  conversationTabs: ChatTab[],
+  enabled: boolean
+): ReadonlySet<string> | null {
+  const [checked, setChecked] = useState<{
+    tabs: ChatTab[];
+    empty: ReadonlySet<string>;
+  } | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    let stale = false;
+    const folders = foldersKey.split("\n");
+    void Promise.all(
+      conversationTabs.map((tab) =>
+        chatTabHasMessages(taskId, tab.agent, folders, paneTab(tab.id)).catch(() => true)
+      )
+    ).then((hasMessages) => {
+      if (stale) return;
+      const empty = conversationTabs.filter((_, index) => !hasMessages[index]).map((tab) => tab.id);
+      setChecked({ tabs: conversationTabs, empty: new Set(empty) });
+    });
+    return () => {
+      stale = true;
+    };
+  }, [enabled, taskId, foldersKey, conversationTabs]);
+  return checked?.tabs === conversationTabs ? checked.empty : null;
 }
 
 interface AutomationPaneProps {
@@ -176,9 +214,24 @@ export function ChatWorkspace({
       !closedAutomation.has(session.chat.sessionId) &&
       (isLive(session.chat.status) || automationTabId(session) === selected)
   );
+  const conversationTabs = useMemo(() => (tabs ?? []).filter((tab) => tab.conversationId), [tabs]);
+  const weighsEmptyTabs =
+    loaded &&
+    selected === null &&
+    drivers.size === 0 &&
+    automationTabs.length > 0 &&
+    conversationTabs.length > 0;
+  const emptyTabs = useEmptyTabs(taskId, folders.join("\n"), conversationTabs, weighsEmptyTabs);
+  const weighingEmptyTabs = weighsEmptyTabs && !emptyTabs;
   const opening =
-    loaded && selected === null
-      ? openingTab(tabs, new Set(drivers.keys()), automationTabs, remembered)
+    loaded && selected === null && !weighingEmptyTabs
+      ? openingTab(
+          tabs,
+          new Set(drivers.keys()),
+          emptyTabs ?? new Set(),
+          automationTabs,
+          remembered
+        )
       : null;
   const current = selected ?? opening;
   const activeAutomation =
@@ -256,8 +309,9 @@ export function ChatWorkspace({
   }, [activeAgent, agent, onAgentChange]);
 
   useEffect(() => {
-    if (loaded && !activeId && !showingAutomation) onStatusChange?.({ kind: "exited", code: null });
-  }, [loaded, activeId, showingAutomation, onStatusChange]);
+    if (loaded && !weighingEmptyTabs && !activeId && !showingAutomation)
+      onStatusChange?.({ kind: "exited", code: null });
+  }, [loaded, weighingEmptyTabs, activeId, showingAutomation, onStatusChange]);
 
   const takeIntent = useCallback((tab: string | null) => {
     if (!tab) return null;

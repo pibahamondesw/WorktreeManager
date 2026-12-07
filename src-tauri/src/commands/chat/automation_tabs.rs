@@ -146,26 +146,35 @@ impl ChatRegistry {
         let runs_agent = open
             .iter()
             .any(|tab| tab.id == MAIN_TAB && tab.agent == agent);
-        let live_conversation = {
-            let sessions = self.sessions.lock().unwrap();
-            if !runs_agent || sessions.driven(task_id, agent) {
-                return false;
-            }
-            match sessions.primary(task_id, agent) {
-                Some((_, session)) if session.status().is_live() && !unused(session) => {
-                    return false
-                }
-                Some((_, session)) if session.status().is_live() => session.conversation(),
-                _ => None,
-            }
+        if !runs_agent || self.sessions.lock().unwrap().driven(task_id, agent) {
+            return false;
+        }
+        !self.has_messages(app, conversations, task_id, agent, agent, cwd)
+    }
+
+    /// The slot's live chat or its remembered conversation has messages. A history that cannot be
+    /// read counts as having them.
+    pub(super) fn has_messages<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        conversations: &ConversationStore,
+        task_id: &str,
+        agent: &str,
+        slot: &str,
+        cwd: &str,
+    ) -> bool {
+        let live_conversation = match self.sessions.lock().unwrap().primary(task_id, slot) {
+            Some((_, session)) if session.status().is_live() && !unused(session) => return true,
+            Some((_, session)) if session.status().is_live() => session.conversation(),
+            _ => None,
         };
-        let Some(remembered) = conversations.entry(task_id, agent, cwd) else {
-            return true;
+        let Some(remembered) = conversations.entry(task_id, slot, cwd) else {
+            return false;
         };
         if live_conversation.as_ref() == Some(&remembered.conversation_id) {
-            return true;
+            return false;
         }
-        Agents::of(app)
+        !Agents::of(app)
             .get(agent)
             .and_then(|adapter| {
                 adapter.history(cwd, &remembered.conversation_id, remembered.fork.as_ref())
@@ -212,6 +221,8 @@ mod tests {
 
     use super::super::conversations::Conversation;
     use super::super::hand_over::{chat_hand_over, HandOver};
+    use super::super::resume::{resume_due, ResumeStore, ScheduledResume};
+    use super::super::tabs::chat_tab_has_messages;
     use super::super::tests::{insert_live_session, insert_live_tab_session, set_turn};
     use super::super::{chat_open, OpenMode, AUTOMATION_DRIVES_TAB};
     use super::*;
@@ -653,5 +664,61 @@ mod tests {
         ));
 
         assert_eq!(handed.err().as_deref(), Some(AUTOMATION_DRIVES_TAB));
+    }
+
+    #[test]
+    fn a_scheduled_resume_due_in_a_tab_an_automation_works_in_is_dropped() {
+        let fixture = Fixture::new();
+        fixture.start("claude", None).unwrap();
+        let store = ResumeStore::new(&fixture.app.path().app_data_dir().unwrap());
+        store
+            .schedule(ScheduledResume {
+                task_id: "task".into(),
+                agent: "claude".into(),
+                tab: None,
+                folders: vec![fixture.cwd()],
+                conversation_id: "owned".into(),
+                resume_at: 0,
+            })
+            .unwrap();
+
+        resume_due(fixture.app.handle(), 1);
+
+        assert_eq!(store.find("task", "claude", None), None);
+        let sessions = fixture.registry().sessions.lock().unwrap();
+        assert!(sessions.primary("task", "claude").is_none());
+        assert!(sessions.driven("task", "claude"));
+    }
+
+    fn tab_has_messages(fixture: &Fixture) -> bool {
+        tauri::async_runtime::block_on(chat_tab_has_messages(
+            fixture.app.handle().clone(),
+            "task".into(),
+            "claude".into(),
+            vec![fixture.cwd()],
+            Some(MAIN_TAB.into()),
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_tab_without_a_conversation_has_no_messages() {
+        let fixture = Fixture::new();
+        assert!(!tab_has_messages(&fixture));
+    }
+
+    #[test]
+    fn a_tab_whose_conversation_was_never_written_to_has_no_messages() {
+        let fixture = Fixture::new();
+        fixture.remember("claude", "owned");
+        assert!(!tab_has_messages(&fixture));
+    }
+
+    #[test]
+    fn a_tab_whose_conversation_has_a_message_has_messages() {
+        let fixture = Fixture::new();
+        fixture.remember("claude", "owned");
+        fixture.write_transcript("owned", r#"{"type":"user","message":{"content":"Hello"}}"#);
+        assert!(tab_has_messages(&fixture));
     }
 }
