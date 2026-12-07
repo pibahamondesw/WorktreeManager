@@ -372,6 +372,26 @@ pub async fn chat_tabs<R: Runtime>(
     .await
 }
 
+/// Whether the tab's chat or remembered conversation has messages, so a task opening on an empty
+/// tab can show an automation working apart from its tabs instead.
+#[tauri::command]
+pub async fn chat_tab_has_messages<R: Runtime>(
+    app: AppHandle<R>,
+    task_id: String,
+    agent: String,
+    folders: Vec<String>,
+    tab: Option<String>,
+) -> Result<bool, String> {
+    let cwd = primary_folder(&folders)?;
+    let conversations = conversation_store(&app)?;
+    let slot = slot(&agent, tab.as_deref());
+    super::blocking(move || {
+        let registry = app.state::<ChatRegistry>();
+        Ok(registry.has_messages(&app, &conversations, &task_id, &agent, &slot, &cwd))
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn chat_tab_open<R: Runtime>(
     app: AppHandle<R>,

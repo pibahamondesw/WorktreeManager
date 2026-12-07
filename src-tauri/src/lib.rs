@@ -197,6 +197,7 @@ pub fn run() {
                 commands::chat::chat_close,
                 commands::chat::chat_list,
                 commands::chat::tabs::chat_tabs,
+                commands::chat::tabs::chat_tab_has_messages,
                 commands::chat::tabs::chat_tab_open,
                 commands::chat::tabs::chat_tab_set_agent,
                 commands::chat::tabs::chat_tab_close,

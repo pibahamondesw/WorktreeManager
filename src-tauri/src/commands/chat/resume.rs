@@ -137,8 +137,10 @@ fn warn_on_error(result: Result<(), String>, action: &str) {
 
 impl ChatRegistry {
     /// Continues the scheduled conversation in its tab, starting it when no chat runs there. A tab
-    /// that moved to another conversation or is in a turn again is left as it is. Holds the tab's
-    /// open lock while it looks for the chat and starts one, as a pane opening the tab does.
+    /// that moved to another conversation or is in a turn again is left as it is, and one an
+    /// automation works in drops the resume, since the automation continues its conversation.
+    /// Holds the tab's open lock while it looks for the chat and starts one, as a pane opening the
+    /// tab does.
     fn resume_scheduled<R: Runtime>(
         &self,
         app: &AppHandle<R>,
@@ -147,6 +149,14 @@ impl ChatRegistry {
         let slot = tabs::slot(&scheduled.agent, scheduled.tab.as_deref());
         let open_lock = self.open_lock(&(scheduled.task_id.clone(), slot.clone()));
         let opening = open_lock.blocking_lock();
+        if self
+            .sessions
+            .lock()
+            .unwrap()
+            .driven(&scheduled.task_id, &slot)
+        {
+            return Err(super::AUTOMATION_DRIVES_TAB.into());
+        }
         let live = self
             .sessions
             .lock()
