@@ -24,7 +24,7 @@ function useLoadOnFocus(load: () => void) {
   }, [load]);
 }
 
-function useReloadOnRunsChanged(load: () => void) {
+export function useReloadOnRunsChanged(load: () => void) {
   useEffect(() => {
     let timer: number | undefined;
     const unlisten = listen<string>(RUNS_CHANGED_EVENT, () => {
