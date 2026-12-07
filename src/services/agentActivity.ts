@@ -23,6 +23,12 @@ export interface AgentActivity {
   at: number;
   /** A non-blocking question is still unanswered, so the agent keeps waiting on you. */
   openQuestion?: boolean;
+  /** The agent waits for an approval rather than an answer. */
+  approval?: boolean;
+  /** The turn stopped on the usage limit. */
+  limited?: boolean;
+  /** The turn ended, but background work it started still runs and may wake the agent. */
+  background?: boolean;
 }
 
 export type AgentActivities = Record<string, AgentActivity>;
@@ -39,6 +45,12 @@ export interface AgentEvent {
   prompt?: boolean;
   /** Codex asked with `request_user_input_async`, which does not block its turn. */
   asyncQuestion?: boolean;
+  /** The agent waits for a permission, not for an answer to a question. */
+  approval?: boolean;
+  /** The turn stopped on the usage limit. */
+  limited?: boolean;
+  /** The turn ended with background work still running. */
+  background?: boolean;
 }
 
 export const EMBEDDED_SURFACES: readonly AgentSurfaceKind[] = [
@@ -132,7 +144,19 @@ export function nextActivity(
     return { ...current, at: event.at };
   const { state, agent, surface, at } = event;
   const unread = state !== "working" && !viewing;
-  return { state, agent, surface, unread, at, ...(event.asyncQuestion && { openQuestion: true }) };
+  const askingAlready = current?.state === "waiting" && !current.approval;
+  const approval = state === "waiting" && event.approval && !askingAlready;
+  return {
+    state,
+    agent,
+    surface,
+    unread,
+    at,
+    ...(event.asyncQuestion && { openQuestion: true }),
+    ...(approval && { approval: true }),
+    ...(state === "done" && event.limited && { limited: true }),
+    ...(state === "working" && event.background && { background: true }),
+  };
 }
 
 export function applyAgentEvent(
@@ -203,10 +227,16 @@ export function endStaleSessions(
   return next;
 }
 
-type ChatActivity = Pick<ChatInfo, "status" | "waiting" | "backgroundAgents">;
+type ChatActivity = Pick<ChatInfo, "status" | "waiting" | "backgroundAgents" | "backgroundWork">;
 
-const isChatWorking = (chat: ChatActivity) =>
-  chat.status.kind === "busy" || (chat.status.kind === "idle" && chat.backgroundAgents);
+/** The turn ended, but background work such as a command still runs. */
+export const isChatInBackground = (chat: ChatActivity) =>
+  chat.status.kind === "idle" && !chat.backgroundAgents && !!chat.backgroundWork;
+
+export const isChatWorking = (chat: ChatActivity) =>
+  chat.status.kind === "busy" ||
+  (chat.status.kind === "idle" && chat.backgroundAgents) ||
+  isChatInBackground(chat);
 
 /**
  * Embedded chats report their state directly, so their hook events are ignored. A chat works
@@ -220,14 +250,20 @@ export function chatActivityEvent(
 ): Omit<AgentEvent, "cwd" | "taskId"> | "end" | null {
   const base = { agent: chat.agent, surface: "chat" as const, at };
   if (!isLive(chat.status)) return "end";
-  if (chat.waiting) return previous?.waiting ? null : { ...base, state: "waiting" };
+  if (chat.waiting)
+    return previous?.waiting ? null : { ...base, state: "waiting", approval: !!chat.approval };
   if (chat.idleCompaction) return null;
-  if (isChatWorking(chat))
-    return previous && isChatWorking(previous) && !previous.waiting
+  if (isChatWorking(chat)) {
+    const background = isChatInBackground(chat);
+    return previous &&
+      isChatWorking(previous) &&
+      !previous.waiting &&
+      isChatInBackground(previous) === background
       ? null
-      : { ...base, state: "working" };
+      : { ...base, state: "working", background };
+  }
   if (chat.status.kind === "idle" && previous && (isChatWorking(previous) || previous.waiting))
-    return { ...base, state: "done" };
+    return { ...base, state: "done", limited: chat.limitResetsAt !== undefined };
   return null;
 }
 
@@ -261,35 +297,55 @@ export function surfaceTurnInProgress(activities: AgentActivities): boolean {
   );
 }
 
-/** Agent errors take priority over input, work, idle and ended sessions. */
-export type TaskIndicator = "error" | "input" | "working" | "idle" | "ended";
+/** In priority order: what stopped the agent, what it waits on, then work, idle and ended sessions. */
+export type TaskIndicator =
+  | "error"
+  | "limited"
+  | "approval"
+  | "input"
+  | "preparing"
+  | "working"
+  | "background"
+  | "idle"
+  | "ended";
 
 export function taskIndicator(
   activity: AgentActivity | undefined,
-  session: TerminalStatus | undefined
+  session: TerminalStatus | undefined,
+  preparing = false
 ): TaskIndicator | null {
-  if (sessionHasError(session)) return "error";
-  if (activity?.state === "waiting") return "input";
-  if (activity?.state === "working") return "working";
+  if (sessionHasError(session)) return session?.limited ? "limited" : "error";
+  if (activity?.state === "waiting") return activity.approval ? "approval" : "input";
+  if (activity?.state === "done" && activity.limited) return "limited";
+  if (preparing) return "preparing";
+  if (activity?.state === "working") return activity.background ? "background" : "working";
   if (session?.kind === "running" || activity?.unread) return "idle";
   if (session?.kind === "exited") return "ended";
   return null;
 }
 
-/** Palette order: errors, needs input, idle sessions, then working. */
+/** Palette order: errors, then what waits on you, idle sessions, then work. */
 export const INDICATOR_RANK: Record<TaskIndicator, number> = {
   error: 4,
+  limited: 3,
+  approval: 3,
   input: 3,
   idle: 2,
+  preparing: 1,
   working: 1,
+  background: 1,
   ended: 0,
 };
 
 /** Workspace rollup order: a working agent outranks idle sessions so its pulse stays visible. */
 const ROLLUP_RANK: Record<TaskIndicator, number> = {
   error: 4,
+  limited: 3,
+  approval: 3,
   input: 3,
+  preparing: 2,
   working: 2,
+  background: 2,
   idle: 1,
   ended: 0,
 };
@@ -302,10 +358,30 @@ export function strongestIndicator(indicators: (TaskIndicator | null)[]): TaskIn
   );
 }
 
+/** A pending approval or answer, or an unread result, waits for you; work and seen idle don't. */
+export function awaitsYou(
+  activity: AgentActivity | undefined,
+  session: TerminalStatus | undefined
+): boolean {
+  const indicator = taskIndicator(activity, session);
+  if (indicator === "error" || indicator === "limited") return false;
+  return indicator === "approval" || indicator === "input" || needsAttention(activity);
+}
+
+/** Errors also need action, but they last until the next prompt, so only they never recede. */
+export const needsAction = (
+  activity: AgentActivity | undefined,
+  session: TerminalStatus | undefined
+) => sessionHasError(session) || awaitsYou(activity, session);
+
 export const INDICATOR_LABELS: Record<TaskIndicator, string> = {
   error: "Agent error requires attention",
+  limited: "Agent reached its usage limit",
+  approval: "Agent needs your approval",
   input: "Agent needs your input",
+  preparing: "Setting up task",
   working: "Agent working",
+  background: "Agent waiting on background work",
   idle: "Agent session active",
   ended: "Agent session ended",
 };
@@ -333,15 +409,18 @@ export function embeddedSurface(
 
 export function notificationFor(
   task: Task,
-  event: Pick<AgentEvent, "state" | "agent" | "surface">
+  event: Pick<AgentEvent, "state" | "agent" | "surface" | "approval" | "limited">
 ) {
   const subject = task.linearIssueIdentifier
     ? `${task.linearIssueIdentifier} · ${task.linearIssueTitle ?? task.branchName}`
     : task.branchName;
+  const agent = activityAgentLabel(event.agent);
   const title =
     event.state === "waiting"
-      ? `${activityAgentLabel(event.agent)} needs your input`
-      : `${activityAgentLabel(event.agent)} finished`;
+      ? `${agent} needs your ${event.approval ? "approval" : "input"}`
+      : event.limited
+        ? `${agent} reached its usage limit`
+        : `${agent} finished`;
   const target: NotificationTarget = {
     taskId: task.id,
     surface: event.surface,

@@ -98,6 +98,7 @@ impl LiveSink {
             retry: snapshot.retry.clone(),
             compacting: snapshot.compacting,
             background_agents: snapshot.background_agents,
+            background_work: snapshot.background_work,
             interrupted: snapshot.interrupted,
         }
     }

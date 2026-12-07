@@ -4,6 +4,8 @@ import { AgentId } from "../types";
 
 export type TerminalStatus = ({ kind: "running" } | { kind: "exited"; code: number | null }) & {
   hasError?: boolean;
+  /** The error is the usage limit, which renews on its own. */
+  limited?: boolean;
 };
 
 export const sessionHasError = (status: TerminalStatus | undefined): boolean =>

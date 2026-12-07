@@ -236,6 +236,12 @@ it("forwards validated agent events to the app and reports the matched task", as
   );
   await event({ state: "waiting", agent: "codex", cwd: "/wt", at: 7, asyncQuestion: true });
   expect(onAgentEvent).toHaveBeenLastCalledWith(expect.objectContaining({ asyncQuestion: true }));
+  await event({ state: "waiting", agent: "claude", cwd: "/wt", at: 8, approval: true });
+  expect(onAgentEvent).toHaveBeenLastCalledWith(expect.objectContaining({ approval: true }));
+  await event({ state: "done", agent: "claude", cwd: "/wt", at: 9, limited: true });
+  expect(onAgentEvent).toHaveBeenLastCalledWith(expect.objectContaining({ limited: true }));
+  await event({ state: "working", agent: "claude", cwd: "/wt", at: 10, background: true });
+  expect(onAgentEvent).toHaveBeenLastCalledWith(expect.objectContaining({ background: true }));
   for (const params of [
     { state: "idle", agent: "claude", cwd: "/wt", at: 1 },
     { state: "done", agent: "cursor", cwd: "/wt", at: 1 },
@@ -247,7 +253,7 @@ it("forwards validated agent events to the app and reports the matched task", as
     { state: "working", agent: "codex", cwd: "/wt", at: 1, prompt: false },
   ])
     expect(await event(params)).toMatchObject({ ok: false, error: { code: "invalid_params" } });
-  expect(onAgentEvent).toHaveBeenCalledTimes(3);
+  expect(onAgentEvent).toHaveBeenCalledTimes(6);
   expect(
     await call("agent.event", { state: "done", agent: "codex", cwd: "/wt", at: 1 })
   ).toMatchObject({

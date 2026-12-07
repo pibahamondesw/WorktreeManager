@@ -62,9 +62,21 @@ export const subscribeTaskSetup = (listener: () => void) => {
 };
 export const getTaskSetup = (taskId: string) => states.get(taskId);
 
+let preparing: ReadonlySet<string> = new Set();
+
+/** Tasks whose setup is running; the same set until one starts or finishes. */
+export const getPreparingTasks = () => preparing;
+
+function notifyTaskSetup() {
+  const active = [...states].filter(([, state]) => state.active).map(([taskId]) => taskId);
+  if (active.length !== preparing.size || active.some((taskId) => !preparing.has(taskId)))
+    preparing = new Set(active);
+  listeners.forEach((listener) => listener());
+}
+
 export function updateTaskSetup(taskId: string, state: TaskSetupState) {
   states.set(taskId, state);
-  listeners.forEach((listener) => listener());
+  notifyTaskSetup();
 }
 
 function pendingSteps(stages: SetupStage[]) {
@@ -186,7 +198,7 @@ export function updateSetupStep(
 export function clearTaskSetup(taskId: string) {
   states.delete(taskId);
   runs.delete(taskId);
-  listeners.forEach((listener) => listener());
+  notifyTaskSetup();
 }
 
 export function dismissTaskSetup(taskId: string) {

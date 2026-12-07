@@ -10,7 +10,9 @@ import {
   chatActivityEvent,
   embeddedSurface,
   endStaleSessions,
+  awaitsYou,
   markTaskSeen,
+  needsAction,
   nextActivity,
   normalizeAgentAlerts,
   notificationFor,
@@ -237,6 +239,69 @@ describe("indicators", () => {
     expect(strongestIndicator(["error", "input", "working", "idle"])).toBe("error");
   });
 
+  it("tells approvals from questions, here and in the workspace rollup", () => {
+    const approval = nextActivity(undefined, { ...event("waiting", 1), approval: true }, false);
+    expect(approval).toMatchObject({ state: "waiting", approval: true });
+    expect(taskIndicator(approval!, undefined)).toBe("approval");
+    expect(
+      nextActivity(approval!, { ...event("working", 2), approval: true }, false)
+    ).not.toHaveProperty("approval");
+    const asking = nextActivity(undefined, event("waiting", 3), false);
+    const prompted = nextActivity(asking!, { ...event("waiting", 4), approval: true }, false);
+    expect(taskIndicator(prompted!, undefined)).toBe("input");
+    expect(strongestIndicator(["working", "approval", "idle"])).toBe("approval");
+    expect(strongestIndicator(["approval", "error"])).toBe("error");
+  });
+
+  it("needs action for errors, pending requests and unread results, not for work or seen idle", () => {
+    const running = { kind: "running" } as const;
+    expect(awaitsYou(undefined, { kind: "exited", code: 1 })).toBe(false);
+    expect(awaitsYou(activity({ state: "done", unread: true, limited: true }), undefined)).toBe(
+      false
+    );
+    expect(
+      awaitsYou(activity({ state: "done", unread: true }), { kind: "running", hasError: true })
+    ).toBe(false);
+    expect(awaitsYou(activity({ state: "waiting" }), running)).toBe(true);
+    expect(needsAction(activity({ state: "waiting", approval: true }), running)).toBe(true);
+    expect(needsAction(activity({ state: "waiting" }), running)).toBe(true);
+    expect(needsAction(activity({ state: "done", unread: true }), undefined)).toBe(true);
+    expect(needsAction(undefined, { kind: "exited", code: 1 })).toBe(true);
+    expect(needsAction(activity({ state: "working" }), running)).toBe(false);
+    expect(needsAction(undefined, running)).toBe(false);
+    expect(needsAction(undefined, undefined)).toBe(false);
+  });
+
+  it("shows usage limits from hooks and chats, above everything but errors", () => {
+    const limited = nextActivity(undefined, { ...event("done", 1), limited: true }, false);
+    expect(limited).toMatchObject({ state: "done", limited: true, unread: true });
+    expect(taskIndicator(limited!, undefined)).toBe("limited");
+    expect(taskIndicator(undefined, { kind: "running", hasError: true, limited: true })).toBe(
+      "limited"
+    );
+    expect(
+      nextActivity(undefined, { ...event("working", 2), limited: true }, false)
+    ).not.toHaveProperty("limited");
+    expect(strongestIndicator(["working", "limited"])).toBe("limited");
+    expect(strongestIndicator(["limited", "error"])).toBe("error");
+  });
+
+  it("shows setup and background work like work, which needs no action", () => {
+    const running = { kind: "running" } as const;
+    const background = nextActivity(undefined, { ...event("working", 1), background: true }, false);
+    expect(background).toMatchObject({ state: "working", background: true, unread: false });
+    expect(taskIndicator(background!, running)).toBe("background");
+    expect(
+      nextActivity(undefined, { ...event("done", 2), background: true }, false)
+    ).not.toHaveProperty("background");
+    expect(taskIndicator(undefined, running, true)).toBe("preparing");
+    expect(taskIndicator(activity({ state: "waiting" }), running, true)).toBe("input");
+    expect(needsAction(background!, running)).toBe(false);
+    expect(needsAction(undefined, { kind: "running", hasError: true, limited: true })).toBe(true);
+    expect(strongestIndicator(["idle", "preparing"])).toBe("preparing");
+    expect(strongestIndicator(["idle", "background"])).toBe("background");
+  });
+
   it("rolls up to input, then working, then idle", () => {
     expect(strongestIndicator(["working", "idle", null])).toBe("working");
     expect(strongestIndicator(["idle", "input", "working"])).toBe("input");
@@ -272,6 +337,45 @@ describe("chatActivityEvent", () => {
     expect(chatActivityEvent(busy, idle, 10)).toMatchObject({ state: "done", surface: "chat" });
     expect(chatActivityEvent(undefined, idle, 11)).toBeNull();
     expect(chatActivityEvent(busy, chat({ kind: "exited", code: 0 }), 12)).toBe("end");
+  });
+
+  it("works in the background while commands outlive the turn, and finishes without them", () => {
+    const busy = chat({ kind: "busy" });
+    const serving = { ...chat({ kind: "idle" }), backgroundWork: true };
+    const idle = chat({ kind: "idle" });
+    expect(chatActivityEvent(busy, serving, 1)).toMatchObject({
+      state: "working",
+      background: true,
+    });
+    expect(chatActivityEvent(serving, serving, 2)).toBeNull();
+    expect(chatActivityEvent(serving, busy, 3)).toMatchObject({
+      state: "working",
+      background: false,
+    });
+    expect(chatActivityEvent(serving, idle, 4)).toMatchObject({ state: "done", limited: false });
+    const subagents = { ...chat({ kind: "idle" }, false, true), backgroundWork: true };
+    expect(chatActivityEvent(busy, subagents, 5)).toBeNull();
+  });
+
+  it("finishes limited when the usage limit ended the turn", () => {
+    const limited = { ...chat({ kind: "idle" }), hasError: true, limitResetsAt: 1_790_900_000 };
+    expect(chatActivityEvent(chat({ kind: "busy" }), limited, 1)).toMatchObject({
+      state: "done",
+      limited: true,
+    });
+  });
+
+  it("reports whether a chat waits for an approval or an answer", () => {
+    const busy = chat({ kind: "busy" });
+    const approving = { ...chat({ kind: "busy" }, true), approval: true };
+    expect(chatActivityEvent(busy, approving, 1)).toMatchObject({
+      state: "waiting",
+      approval: true,
+    });
+    expect(chatActivityEvent(busy, chat({ kind: "busy" }, true), 2)).toMatchObject({
+      state: "waiting",
+      approval: false,
+    });
   });
 
   it("ignores idle compactions the app starts until the user starts a turn", () => {
@@ -351,6 +455,22 @@ describe("alert settings", () => {
     expect(
       notificationFor(task("t2", []), { state: "done", agent: "claude", surface: "external" })
     ).toMatchObject({ title: "Claude Code finished", body: "branch-t2" });
+    expect(
+      notificationFor(task("t3", []), {
+        state: "waiting",
+        agent: "claude",
+        surface: "external",
+        approval: true,
+      })
+    ).toMatchObject({ title: "Claude Code needs your approval" });
+    expect(
+      notificationFor(task("t4", []), {
+        state: "done",
+        agent: "codex",
+        surface: "chat",
+        limited: true,
+      })
+    ).toMatchObject({ title: "Codex reached its usage limit" });
   });
 
   it("maps notification targets back to embedded surfaces", () => {

@@ -209,7 +209,7 @@ async function agentEvent(params: Record<string, unknown>): Promise<AgentEvent> 
     at: params.at,
     surface: "external",
   };
-  for (const flag of ["prompt", "asyncQuestion"] as const) {
+  for (const flag of ["prompt", "asyncQuestion", "approval", "limited", "background"] as const) {
     if (params[flag] === undefined) continue;
     if (params[flag] !== true)
       throw new OperationError("invalid_params", `${flag} must be true when present.`);
@@ -429,6 +429,9 @@ export async function dispatchCliBridge(
         "surface",
         "prompt",
         "asyncQuestion",
+        "approval",
+        "limited",
+        "background",
       ],
       "automation.list": [],
       "automation.get": ["name"],

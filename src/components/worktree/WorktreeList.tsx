@@ -23,6 +23,7 @@ import { useProgressiveRows } from "../../hooks/useProgressiveRows";
 import { useRecoverSkippedRows } from "../../hooks/useRecoverSkippedRows";
 import { useWorktreeListKeyboardShortcuts } from "../../hooks/useWorktreeListKeyboardShortcuts";
 import { useWorktreeData } from "../../hooks/useWorktreeData";
+import { usePreparingTasks } from "../../hooks/usePreparingTasks";
 import { useShowAutomationTasks } from "../../hooks/useShowAutomationTasks";
 import { taskLinearStore } from "../../services/taskLinear";
 import { WorktreeCard, TaskCardActions } from "./WorktreeCard";
@@ -56,7 +57,7 @@ import {
   TaskReady,
 } from "../../services/operations";
 import { TerminalStatus } from "../../services/terminal";
-import { AgentActivities } from "../../services/agentActivity";
+import { AgentActivities, awaitsYou, needsAction } from "../../services/agentActivity";
 
 export interface TaskActions {
   create: (
@@ -541,6 +542,10 @@ export function WorktreeList({
   );
 
   const rows = withExits(tasks, exits);
+  const preparingTasks = usePreparingTasks();
+  const anyAwaitsYou = tasks.some((task) =>
+    awaitsYou(agentActivities[task.id], agentSessions[task.id])
+  );
   useRecoverSkippedRows(listRef, rows.map((row) => row.task.id).join());
 
   if (!workspace) return <WorktreeNoRepoPlaceholder />;
@@ -557,6 +562,8 @@ export function WorktreeList({
       index={i}
       sessionStatus={agentSessions[task.id]}
       agentActivity={agentActivities[task.id]}
+      preparing={preparingTasks.has(task.id)}
+      recede={anyAwaitsYou && !needsAction(agentActivities[task.id], agentSessions[task.id])}
       repoSlugs={taskLinearStore.repoSlugs(task.members)}
       requestDelete={i >= 0 && i === selectedIndex && deleteRequested}
       snoozed={taskSection(task, now) === "snoozed"}

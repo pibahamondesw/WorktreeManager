@@ -22,6 +22,7 @@ import { TaskIndicatorDot } from "../ui/TaskIndicatorDot";
 import { EmptyState } from "../ui/EmptyState";
 import { isTaskActive } from "../../utils";
 import { useNow } from "../../hooks/useNow";
+import { usePreparingTasks } from "../../hooks/usePreparingTasks";
 
 const RESIZE_STEP_PX = 16;
 
@@ -114,10 +115,15 @@ export function WorkspaceList({
     return m;
   }, [tasks, now]);
 
+  const preparingTasks = usePreparingTasks();
   const taskDotsByWorkspaceId = useMemo(() => {
     const byWorkspace = new Map<string, TaskDot[]>();
     for (const task of tasks) {
-      const indicator = taskIndicator(agentActivities[task.id], agentSessions[task.id]);
+      const indicator = taskIndicator(
+        agentActivities[task.id],
+        agentSessions[task.id],
+        preparingTasks.has(task.id)
+      );
       if (!indicator || indicator === "ended") continue;
       const dots = byWorkspace.get(task.workspaceId) ?? [];
       dots.push({ taskId: task.id, indicator });
@@ -127,7 +133,7 @@ export function WorkspaceList({
       dots.sort((a, b) => INDICATOR_RANK[b.indicator] - INDICATOR_RANK[a.indicator]);
     }
     return byWorkspace;
-  }, [tasks, agentActivities, agentSessions]);
+  }, [tasks, agentActivities, agentSessions, preparingTasks]);
 
   useEffect(() => {
     if (!workspaceAction) return;

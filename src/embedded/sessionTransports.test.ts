@@ -34,6 +34,12 @@ describe("sessionRegistry.taskStatuses", () => {
       expected: { kind: "exited", code: null, hasError: true },
     },
     { status: { kind: "idle" }, hasError: true, expected: { kind: "running", hasError: true } },
+    {
+      status: { kind: "idle" },
+      hasError: true,
+      limitResetsAt: 1_790_900_000,
+      expected: { kind: "running", hasError: true, limited: true },
+    },
   ])("preserves agent errors while other sessions run: %o", async ({ expected, ...chat }) => {
     invoke.mockImplementation((command: string) =>
       Promise.resolve(

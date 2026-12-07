@@ -64,6 +64,8 @@ pub struct ClaudeProvider {
     limit_resets_at: Option<i64>,
     /// Background subagents still run, per the last `background_tasks_changed`.
     background_agents: bool,
+    /// Other background work, such as commands, still runs, per the last `background_tasks_changed`.
+    background_work: bool,
     /// The Agent tool call that launched each subagent task, by task id.
     agent_calls: HashMap<String, String>,
     /// Digest of the conversation this one continues, sent ahead of the first message.
@@ -190,6 +192,7 @@ impl ClaudeProvider {
             last_event_usage_request: None,
             limit_resets_at: None,
             background_agents: false,
+            background_work: false,
             agent_calls: HashMap::new(),
             handoff: None,
             retrying: false,
@@ -226,22 +229,30 @@ impl ClaudeProvider {
     }
 
     /// Claude ends its turn while background subagents run and wakes for each one that reports
-    /// back, so they keep the chat working until a turn ends with none left.
+    /// back, so they keep the chat working until a turn ends with none left. Other background work,
+    /// such as commands, wakes it the same way, or never, as a server does; it only shows, and
+    /// lasts until the turn that reads it ends, so the chat doesn't read as done before its reply.
     fn track_background_tasks(&mut self, tasks: &Value, out: &mut ProviderOutput) {
-        self.background_agents = tasks
+        let tasks: Vec<&Value> = tasks
             .as_array()
             .into_iter()
             .flatten()
-            .any(|task| task["task_type"] == "local_agent" && task["ambient"] != true);
+            .filter(|task| task["ambient"] != true)
+            .collect();
+        self.background_agents = tasks.iter().any(|task| task["task_type"] == "local_agent");
         if self.background_agents {
             out.background_agents = Some(true);
         }
+        self.background_work = tasks.iter().any(|task| task["task_type"] != "local_agent");
+        if self.background_work {
+            out.background_work = Some(true);
+        }
     }
 
-    /// Claude starts a turn on its own to read a finished subagent's report; messages sent
-    /// meanwhile wait for it, as in any other turn.
+    /// Claude starts a turn on its own to read a finished subagent's report or command's output;
+    /// messages sent meanwhile wait for it, as in any other turn.
     fn begin_wake_turn(&mut self, snapshot: &ChatSnapshot, out: &mut ProviderOutput) {
-        if self.turns == 0 && snapshot.background_agents {
+        if self.turns == 0 && (snapshot.background_agents || snapshot.background_work) {
             self.turns = 1;
             out.status(ChatStatus::Busy);
         }
@@ -888,6 +899,7 @@ impl ChatProvider for ClaudeProvider {
                 out.interrupted = interrupted;
                 out.denials.extend(permission_denials(&message));
                 out.background_agents = Some(self.background_agents);
+                out.background_work = Some(self.background_work);
                 self.turns = self.turns.saturating_sub(1);
                 let limit_resets_at =
                     rejected_until(&message["api_error_params"]["rate_limit_info"])
@@ -2334,16 +2346,16 @@ mod tests {
             { "task_id": "b1", "task_type": "local_bash", "description": "Server" },
             { "task_id": "a2", "task_type": "local_agent", "ambient": true, "description": "Watch" },
         ]);
-        assert_eq!(
-            feed(&mut provider, &mut snapshot, changed(ignored)).background_agents,
-            None
-        );
+        let server = feed(&mut provider, &mut snapshot, changed(ignored));
+        assert_eq!(server.background_agents, None);
+        assert_eq!(server.background_work, Some(true));
         assert_eq!(
             feed(&mut provider, &mut snapshot, result.clone()).background_agents,
             Some(false)
         );
         let started = feed(&mut provider, &mut snapshot, changed(json!([agent])));
         assert_eq!(started.background_agents, Some(true));
+        assert_eq!(started.background_work, None);
         assert_eq!(
             feed(&mut provider, &mut snapshot, result.clone()).background_agents,
             Some(true)
@@ -2576,6 +2588,33 @@ mod tests {
         let before = snapshot.items.len();
         feed(&mut provider, &mut snapshot, plain);
         assert_eq!(snapshot.items.len(), before);
+    }
+
+    #[test]
+    fn background_commands_last_until_the_turn_that_reads_them_ends() {
+        let (mut provider, mut snapshot) = started();
+        let changed = |tasks: Value| json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": tasks });
+        let result = json!({ "type": "result", "is_error": false });
+        let command =
+            json!([{ "task_id": "b1", "task_type": "local_bash", "description": "Checks" }]);
+        assert_eq!(
+            feed(&mut provider, &mut snapshot, changed(command)).background_work,
+            Some(true)
+        );
+        snapshot.background_work = true;
+        assert_eq!(
+            feed(&mut provider, &mut snapshot, changed(json!([]))).background_work,
+            None
+        );
+        feed(
+            &mut provider,
+            &mut snapshot,
+            json!({ "type": "system", "subtype": "init" }),
+        );
+        assert_eq!(snapshot.status, ChatStatus::Busy);
+        let read = feed(&mut provider, &mut snapshot, result);
+        assert_eq!(read.background_work, Some(false));
+        assert_eq!(snapshot.status, ChatStatus::Idle);
     }
 
     #[test]
