@@ -72,6 +72,8 @@ pub struct ClaudeProvider {
     handoff: Option<String>,
     retrying: bool,
     compacting: bool,
+    /// What the last notice said about MCP servers and plugins that didn't load.
+    load_failures: String,
 }
 
 struct QueuedMessage {
@@ -197,6 +199,7 @@ impl ClaudeProvider {
             handoff: None,
             retrying: false,
             compacting: false,
+            load_failures: String::new(),
         }
     }
 
@@ -621,6 +624,22 @@ impl ClaudeProvider {
         }
     }
 
+    /// Every turn's `system/init` lists them again, so the notice only changes when they do, and
+    /// then moves to the current turn.
+    fn report_load_failures(&mut self, init: &Value, out: &mut ProviderOutput) {
+        let failures = load_failures(init);
+        if failures == self.load_failures {
+            return;
+        }
+        out.event(ChatEvent::Remove {
+            id: LOAD_FAILURES_ID.into(),
+        });
+        if !failures.is_empty() {
+            out.upsert(ChatItem::new(LOAD_FAILURES_ID, ItemKind::Notice, &failures));
+        }
+        self.load_failures = failures;
+    }
+
     fn set_compacting(&mut self, compacting: bool, out: &mut ProviderOutput) {
         if self.compacting != compacting {
             self.compacting = compacting;
@@ -829,6 +848,7 @@ impl ChatProvider for ClaudeProvider {
                     self.select_mode(mode);
                 }
                 out.controls(&self.controls);
+                self.report_load_failures(&message, out);
                 self.begin_wake_turn(snapshot, out);
             }
             Some("system") if message["subtype"] == "api_retry" => {
@@ -1301,6 +1321,33 @@ const USAGE_WINDOWS: [(&str, &str); 4] = [
     ("seven_day_opus", "Weekly limit (Opus)"),
     ("seven_day_sonnet", "Weekly limit (Sonnet)"),
 ];
+
+const LOAD_FAILURES_ID: &str = "load-failures";
+
+/// MCP servers that failed to connect or were skipped, and plugins that failed to load, one per
+/// line. Servers waiting for authentication are left out: they need a login, not a fix.
+fn load_failures(init: &Value) -> String {
+    let entries = |key: &str| init[key].as_array().into_iter().flatten();
+    let failed_servers = entries("mcp_servers")
+        .filter(|server| server["status"] == "failed")
+        .filter_map(|server| server["name"].as_str())
+        .map(|name| format!("MCP server {name} failed to connect"));
+    let skipped_servers = entries("mcp_server_errors")
+        .map(|error| didnt_load("MCP server", &error["name"], &error["message"]));
+    let plugins = entries("plugin_errors")
+        .map(|error| didnt_load("Plugin", &error["plugin"], &error["message"]));
+    failed_servers
+        .chain(skipped_servers)
+        .chain(plugins)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn didnt_load(kind: &str, name: &Value, message: &Value) -> String {
+    let name = name.as_str().unwrap_or_default();
+    let message = message.as_str().unwrap_or_default();
+    format!("{kind} {name} didn't load: {message}")
+}
 
 fn api_retry(message: &Value) -> ApiRetry {
     ApiRetry {
@@ -2630,6 +2677,101 @@ mod tests {
         let read = feed(&mut provider, &mut snapshot, result);
         assert_eq!(read.background_work, Some(false));
         assert_eq!(snapshot.status, ChatStatus::Idle);
+    }
+
+    fn init_with(fields: Value) -> Value {
+        let mut init = json!({ "type": "system", "subtype": "init" });
+        init.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        init
+    }
+
+    fn load_notices(snapshot: &ChatSnapshot) -> Vec<&str> {
+        snapshot
+            .items
+            .iter()
+            .filter(|item| item.id == LOAD_FAILURES_ID)
+            .map(|item| item.text.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn an_init_where_everything_loads_shows_no_notice() {
+        let (mut provider, mut snapshot) = started();
+        let init = init_with(json!({
+            "mcp_servers": [
+                { "name": "docs", "status": "connected", "source": "user" },
+                { "name": "calendar", "status": "needs-auth", "source": "claudeai" },
+                { "name": "search", "status": "pending", "source": "project" },
+            ],
+            "plugins": [{ "name": "formatter", "path": "/plugins/formatter" }],
+        }));
+        feed(&mut provider, &mut snapshot, init);
+        assert!(load_notices(&snapshot).is_empty());
+    }
+
+    #[test]
+    fn failed_mcp_servers_and_plugins_show_one_notice() {
+        let (mut provider, mut snapshot) = started();
+        let init = init_with(json!({
+            "mcp_servers": [
+                { "name": "docs", "status": "connected", "source": "user" },
+                { "name": "local-db", "status": "failed", "source": "user" },
+            ],
+            "mcp_server_errors": [
+                { "name": "tracker", "type": "url_missing_type", "message": "url requires a type" },
+            ],
+            "plugin_errors": [
+                { "plugin": "linter", "type": "manifest", "message": "plugin.json is invalid" },
+            ],
+        }));
+        feed(&mut provider, &mut snapshot, init);
+        assert_eq!(
+            load_notices(&snapshot),
+            ["MCP server local-db failed to connect\n\
+              MCP server tracker didn't load: url requires a type\n\
+              Plugin linter didn't load: plugin.json is invalid"]
+        );
+        assert_eq!(snapshot.items.last().unwrap().kind, ItemKind::Notice);
+    }
+
+    #[test]
+    fn each_turns_init_updates_the_notice_only_when_failures_change() {
+        let (mut provider, mut snapshot) = started();
+        let failed = |name: &str| {
+            init_with(json!({ "mcp_servers": [{ "name": name, "status": "failed" }] }))
+        };
+        let reply = |id: &str| ChatEvent::Upsert {
+            item: ChatItem::new(id, ItemKind::Assistant, "ok"),
+        };
+        let notice_index = |snapshot: &ChatSnapshot| {
+            snapshot
+                .items
+                .iter()
+                .position(|item| item.id == LOAD_FAILURES_ID)
+        };
+
+        feed(&mut provider, &mut snapshot, failed("local-db"));
+        let first = notice_index(&snapshot);
+        snapshot.apply(&reply("a1"));
+        feed(&mut provider, &mut snapshot, failed("local-db"));
+        assert_eq!(notice_index(&snapshot), first);
+
+        snapshot.apply(&reply("a2"));
+        feed(&mut provider, &mut snapshot, failed("search"));
+        assert_eq!(
+            load_notices(&snapshot),
+            ["MCP server search failed to connect"]
+        );
+        assert_eq!(notice_index(&snapshot), Some(snapshot.items.len() - 1));
+
+        feed(
+            &mut provider,
+            &mut snapshot,
+            init_with(json!({ "mcp_servers": [] })),
+        );
+        assert!(load_notices(&snapshot).is_empty());
     }
 
     #[test]
