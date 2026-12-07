@@ -626,7 +626,9 @@ export function ChatPane({
                 <p className="text-xs text-text-muted motion-pulse-steps">
                   {snapshot.retry
                     ? retryNotice(agentLabel, snapshot.retry)
-                    : `${agentLabel} is working…`}
+                    : snapshot.compacting
+                      ? `${agentLabel} is compacting the conversation…`
+                      : `${agentLabel} is working…`}
                 </p>
               )
             )}

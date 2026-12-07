@@ -77,7 +77,7 @@ export function insertPaths(text: string, caret: number, paths: string[]) {
 export type LocalCommand =
   | { kind: "configure"; setting: "model" | "effort" | "mode"; value: string }
   | { kind: "picker"; picker: "model" | "effort" | "mode" }
-  | { kind: "compact" }
+  | { kind: "compact"; instructions?: string }
   | { kind: "review"; target: ReviewTarget }
   | { kind: "reviewPicker" }
   | { kind: "clear" }
@@ -125,7 +125,7 @@ export function reviewTarget(argument: string): ReviewTarget | null {
 
 /**
  * A submitted message that the chat handles itself instead of sending: `/model sonnet`,
- * `/effort high`, `/plan`, `/compact`, `/clear`, `/status`, `/btw <question>`. Unknown arguments
+ * `/effort high`, `/plan`, `/compact [instructions]`, `/clear`, `/status`, `/btw <question>`. Unknown arguments
  * open the picker.
  */
 export function localCommand(text: string, controls: ChatControls): LocalCommand | null {
@@ -136,6 +136,8 @@ export function localCommand(text: string, controls: ChatControls): LocalCommand
     return target ? { kind: "review", target } : { kind: "reviewPicker" };
   }
   if (withRest === "aside") return { kind: "aside", question: rest };
+  if (withRest === "compact")
+    return rest.trim() ? { kind: "compact", instructions: rest.trim() } : { kind: "compact" };
   const match = /^\/(\S+)(?:\s+(\S+))?\s*$/.exec(text.trim());
   if (!match) return null;
   const [, name, argument] = match;
@@ -153,8 +155,6 @@ export function localCommand(text: string, controls: ChatControls): LocalCommand
         : { kind: "picker", picker: "effort" };
     case "mode":
       return { kind: "configure", setting: "mode", value: action.mode };
-    case "compact":
-      return { kind: "compact" };
     case "review":
       return { kind: "reviewPicker" };
     case "clear":
@@ -165,6 +165,7 @@ export function localCommand(text: string, controls: ChatControls): LocalCommand
       return { kind: "hooks" };
     case "insert":
     case "aside":
+    case "compact":
       return null;
   }
 }

@@ -1423,7 +1423,14 @@ impl ChatProvider for CodexProvider {
         Ok(())
     }
 
-    fn compact(&mut self, out: &mut ProviderOutput) -> Result<(), String> {
+    fn compact(
+        &mut self,
+        instructions: Option<&str>,
+        out: &mut ProviderOutput,
+    ) -> Result<(), String> {
+        if instructions.is_some_and(|text| !text.trim().is_empty()) {
+            return Err("Codex compacts without custom instructions".into());
+        }
         self.ensure_thread()?;
         if self.busy {
             let id = format!("queued-{}", uuid::Uuid::new_v4());
@@ -2783,7 +2790,7 @@ mod tests {
 
     fn compacted_mid_turn(provider: &mut CodexProvider, snapshot: &mut ChatSnapshot) -> String {
         let mut out = ProviderOutput::default();
-        provider.compact(&mut out).unwrap();
+        provider.compact(None, &mut out).unwrap();
         assert!(out.writes.is_empty());
         for event in &out.events {
             snapshot.apply(event);
@@ -3544,7 +3551,10 @@ mod tests {
             })
         );
         let mut out = ProviderOutput::default();
-        provider.compact(&mut out).unwrap();
+        assert!(provider.compact(Some("keep notes"), &mut out).is_err());
+        assert!(out.writes.is_empty());
+        let mut out = ProviderOutput::default();
+        provider.compact(None, &mut out).unwrap();
         assert_eq!(
             request(&out, "thread/compact/start")["params"]["threadId"],
             "th1"

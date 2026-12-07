@@ -65,7 +65,7 @@ interface ComposerActions {
   send: (text: string, images: ChatImage[]) => Promise<void>;
   interrupt: () => Promise<void>;
   configure: (setting: ChatSetting) => Promise<void>;
-  compact: () => Promise<void>;
+  compact: (instructions?: string) => Promise<void>;
   review: (target: ReviewTarget) => Promise<void>;
   startFresh: () => Promise<void>;
   showUsage: () => void;
@@ -294,7 +294,7 @@ export function Composer({
     update("");
     if (action.kind === "model" || action.kind === "effort") openPicker(action.kind);
     else if (action.kind === "mode") void configure("mode", action.mode);
-    else if (action.kind === "compact") void run(actions.compact);
+    else if (action.kind === "compact") void run(() => actions.compact());
     else if (action.kind === "review") openPicker("review");
     else if (action.kind === "status") actions.showUsage();
     else if (action.kind === "hooks") actions.showHooks();
@@ -415,7 +415,7 @@ export function Composer({
       update("");
       if (local.kind === "picker") openPicker(local.picker);
       else if (local.kind === "configure") void configure(local.setting, local.value);
-      else if (local.kind === "compact") void run(actions.compact);
+      else if (local.kind === "compact") void run(() => actions.compact(local.instructions));
       else if (local.kind === "reviewPicker") openPicker("review");
       else if (local.kind === "review") void run(() => actions.review(local.target));
       else if (local.kind === "status") actions.showUsage();

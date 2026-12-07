@@ -217,7 +217,8 @@ export type ChatEvent =
   | { type: "status"; status: ChatStatus }
   | { type: "controls"; controls: ChatControls }
   | { type: "earlier"; items: ChatItem[]; earlier: number }
-  | { type: "retry"; retry: ApiRetry | null };
+  | { type: "retry"; retry: ApiRetry | null }
+  | { type: "compacting"; compacting: boolean };
 
 /** The agent retries a failed API request. */
 export interface ApiRetry {
@@ -235,6 +236,8 @@ export interface ChatSnapshot {
   pending: PendingRequest[];
   controls: ChatControls;
   retry?: ApiRetry;
+  /** The agent summarizes the conversation to free up context. */
+  compacting?: boolean;
 }
 
 export interface ChatResponse {
@@ -315,6 +318,7 @@ export function applyChatEvent(snapshot: ChatSnapshot, event: ChatEvent): ChatSn
         status: event.status,
         pending: isLive(event.status) ? snapshot.pending : [],
         retry: turnInProgress(event.status) ? snapshot.retry : undefined,
+        compacting: turnInProgress(event.status) ? snapshot.compacting : undefined,
       };
     case "controls":
       return { ...snapshot, controls: event.controls };
@@ -322,6 +326,8 @@ export function applyChatEvent(snapshot: ChatSnapshot, event: ChatEvent): ChatSn
       return { ...snapshot, items: [...event.items, ...snapshot.items], earlier: event.earlier };
     case "retry":
       return { ...snapshot, retry: event.retry ?? undefined };
+    case "compacting":
+      return { ...snapshot, compacting: event.compacting || undefined };
   }
 }
 
@@ -537,8 +543,8 @@ export const chatSetFileReviewed = (
 export const chatConfigure = (taskId: string, agent: AgentId, setting: ChatSetting, tab?: string) =>
   invoke<void>("chat_configure", { taskId, agent, setting, tab });
 
-export const chatCompact = (taskId: string, agent: AgentId, tab?: string) =>
-  invoke<void>("chat_compact", { taskId, agent, tab });
+export const chatCompact = (taskId: string, agent: AgentId, tab?: string, instructions?: string) =>
+  invoke<void>("chat_compact", { taskId, agent, tab, instructions });
 
 export type ReviewTarget =
   | { type: "uncommittedChanges" }

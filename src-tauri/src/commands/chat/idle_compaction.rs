@@ -1,6 +1,6 @@
 //! Compacts an idle chat with a large context shortly before the agent's prompt cache expires,
 //! so resuming it later re-reads a summary instead of the whole uncached history. Opt-out through
-//! the `compactIdleChats` preference; the compaction shows in the chat as a notice and `/compact`.
+//! the `compactIdleChats` preference; the chat shows a notice explaining it, then the compaction.
 
 use std::sync::Arc;
 use std::time::Duration;

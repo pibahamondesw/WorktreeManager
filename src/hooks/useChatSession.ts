@@ -144,7 +144,10 @@ export function useChatSession(
     (setting: ChatSetting) => chatConfigure(taskId, agent, setting, tab),
     [taskId, agent, tab]
   );
-  const compact = useCallback(() => chatCompact(taskId, agent, tab), [taskId, agent, tab]);
+  const compact = useCallback(
+    (instructions?: string) => chatCompact(taskId, agent, tab, instructions),
+    [taskId, agent, tab]
+  );
   const review = useCallback(
     (target: ReviewTarget) => chatReview(taskId, agent, target, tab),
     [taskId, agent, tab]

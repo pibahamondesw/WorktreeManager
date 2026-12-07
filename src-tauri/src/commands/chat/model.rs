@@ -551,6 +551,10 @@ pub enum ChatEvent {
     Retry {
         retry: Option<ApiRetry>,
     },
+    /// The agent summarizes the conversation to free up context, until `false`.
+    Compacting {
+        compacting: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -577,6 +581,8 @@ pub struct ChatSnapshot {
     pub controls: ChatControls,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry: Option<ApiRetry>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub compacting: bool,
     #[serde(skip)]
     pub background_agents: bool,
     /// The last turn was stopped before it finished.
@@ -596,6 +602,7 @@ impl ChatSnapshot {
             denied: Vec::new(),
             controls: ChatControls::default(),
             retry: None,
+            compacting: false,
             background_agents: false,
             interrupted: false,
         }
@@ -649,6 +656,7 @@ impl ChatSnapshot {
                 }
                 if !status.turn_in_progress() {
                     self.retry = None;
+                    self.compacting = false;
                 }
                 self.status = status.clone();
             }
@@ -658,6 +666,7 @@ impl ChatSnapshot {
                 self.earlier = *earlier;
             }
             ChatEvent::Retry { retry } => self.retry = retry.clone(),
+            ChatEvent::Compacting { compacting } => self.compacting = *compacting,
         }
     }
 
@@ -808,7 +817,11 @@ pub trait ChatProvider: Send {
         Err("This agent does not queue messages".into())
     }
     fn configure(&mut self, setting: &ChatSetting, out: &mut ProviderOutput) -> Result<(), String>;
-    fn compact(&mut self, out: &mut ProviderOutput) -> Result<(), String>;
+    fn compact(
+        &mut self,
+        instructions: Option<&str>,
+        out: &mut ProviderOutput,
+    ) -> Result<(), String>;
     /// How long the agent's prompt cache outlives the last turn; `None` skips idle compaction.
     fn prompt_cache_ttl(&self) -> Option<std::time::Duration> {
         None
@@ -924,6 +937,20 @@ mod tests {
             status: ChatStatus::Exited { code: Some(1) },
         });
         assert!(snapshot.pending.is_empty());
+    }
+
+    #[test]
+    fn compacting_clears_once_no_turn_is_in_progress() {
+        let mut snapshot = ChatSnapshot::new(1);
+        snapshot.apply(&ChatEvent::Compacting { compacting: true });
+        snapshot.apply(&ChatEvent::Status {
+            status: ChatStatus::Busy,
+        });
+        assert!(snapshot.compacting);
+        snapshot.apply(&ChatEvent::Status {
+            status: ChatStatus::Idle,
+        });
+        assert!(!snapshot.compacting);
     }
 
     #[test]

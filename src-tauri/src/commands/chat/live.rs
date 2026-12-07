@@ -96,6 +96,7 @@ impl LiveSink {
             denied: snapshot.denied.clone(),
             controls: snapshot.controls.clone(),
             retry: snapshot.retry.clone(),
+            compacting: snapshot.compacting,
             background_agents: snapshot.background_agents,
             interrupted: snapshot.interrupted,
         }

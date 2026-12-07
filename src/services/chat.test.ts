@@ -21,6 +21,15 @@ describe("applyChatEvent", () => {
     expect(s.earlier).toBe(0);
   });
 
+  it("shows a compaction until it ends or no turn is in progress", () => {
+    const busy = { ...base, status: { kind: "busy" as const } };
+    let s = applyChatEvent(busy, { type: "compacting", compacting: true });
+    expect(s.compacting).toBe(true);
+    expect(applyChatEvent(s, { type: "compacting", compacting: false }).compacting).toBeUndefined();
+    s = applyChatEvent(s, { type: "status", status: { kind: "idle" } });
+    expect(s.compacting).toBeUndefined();
+  });
+
   it("streams deltas into an upserted item and lets the final item replace it", () => {
     let s = applyChatEvent(base, {
       type: "upsert",

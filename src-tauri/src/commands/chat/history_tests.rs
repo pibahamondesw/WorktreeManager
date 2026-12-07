@@ -2580,6 +2580,7 @@ fn chat_tab_commands_list_open_and_close_tabs_and_reach_a_tab_session() {
         task.clone(),
         agent.clone(),
         tab.clone(),
+        None,
     )
     .unwrap();
     let target = ReviewTarget::UncommittedChanges;

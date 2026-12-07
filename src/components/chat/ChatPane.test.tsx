@@ -1164,6 +1164,42 @@ describe("ChatPane", () => {
     expect(composerText(box)).toBe("/review ");
   });
 
+  it("compacts from /compact with the instructions typed after it", async () => {
+    const compactCommand = {
+      name: "compact",
+      description: "Free up context",
+      argumentHint: "<instructions>",
+      action: { kind: "compact" },
+    };
+    mocks.invoke.mockImplementation((command: string) =>
+      Promise.resolve(
+        command === "chat_open"
+          ? snapshot({ controls: { ...snapshot().controls, commands: [compactCommand] } })
+          : undefined
+      )
+    );
+    render(<ChatPane taskId="t1" agent="claude" folders={["/wt/a"]} />);
+    const box = await screen.findByRole("textbox", { name: "Message Claude Code" });
+    typeInto(box, "/compact keep the API notes");
+    fireEvent.keyDown(box, { key: "Escape" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("chat_compact", {
+        taskId: "t1",
+        agent: "claude",
+        instructions: "keep the API notes",
+      })
+    );
+
+    mocks.invoke.mockClear();
+    typeInto(box, "/comp");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("chat_compact", { taskId: "t1", agent: "claude" })
+    );
+    expect(mocks.invoke.mock.calls.some(([command]) => command === "chat_send")).toBe(false);
+  });
+
   it("completes @ mentions from the task repositories", async () => {
     mocks.invoke.mockImplementation((command: string) => {
       if (command === "chat_open") return Promise.resolve(snapshot());
@@ -2276,6 +2312,19 @@ describe("switching agents", () => {
     emit(3, { type: "retry", retry: { attempt: 1, maxRetries: 10, reason: null } });
     emit(3, { type: "status", status: { kind: "idle" } });
     emit(3, { type: "status", status: { kind: "busy" } });
+    expect(screen.getByText("Claude Code is working…")).toBeInTheDocument();
+  });
+
+  it("shows a compaction in place of the working notice while it runs", async () => {
+    mocks.invoke.mockImplementation((command: string) =>
+      Promise.resolve(command === "chat_open" ? snapshot({ items: [] }) : undefined)
+    );
+    render(<ChatPane taskId="t1" agent="claude" folders={["/wt/a"]} />);
+    await screen.findByRole("textbox", { name: "Message Claude Code" });
+    emit(3, { type: "status", status: { kind: "busy" } });
+    emit(3, { type: "compacting", compacting: true });
+    expect(screen.getByText("Claude Code is compacting the conversation…")).toBeInTheDocument();
+    emit(3, { type: "compacting", compacting: false });
     expect(screen.getByText("Claude Code is working…")).toBeInTheDocument();
   });
 
