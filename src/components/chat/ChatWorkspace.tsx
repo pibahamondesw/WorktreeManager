@@ -67,6 +67,15 @@ const stepAgent = (steps: PipelineStep[], id: string | null) => {
   return step && "agent" in step.kind ? step.kind.agent.agent.id : null;
 };
 
+/**
+ * Sessions an automation drives its tab with: live ones, and ended ones being relaunched until the
+ * next session starts. Live sessions come last, so they win their tab over an ended one.
+ */
+const drivingSessions = (sessions: AutomationSession[]) =>
+  sessions
+    .filter((session) => isLive(session.chat.status) || session.relaunching)
+    .sort((a, b) => Number(isLive(a.chat.status)) - Number(isLive(b.chat.status)));
+
 /** The task's tab an automation session keeps its conversation in, if it is still open. */
 const keepingTab = (tabs: ChatTab[] | null, session: AutomationSession) =>
   tabs?.find((tab) => tab.id === session.chat.tab && tab.agent === session.chat.agent) ?? null;
@@ -157,8 +166,8 @@ export function ChatWorkspace({
 
   const loaded = tabs !== null && automation.loaded;
   const drivers = new Map(
-    automation.sessions
-      .filter((session) => isLive(session.chat.status) && keepingTab(tabs, session))
+    drivingSessions(automation.sessions)
+      .filter((session) => keepingTab(tabs, session))
       .map((session) => [session.chat.tab as string, session])
   );
   const automationTabs = automation.sessions.filter(
