@@ -268,6 +268,10 @@ export interface ChatInfo {
   approval?: boolean;
   /** Background subagents keep the agent working after its turn ends. */
   backgroundAgents: boolean;
+  /** Other background work, such as a command, still runs after the turn ends. */
+  backgroundWork?: boolean;
+  /** When the usage limit that ended the turn renews, in unix seconds. */
+  limitResetsAt?: number;
   /** The current turn reported an agent error; cleared by the next prompt. */
   hasError?: boolean;
   /** The turn running, or the last one, is an idle compaction the app started, not the user. */

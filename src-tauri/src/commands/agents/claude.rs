@@ -65,6 +65,11 @@ const ALERT_HOOKS: &[HookSpec] = &[
         matcher: None,
         state: "done",
     },
+    HookSpec {
+        event: "StopFailure",
+        matcher: Some("rate_limit"),
+        state: "done",
+    },
 ];
 
 pub struct Claude {
@@ -941,7 +946,7 @@ mod tests {
         assert_eq!(hooks.agent, "claude");
         assert_eq!(hooks.config, Path::new("/home/me/.claude/settings.json"));
         assert!(hooks.async_handlers);
-        assert_eq!(hooks.specs.len(), 5);
+        assert_eq!(hooks.specs.len(), 6);
         assert_eq!(
             Claude::new("claude", None).alert_hooks().config,
             Path::new("/tmp/.claude/settings.json")

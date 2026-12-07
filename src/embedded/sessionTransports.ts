@@ -34,11 +34,12 @@ function serverStatus(session: EditorSession): TerminalStatus | null {
   return null;
 }
 
-const chatStatus = ({ status, hasError }: ChatInfo): TerminalStatus => ({
+const chatStatus = ({ status, hasError, limitResetsAt }: ChatInfo): TerminalStatus => ({
   ...(isLive(status)
     ? { kind: "running" as const }
     : { kind: "exited" as const, code: status.kind === "exited" ? status.code : null }),
   ...((hasError || status.kind === "failed") && { hasError: true }),
+  ...(hasError && limitResetsAt !== undefined && { limited: true }),
 });
 
 const isPrimaryChat = (chat: ChatInfo) => chat.origin !== "automation";

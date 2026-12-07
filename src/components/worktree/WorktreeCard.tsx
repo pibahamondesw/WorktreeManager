@@ -26,7 +26,7 @@ import { groupTaskPrs } from "../../services/taskLinear";
 import { openCreatePr } from "../../services/pullRequest";
 import { startOfLocalDay, timeAgo } from "../../utils";
 import { TerminalStatus } from "../../services/terminal";
-import { AgentActivity, taskIndicator } from "../../services/agentActivity";
+import { AgentActivity, TaskIndicator, taskIndicator } from "../../services/agentActivity";
 import { TaskIndicatorDot } from "../ui/TaskIndicatorDot";
 import { DeleteOptions, OperationResult } from "../../services/operations";
 import { DeleteRequest } from "../../services/deletion";
@@ -47,6 +47,8 @@ interface WorktreeCardProps {
   index?: number;
   sessionStatus?: TerminalStatus;
   agentActivity?: AgentActivity;
+  /** Its setup is running. */
+  preparing?: boolean;
   /** Another task needs action and this one doesn't, so it steps back until hovered or focused. */
   recede?: boolean;
   repoSlugs: Record<string, string> | null;
@@ -90,6 +92,12 @@ function preservePrButtonActivation(event: KeyboardEvent<HTMLButtonElement>) {
   if (event.key === "Enter" || event.key === " ") event.stopPropagation();
 }
 
+const ATTENTION_BADGES: Partial<Record<TaskIndicator, string>> = {
+  limited: "Usage limit",
+  approval: "Needs approval",
+  input: "Needs input",
+};
+
 export const WorktreeCard = memo(function WorktreeCard({
   task,
   workspace,
@@ -101,6 +109,7 @@ export const WorktreeCard = memo(function WorktreeCard({
   index,
   sessionStatus,
   agentActivity,
+  preparing,
   recede,
   repoSlugs,
   requestDelete,
@@ -206,7 +215,8 @@ export const WorktreeCard = memo(function WorktreeCard({
   };
 
   const age = gitStatus ? timeAgo(gitStatus.last_commit_epoch) : null;
-  const indicator = taskIndicator(agentActivity, sessionStatus);
+  const indicator = taskIndicator(agentActivity, sessionStatus, preparing);
+  const attentionBadge = indicator && ATTENTION_BADGES[indicator];
   const takenOver = useContext(TakenOverTasksContext).has(task.id);
 
   return (
@@ -310,11 +320,7 @@ export const WorktreeCard = memo(function WorktreeCard({
               </span>
             )}
             {indicator && <TaskIndicatorDot indicator={indicator} />}
-            {(indicator === "approval" || indicator === "input") && (
-              <Badge variant="warning">
-                {indicator === "approval" ? "Needs approval" : "Needs input"}
-              </Badge>
-            )}
+            {attentionBadge && <Badge variant="warning">{attentionBadge}</Badge>}
             {snoozed && task.snoozedUntil && (
               <Badge>{`Snoozed until ${snoozeDateLabel(task.snoozedUntil)}`}</Badge>
             )}

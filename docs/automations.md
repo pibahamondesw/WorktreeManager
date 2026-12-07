@@ -134,6 +134,7 @@ The app reports these events with `source: app`. Each carries its task, and the 
 | `pr.merged`, `pr.closed`, `pr.reopened`, `pr.ready`, `pr.checks_passed`, `pr.checks_failed`, `pr.approved`, `pr.changes_requested` | A pull request of the task changed between two GitHub refreshes of the app. The first status seen is a baseline; changes while the app is closed are not reported. | `workspace`          | `app:<type>:<owner/repo>/<number>:<head sha>` |
 
 - `workspace` is a workspace name or id; `agent` an agent of the catalog.
+- `agent.done` waits for the background work a turn leaves running, such as commands or scheduled wakeups, so a server that never ends never fires it.
 - Task and pull request events of a task the automation created never fire it. Agent events of sessions any automation started are never reported, so automations cannot fire each other in a loop.
 - Runs fired by events for one task serialize: `concurrency.max_runs` counts the active runs for that task; the `active` pool still counts every run.
 - `target.task: existing` without `existing_task` works in the event's task. A Test run carries no event, so it takes the task to work in from the app's task picker or `wtm automation run <name> --test --task <id>`, and is refused without one. It reuses only a payload of that task, so a task the automation never fired for needs `--payload`; only publish effects are staged, so the agent's commits in that task are real.

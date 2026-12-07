@@ -169,6 +169,40 @@ describe("WorktreeCard session indicator", () => {
     expect(screen.getByTitle("Agent needs your approval")).toHaveClass("bg-warning");
     expect(screen.getByText("Needs approval")).toBeInTheDocument();
     expect(screen.queryByText("Needs input")).not.toBeInTheDocument();
+
+    view.rerender(
+      <Card
+        task={task}
+        workspace={workspace}
+        vault={vault}
+        onDelete={vi.fn()}
+        repoSlugs={{}}
+        sessionStatus={{ kind: "running" }}
+        agentActivity={{
+          state: "done",
+          agent: "claude",
+          surface: "external",
+          unread: true,
+          at: 4,
+          limited: true,
+        }}
+      />
+    );
+    expect(screen.getByTitle("Agent reached its usage limit")).toHaveClass("bg-warning");
+    expect(screen.getByText("Usage limit")).toBeInTheDocument();
+
+    view.rerender(
+      <Card
+        task={task}
+        workspace={workspace}
+        vault={vault}
+        onDelete={vi.fn()}
+        repoSlugs={{}}
+        preparing
+      />
+    );
+    expect(screen.getByTitle("Setting up task")).toHaveClass("motion-pulse-steps");
+    expect(screen.queryByText("Usage limit")).not.toBeInTheDocument();
   });
 });
 

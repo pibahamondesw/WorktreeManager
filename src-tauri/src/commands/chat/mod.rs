@@ -174,6 +174,12 @@ pub struct ChatActivity {
     approval: bool,
     /// Background subagents keep the agent working after its turn ends.
     background_agents: bool,
+    /// Other background work, such as commands, still runs after the turn ends.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    background_work: bool,
+    /// When the usage limit that ended the turn renews, in unix seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit_resets_at: Option<i64>,
     /// The current turn reported an agent error.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     has_error: bool,
@@ -259,6 +265,8 @@ impl Shared {
             waiting: self.waiting(),
             approval: self.awaiting_approval(),
             background_agents: self.snapshot.background_agents,
+            background_work: self.snapshot.background_work,
+            limit_resets_at: self.snapshot.limit_resets_at(),
             has_error: self.snapshot.has_error(),
             idle_compaction: self.idle_compacting,
         }
@@ -391,6 +399,11 @@ impl Shared {
         if let Some(background_agents) = out.background_agents {
             let before = self.activity();
             self.snapshot.background_agents = background_agents;
+            self.notify_change(before, notify);
+        }
+        if let Some(background_work) = out.background_work {
+            let before = self.activity();
+            self.snapshot.background_work = background_work;
             self.notify_change(before, notify);
         }
         if let Some(result) = out.history_result {
@@ -864,6 +877,8 @@ impl ChatSession {
             waiting: false,
             approval: false,
             background_agents: false,
+            background_work: false,
+            limit_resets_at: None,
             has_error: false,
             idle_compaction: false,
         });
@@ -2459,11 +2474,21 @@ pub(crate) mod tests {
         let info = serde_json::to_value(shared.activity()).unwrap();
         assert_eq!(info["hasError"], true);
         assert_eq!(info["status"]["kind"], "idle");
+        assert!(info.get("limitResetsAt").is_none());
+
+        let mut out = ProviderOutput::default();
+        out.upsert(
+            ChatItem::new("limit", ItemKind::Error, "Usage limit reached")
+                .with_limit_resets_at(Some(1_790_900_000)),
+        );
+        shared.commit(out, &drop, &notify);
+        let info = serde_json::to_value(shared.activity()).unwrap();
+        assert_eq!(info["limitResetsAt"], 1_790_900_000);
 
         let mut out = ProviderOutput::default();
         out.upsert(ChatItem::new("user", ItemKind::User, "Try again"));
         shared.commit(out, &drop, &notify);
-        assert_eq!(*notified.lock().unwrap(), [true, false]);
+        assert_eq!(*notified.lock().unwrap(), [true, true, false]);
     }
 
     #[test]

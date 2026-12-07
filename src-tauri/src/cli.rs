@@ -729,11 +729,18 @@ fn agent_event_cwd(payload: &Value) -> Option<String> {
 }
 
 /// Which hook fired, where it matters: a submitted prompt answers any pending question, a
-/// permission request waits for an approval rather than an answer, and Codex's
-/// `request_user_input_async` asks without blocking, so its turn still ends with `Stop`.
+/// permission request waits for an approval rather than an answer, Codex's
+/// `request_user_input_async` asks without blocking, so its turn still ends with `Stop`, a turn
+/// can stop on the usage limit, or leave background work that may wake the agent later.
 fn agent_event_kind(payload: &Value) -> Map<String, Value> {
     let mut kind = Map::new();
     match payload["hook_event_name"].as_str() {
+        Some("Stop") if !subagent_running(payload) && background_pending(payload) => {
+            kind.insert("background".into(), json!(true));
+        }
+        Some("StopFailure") if payload["error"] == "rate_limit" => {
+            kind.insert("limited".into(), json!(true));
+        }
         Some("UserPromptSubmit") => {
             kind.insert("prompt".into(), json!(true));
         }
@@ -755,15 +762,31 @@ fn agent_event_kind(payload: &Value) -> Map<String, Value> {
     kind
 }
 
-/// Claude fires `Stop` while background subagents still run, and again once they report back, so
-/// the turn only counts as done when none is left running.
-fn agent_event_state(requested: &str, payload: &Value) -> String {
-    let subagent_running = payload["background_tasks"]
+fn background_tasks(payload: &Value) -> impl Iterator<Item = &Value> {
+    payload["background_tasks"].as_array().into_iter().flatten()
+}
+
+fn subagent_running(payload: &Value) -> bool {
+    background_tasks(payload).any(|task| task["type"] == "subagent" && task["status"] == "running")
+}
+
+/// Background commands, monitors or scheduled wakeups may wake the agent later, or never, as a
+/// server does; either way the turn's work is not finished.
+fn background_pending(payload: &Value) -> bool {
+    let scheduled = payload["session_crons"]
         .as_array()
-        .into_iter()
-        .flatten()
-        .any(|task| task["type"] == "subagent" && task["status"] == "running");
-    if requested == "done" && subagent_running {
+        .is_some_and(|crons| !crons.is_empty());
+    scheduled
+        || background_tasks(payload).any(|task| {
+            task["type"] != "subagent"
+                && matches!(task["status"].as_str(), Some("running" | "pending"))
+        })
+}
+
+/// Claude fires `Stop` while background work still runs, and again once subagents report back or
+/// a command wakes it, so the turn only counts as done when nothing is left in flight.
+fn agent_event_state(requested: &str, payload: &Value) -> String {
+    if requested == "done" && (subagent_running(payload) || background_pending(payload)) {
         "working".into()
     } else {
         requested.into()
@@ -1047,10 +1070,40 @@ mod tests {
             json!({ "hook_event_name": "PreToolUse", "tool_name": "request_user_input" }),
             json!({ "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion" }),
             json!({ "hook_event_name": "Stop" }),
+            json!({ "hook_event_name": "StopFailure", "error": "billing_error" }),
             Value::Null,
         ] {
             assert!(agent_event_kind(&payload).is_empty(), "{payload}");
         }
+    }
+
+    #[test]
+    fn a_stop_on_the_usage_limit_is_limited() {
+        let payload = json!({ "hook_event_name": "StopFailure", "error": "rate_limit" });
+        assert_eq!(agent_event_kind(&payload)["limited"], true);
+        assert_eq!(agent_event_state("done", &payload), "done");
+    }
+
+    #[test]
+    fn stop_with_background_work_keeps_the_agent_working_in_the_background() {
+        let shell = json!({ "hook_event_name": "Stop", "background_tasks": [
+            { "id": "b1", "type": "shell", "status": "running" }
+        ] });
+        let scheduled = json!({ "hook_event_name": "Stop", "session_crons": [{ "id": "c1" }] });
+        for payload in [&shell, &scheduled] {
+            assert_eq!(agent_event_state("done", payload), "working", "{payload}");
+            assert_eq!(agent_event_kind(payload)["background"], true, "{payload}");
+        }
+        let with_subagent = json!({ "hook_event_name": "Stop", "background_tasks": [
+            { "id": "b1", "type": "shell", "status": "running" },
+            { "id": "a1", "type": "subagent", "status": "running" }
+        ] });
+        assert!(agent_event_kind(&with_subagent).is_empty());
+        let finished = json!({ "hook_event_name": "Stop", "session_crons": [], "background_tasks": [
+            { "id": "b1", "type": "shell", "status": "completed" }
+        ] });
+        assert_eq!(agent_event_state("done", &finished), "done");
+        assert!(agent_event_kind(&finished).is_empty());
     }
 
     #[test]
@@ -1063,7 +1116,7 @@ mod tests {
         for payload in [
             json!({ "background_tasks": [] }),
             json!({ "background_tasks": [{ "type": "subagent", "status": "completed" }] }),
-            json!({ "background_tasks": [{ "type": "shell", "status": "running" }] }),
+            json!({ "background_tasks": [{ "type": "shell", "status": "completed" }] }),
             Value::Null,
         ] {
             assert_eq!(agent_event_state("done", &payload), "done", "{payload}");

@@ -2,9 +2,12 @@ import { INDICATOR_LABELS, TaskIndicator } from "../../services/agentActivity";
 
 const INDICATOR_CLASSES: Record<TaskIndicator, string> = {
   error: "bg-danger",
+  limited: "bg-warning",
   approval: "bg-warning",
   input: "bg-warning",
+  preparing: "bg-accent motion-pulse-steps",
   working: "bg-success motion-pulse-steps",
+  background: "bg-success motion-pulse-steps",
   idle: "bg-success",
   ended: "bg-text-muted",
 };

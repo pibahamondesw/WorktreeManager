@@ -361,6 +361,31 @@ it("marks a tab whose agent needs input or an approval", async () => {
     backgroundAgents: false,
   });
   expect(await screen.findByTitle("Agent needs your approval")).toBeInTheDocument();
+  emit("chat-status", {
+    sessionId: "s",
+    taskId: "t1",
+    agent: "codex",
+    tab: "a1",
+    origin: "user",
+    status: { kind: "idle" },
+    waiting: false,
+    backgroundAgents: false,
+    backgroundWork: true,
+  });
+  expect(await screen.findByTitle("Agent waiting on background work")).toBeInTheDocument();
+  emit("chat-status", {
+    sessionId: "s",
+    taskId: "t1",
+    agent: "codex",
+    tab: "a1",
+    origin: "user",
+    status: { kind: "idle" },
+    waiting: false,
+    backgroundAgents: false,
+    hasError: true,
+    limitResetsAt: 1_790_900_000,
+  });
+  expect(await screen.findByTitle("Agent reached its usage limit")).toBeInTheDocument();
 });
 
 it("falls back to the main tab when the tabs cannot be read", async () => {

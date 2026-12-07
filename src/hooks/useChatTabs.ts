@@ -10,7 +10,7 @@ import {
   onChatStatus,
   onChatTabs,
 } from "../services/chat";
-import { TaskIndicator } from "../services/agentActivity";
+import { isChatInBackground, isChatWorking, TaskIndicator } from "../services/agentActivity";
 
 interface ChatTabTitles {
   /** Conversation titles by `agent:conversation`. */
@@ -24,10 +24,11 @@ const conversationKey = (agent: AgentId, conversation: string) => `${agent}:${co
 /** What a tab's dot shows: only states that ask for a look, not an idle chat. */
 export function tabIndicator(chat: ChatInfo | undefined): TaskIndicator | null {
   if (!chat) return null;
+  if (chat.hasError && chat.limitResetsAt !== undefined) return "limited";
   if (chat.hasError || chat.status.kind === "failed") return "error";
   if (chat.waiting) return chat.approval ? "approval" : "input";
-  if (chat.status.kind === "busy" || (chat.status.kind === "idle" && chat.backgroundAgents))
-    return "working";
+  if (isChatInBackground(chat)) return "background";
+  if (isChatWorking(chat)) return "working";
   return null;
 }
 

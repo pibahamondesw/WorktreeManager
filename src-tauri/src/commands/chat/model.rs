@@ -579,6 +579,9 @@ pub struct ChatSnapshot {
     pub retry: Option<ApiRetry>,
     #[serde(skip)]
     pub background_agents: bool,
+    /// Background work other than subagents still runs, which may wake the agent or never end.
+    #[serde(skip)]
+    pub background_work: bool,
     /// The last turn was stopped before it finished.
     #[serde(skip)]
     pub interrupted: bool,
@@ -597,12 +600,13 @@ impl ChatSnapshot {
             controls: ChatControls::default(),
             retry: None,
             background_agents: false,
+            background_work: false,
             interrupted: false,
         }
     }
 
     /// Only agent errors since the latest prompt count; tool failures stay in their own items.
-    pub fn has_error(&self) -> bool {
+    fn turn_error(&self) -> Option<&ChatItem> {
         self.items
             .iter()
             .rev()
@@ -613,7 +617,16 @@ impl ChatSnapshot {
                     ItemKind::User | ItemKind::Error | ItemKind::Handoff
                 )
             })
-            .is_some_and(|item| item.kind == ItemKind::Error)
+            .filter(|item| item.kind == ItemKind::Error)
+    }
+
+    pub fn has_error(&self) -> bool {
+        self.turn_error().is_some()
+    }
+
+    /// When the usage limit that ended the current turn renews, if one did.
+    pub fn limit_resets_at(&self) -> Option<i64> {
+        self.turn_error()?.limit_resets_at
     }
 
     /// Mirror of `applyChatEvent` in the webview; keep the two in step.
@@ -693,6 +706,8 @@ pub struct ProviderOutput {
     pub interrupted: bool,
     /// Whether background subagents keep the session working after its turn ends.
     pub background_agents: Option<bool>,
+    /// Whether background work other than subagents runs, which doesn't keep the turn going.
+    pub background_work: Option<bool>,
     pub denials: Vec<PermissionDenial>,
     /// Items the agent's own history drops, which the app keeps with the conversation.
     pub kept: Vec<String>,

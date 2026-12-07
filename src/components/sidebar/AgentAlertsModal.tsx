@@ -127,9 +127,10 @@ export function AgentAlertSettingsPanel({
       <div className="space-y-2">
         <p className="text-sm text-text-secondary">
           Global hooks tell WorktreeManager when an agent starts working, needs your input or
-          finishes in embedded terminals and editors, Cursor and external terminals. Embedded chats
-          report it on their own. Subagent activity is ignored. Alerts require WorktreeManager to be
-          running. Your other hooks are kept as they are.
+          approval, finishes or reaches its usage limit in embedded terminals and editors, Cursor
+          and external terminals. Embedded chats report it on their own. Subagent activity is
+          ignored. Alerts require WorktreeManager to be running. Your other hooks are kept as they
+          are.
         </p>
         {alertHookAgents(catalog).map(({ id, label }) => {
           const state = hooks?.[id];

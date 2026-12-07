@@ -97,6 +97,7 @@ impl LiveSink {
             controls: snapshot.controls.clone(),
             retry: snapshot.retry.clone(),
             background_agents: snapshot.background_agents,
+            background_work: snapshot.background_work,
             interrupted: snapshot.interrupted,
         }
     }
