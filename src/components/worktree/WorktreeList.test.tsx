@@ -691,3 +691,32 @@ it("shows persistence errors from changing the automatic moves", async () => {
   fireEvent.click(screen.getByText("auto shelve first"));
   expect(await screen.findByText("Error: Could not save changes")).toBeInTheDocument();
 });
+
+function keyboardShortcuts() {
+  return vi.mocked(useWorktreeListKeyboardShortcuts).mock.lastCall![0];
+}
+
+it("keeps the selection on the chosen task when another task leaves the list", () => {
+  const { setTasks } = fixture();
+  act(() => keyboardShortcuts().jumpToIndex(1));
+  setTasks(TASKS.filter((task) => task.id !== "first"));
+  expect(screen.getByText("second")).toHaveAttribute("data-selected", "true");
+  expect(keyboardShortcuts().selectedTask?.id).toBe("second");
+});
+
+it("moves the selection from the chosen task after the list reorders", () => {
+  const { setTasks } = fixture();
+  act(() => keyboardShortcuts().jumpToIndex(0));
+  setTasks([{ ...TASKS[2], pinOrder: -1 }, TASKS[0], TASKS[1]]);
+  act(() => keyboardShortcuts().setSelectedIndex((index) => index + 1));
+  expect(keyboardShortcuts().selectedTask?.id).toBe("second");
+});
+
+it("clears the selection when the chosen task leaves the list", () => {
+  const { setTasks } = fixture();
+  act(() => keyboardShortcuts().jumpToIndex(1));
+  setTasks(TASKS.filter((task) => task.id !== "second"));
+  setTasks(TASKS);
+  expect(screen.getByText("second")).not.toHaveAttribute("data-selected");
+  expect(keyboardShortcuts().selectedTask).toBeNull();
+});

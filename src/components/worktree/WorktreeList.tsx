@@ -8,6 +8,7 @@ import type { AutoShelveSettings } from "../../services/taskShelf";
 import { matchesProject } from "../../search/projects";
 import {
   ReactNode,
+  SetStateAction,
   useCallback,
   useState,
   useEffect,
@@ -280,6 +281,13 @@ export function WorktreeList({
     () => navigableTasks(shownTasks, expandedSections, now),
     [shownTasks, expandedSections, now]
   );
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const selectedIndex = tasks.findIndex((task) => task.id === selectedTaskId);
+  if (selectedTaskId !== null && selectedIndex === -1) setSelectedTaskId(null);
+  const setSelectedIndex = (index: SetStateAction<number>) => {
+    const next = typeof index === "function" ? index(selectedIndex) : index;
+    setSelectedTaskId(tasks[next]?.id ?? null);
+  };
   const sectionCount = (section: TaskSection) =>
     shownTasks.filter((task) => taskSection(task, now) === section).length;
   const toggleSection = (section: CollapsibleSection) => {
@@ -288,17 +296,17 @@ export function WorktreeList({
       if (!next.delete(section)) next.add(section);
       return next;
     });
-    setSelectedIndex(-1);
+    setSelectedTaskId(null);
     setDeleteRequested(false);
   };
   const changeShowAutomationTasks = (show: boolean) => {
     chooseShowAutomationTasks(show);
-    setSelectedIndex(-1);
+    setSelectedTaskId(null);
     setDeleteRequested(false);
   };
   const changeProject = (value: string) => {
     setProjectFilter({ workspaceId: workspace?.id, value });
-    setSelectedIndex(-1);
+    setSelectedTaskId(null);
     setDeleteRequested(false);
   };
   const [linkTaskId, setLinkTaskId] = useState<string | null>(null);
@@ -306,7 +314,6 @@ export function WorktreeList({
   const [snoozeTaskId, setSnoozeTaskId] = useState<string | null>(null);
   const snoozeTask = shownTasks.find((task) => task.id === snoozeTaskId);
   const [showNew, setShowNew] = useState(false);
-  const [selectedIndex, setSelectedIndex] = useState(-1);
   const [deleteRequested, setDeleteRequested] = useState(false);
   const [revealNonce, setRevealNonce] = useState(0);
   const [allExits, setExits] = useState<Exits>(new Map());
@@ -319,7 +326,7 @@ export function WorktreeList({
   const { ring, ringTask, clearRing } = useRevealRing();
   const reorder = useMouseReorder((source, target) => {
     void onPinnedTasksReordered(source, target)
-      .then(() => setSelectedIndex(-1))
+      .then(() => setSelectedTaskId(null))
       .catch((error) => showToast(String(error)));
   });
   const listRef = useRef<HTMLDivElement>(null);
@@ -346,7 +353,7 @@ export function WorktreeList({
   }, [requestNewTask, onRequestNewTaskHandled]);
 
   useEffect(() => {
-    setSelectedIndex(-1);
+    setSelectedTaskId(null);
   }, [workspace?.id]);
 
   // Declared after the reset above so a reveal wins when a workspace switch lands in the
@@ -355,24 +362,19 @@ export function WorktreeList({
     if (!revealTaskId) return;
     const task = shownTasks.find((t) => t.id === revealTaskId);
     if (!task) return;
-    const showAutomation = showAutomationTasks || !!task.automationId;
     const expanded = withSectionOf(expandedSections, task, now);
     setProjectFilter({ workspaceId: workspace?.id, value: "" });
     if (task.automationId) revealAutomationTasks();
     setExpandedSections(expanded);
-    setSelectedIndex(
-      navigableTasks(listedTasks(allTasks, showAutomation), expanded, now).indexOf(task)
-    );
+    setSelectedTaskId(task.id);
     setRevealNonce((n) => n + 1);
     if (!openedTask) ringTask(revealTaskId);
     onRevealHandled();
   }, [
     revealTaskId,
     shownTasks,
-    allTasks,
     expandedSections,
     now,
-    showAutomationTasks,
     revealAutomationTasks,
     onRevealHandled,
     openedTask,
@@ -407,8 +409,7 @@ export function WorktreeList({
     return () => clearTimeout(timer);
   }, [selectedIndex, revealNonce, tasks, workspaceSwitching]);
 
-  const selectableTask =
-    selectedIndex >= 0 && selectedIndex < tasks.length ? tasks[selectedIndex] : null;
+  const selectableTask = selectedIndex >= 0 ? tasks[selectedIndex] : null;
   const selectedTask = selectableTask && !exits.has(selectableTask.id) ? selectableTask : null;
 
   const deleteTask: typeof onTaskDeleted = async (id, options) => {
@@ -439,14 +440,11 @@ export function WorktreeList({
 
   const handleCloseTask = () => {
     if (openTask) {
-      const showAutomation = showAutomationTasks || !!openTask.automationId;
       const expanded = withSectionOf(expandedSections, openTask, now);
       setProjectFilter({ workspaceId: workspace?.id, value: "" });
       if (openTask.automationId) revealAutomationTasks();
       setExpandedSections(expanded);
-      setSelectedIndex(
-        navigableTasks(listedTasks(allTasks, showAutomation), expanded, now).indexOf(openTask)
-      );
+      setSelectedTaskId(openTask.id);
       setRevealNonce((n) => n + 1);
     }
     onCloseTask();
@@ -510,19 +508,19 @@ export function WorktreeList({
       togglePin: (task) => {
         void latest.current
           .onTaskPinned(task.id, task.pinOrder === undefined)
-          .then(() => setSelectedIndex(-1))
+          .then(() => setSelectedTaskId(null))
           .catch((error) => latest.current.showToast(String(error)));
       },
       toggleShelved: (task) => {
         void latest.current
           .onTaskShelved(task.id, task.shelvedAt === undefined)
-          .then(() => setSelectedIndex(-1))
+          .then(() => setSelectedTaskId(null))
           .catch((error) => latest.current.showToast(String(error)));
       },
       snooze: (task, until) => {
         void latest.current
           .onTaskSnoozed(task.id, until)
-          .then(() => setSelectedIndex(-1))
+          .then(() => setSelectedTaskId(null))
           .catch((error) => latest.current.showToast(String(error)));
       },
       pickSnoozeDate: (task) => setSnoozeTaskId(task.id),
