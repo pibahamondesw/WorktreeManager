@@ -22,7 +22,8 @@ type ChatItemKind =
   | "review"
   | "handoff"
   | "agent"
-  | "question";
+  | "question"
+  | "turnSummary";
 
 export interface AskedQuestion {
   header: string;
@@ -43,6 +44,8 @@ export interface ChatItem {
   status?: string;
   checkpoint?: string;
   durationMs?: number;
+  /** Estimated at API list prices. */
+  costUsd?: number;
   /** Carried from this agent's conversation; read-only here. */
   origin?: AgentId;
   /** The subagent run (an `agent` item's id) this item is a step of. */

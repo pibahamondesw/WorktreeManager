@@ -875,6 +875,10 @@ impl CodexProvider {
                 if let Some(marker) = interrupted_marker(&params["turn"]) {
                     out.upsert(marker);
                 }
+                let duration_ms = params["turn"]["durationMs"].as_u64();
+                if let Some(summary) = ChatItem::turn_summary(duration_ms, None) {
+                    out.upsert(summary);
+                }
                 out.status(ChatStatus::Idle);
                 self.steered_echoes = 0;
                 self.run_next_queued(out);
@@ -2708,6 +2712,30 @@ mod tests {
         );
         assert!(snapshot.item(&first).is_none());
         assert_eq!(snapshot.status, ChatStatus::Busy);
+    }
+
+    #[test]
+    fn a_finished_turn_ends_with_its_duration() {
+        let (mut provider, mut snapshot) = busy();
+        feed(
+            &mut provider,
+            &mut snapshot,
+            json!({ "method": "turn/completed", "params": { "threadId": "th1", "turn": { "id": "t1", "status": "completed", "durationMs": 4200 } } }),
+        );
+        let summary = snapshot.items.last().unwrap();
+        assert_eq!(summary.kind, ItemKind::TurnSummary);
+        assert_eq!(summary.duration_ms, Some(4200));
+        assert_eq!(summary.cost_usd, None);
+    }
+
+    #[test]
+    fn a_turn_without_duration_adds_no_summary() {
+        let (mut provider, mut snapshot) = busy();
+        feed(&mut provider, &mut snapshot, turn_completed());
+        assert!(snapshot
+            .items
+            .iter()
+            .all(|item| item.kind != ItemKind::TurnSummary));
     }
 
     fn turn_completed() -> Value {

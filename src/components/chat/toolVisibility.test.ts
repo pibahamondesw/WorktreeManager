@@ -137,3 +137,13 @@ it("keeps a subagent launch apart from other commands and always shows it", () =
   for (const visibility of ["hideSuccessful", "hideAll", "zen"] as const)
     expect(rowIds(visibleRows(rows, visibility, false))).toContain("launch");
 });
+
+it("keeps each turn's summary in zen", () => {
+  const rows = chatEntries([
+    item("u", "user"),
+    item("c", "command", { status: "completed" }),
+    item("r", "assistant"),
+    item("s", "turnSummary", { durationMs: 1_000 }),
+  ]);
+  expect(rowIds(visibleRows(rows, "zen", false))).toEqual(["u", "r", "s"]);
+});

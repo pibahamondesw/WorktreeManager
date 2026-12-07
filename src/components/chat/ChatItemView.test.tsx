@@ -587,3 +587,22 @@ it("counts a subagent's time while it runs", () => {
   rerender(<ChatItemView item={{ ...item, status: "completed" }} />);
   expect(card).not.toHaveTextContent("0s");
 });
+
+it("ends a turn with how long it took and its estimated cost", () => {
+  render(
+    <ChatItemView
+      item={{ id: "s", kind: "turnSummary", text: "", durationMs: 83_000, costUsd: 0.456 }}
+    />
+  );
+  expect(screen.getByText("Worked for 1m 23s")).toBeInTheDocument();
+  expect(screen.getByTitle("Estimated at API list prices")).toHaveTextContent("~$0.46");
+});
+
+it("shows only what the turn summary has", () => {
+  const { container, rerender } = render(
+    <ChatItemView item={{ id: "s", kind: "turnSummary", text: "", durationMs: 4_000 }} />
+  );
+  expect(container).toHaveTextContent(/^Worked for 4s$/);
+  rerender(<ChatItemView item={{ id: "s", kind: "turnSummary", text: "", costUsd: 0.004 }} />);
+  expect(container).toHaveTextContent(/^~<\$0.01$/);
+});
