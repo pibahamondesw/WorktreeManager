@@ -131,6 +131,12 @@ function sessionStatus(status: ChatStatus): SessionStatus {
   return { kind: "running" };
 }
 
+/** The turn's last item before its summary, which closes the turn below its changes. */
+function lastBeforeSummary(items: ChatItem[], end: number) {
+  while (end > 0 && items[end].kind === "turnSummary") end--;
+  return end;
+}
+
 /** Maps the last item of each turn to that turn, so its change summary renders right after it. */
 function turnEnds(items: ChatItem[], changes: ChatChanges | null) {
   const turnOf = new Map<string, number>();
@@ -141,10 +147,10 @@ function turnEnds(items: ChatItem[], changes: ChatChanges | null) {
     if (item.kind !== "user") return;
     const turn = turnOf.get(item.id);
     if (turn === current) return;
-    if (current !== undefined) ends.set(index - 1, current);
+    if (current !== undefined) ends.set(lastBeforeSummary(items, index - 1), current);
     current = turn;
   });
-  if (current !== undefined) ends.set(items.length - 1, current);
+  if (current !== undefined) ends.set(lastBeforeSummary(items, items.length - 1), current);
   return ends;
 }
 

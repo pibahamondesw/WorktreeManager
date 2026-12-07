@@ -12,7 +12,13 @@ export const TOOL_VISIBILITY_OPTIONS: { id: ToolVisibility; label: string }[] = 
   { id: "zen", label: "Zen: prompts and final replies" },
 ];
 
-const ALWAYS_SHOWN = new Set<ChatItem["kind"]>(["user", "question", "error", "handoff"]);
+const ALWAYS_SHOWN = new Set<ChatItem["kind"]>([
+  "user",
+  "question",
+  "error",
+  "handoff",
+  "turnSummary",
+]);
 const REPLY_KINDS = new Set<ChatItem["kind"]>(["assistant", "review"]);
 
 export const isFailedStep = (item: ChatItem) =>

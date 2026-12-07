@@ -76,6 +76,7 @@ fn without_detail(item: &ChatItem) -> ChatItem {
         status: item.status.clone(),
         checkpoint: item.checkpoint.clone(),
         duration_ms: item.duration_ms,
+        cost_usd: item.cost_usd,
         origin: item.origin.clone(),
         parent: item.parent.clone(),
         questions: item.questions.clone(),

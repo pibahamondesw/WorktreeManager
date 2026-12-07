@@ -931,6 +931,10 @@ impl ChatProvider for ClaudeProvider {
                     let item = self.error_item(text).with_limit_resets_at(limit_resets_at);
                     out.upsert(item);
                 }
+                let duration_ms = message["duration_ms"].as_u64();
+                if let Some(summary) = ChatItem::turn_summary(duration_ms, turn_cost(&message)) {
+                    out.upsert(summary);
+                }
                 self.control(
                     out,
                     Control::ContextUsage,
@@ -2013,6 +2017,17 @@ fn transcript_user_item(id: &str, text: &str) -> ChatItem {
     }
 }
 
+/// `total_cost_usd` adds up the whole session; each model's usage since the last result is this
+/// turn's alone.
+fn turn_cost(result: &Value) -> Option<f64> {
+    let models = result["model_usage_since_last_result"].as_object()?;
+    let costs: Vec<f64> = models
+        .values()
+        .filter_map(|usage| usage["costUSD"].as_f64())
+        .collect();
+    (!costs.is_empty()).then(|| costs.iter().sum())
+}
+
 /// Claude ends a turn it was interrupted in with an error result that only carries its own
 /// diagnostic; the turn was stopped, not failed.
 fn interrupted_result(result: &Value) -> bool {
@@ -3092,6 +3107,62 @@ mod tests {
         assert!(provider
             .send("next", &[], &mut ProviderOutput::default())
             .is_ok());
+    }
+
+    fn turn_summary(snapshot: &ChatSnapshot) -> Option<&ChatItem> {
+        snapshot
+            .items
+            .iter()
+            .find(|item| item.kind == ItemKind::TurnSummary)
+    }
+
+    #[test]
+    fn a_finished_turn_ends_with_its_duration_and_its_own_cost() {
+        let (mut provider, mut snapshot) = started();
+        sent(&mut provider, &mut snapshot, "go");
+        feed(
+            &mut provider,
+            &mut snapshot,
+            json!({
+                "type": "result", "subtype": "success", "is_error": false,
+                "duration_ms": 1500, "total_cost_usd": 0.9,
+                "model_usage_since_last_result": {
+                    "opus": { "costUSD": 0.25 },
+                    "haiku": { "costUSD": 0.05 },
+                    "other": {},
+                },
+            }),
+        );
+        let summary = snapshot.items.last().unwrap();
+        assert_eq!(summary.kind, ItemKind::TurnSummary);
+        assert_eq!(summary.duration_ms, Some(1500));
+        assert!((summary.cost_usd.unwrap() - 0.3).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_turn_without_its_model_usage_shows_only_its_duration() {
+        let (mut provider, mut snapshot) = started();
+        sent(&mut provider, &mut snapshot, "go");
+        feed(
+            &mut provider,
+            &mut snapshot,
+            json!({ "type": "result", "is_error": false, "duration_ms": 900, "total_cost_usd": 0.9, "model_usage_since_last_result": {} }),
+        );
+        let summary = turn_summary(&snapshot).unwrap();
+        assert_eq!(summary.duration_ms, Some(900));
+        assert_eq!(summary.cost_usd, None);
+    }
+
+    #[test]
+    fn a_result_without_duration_or_cost_adds_no_summary() {
+        let (mut provider, mut snapshot) = started();
+        sent(&mut provider, &mut snapshot, "go");
+        feed(
+            &mut provider,
+            &mut snapshot,
+            json!({ "type": "result", "is_error": false }),
+        );
+        assert!(turn_summary(&snapshot).is_none());
     }
 
     /// What Claude Code 2.1.319 prints after an interrupt cuts a turn waiting on a tool call.

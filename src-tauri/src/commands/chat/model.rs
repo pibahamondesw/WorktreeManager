@@ -47,6 +47,8 @@ pub enum ItemKind {
     Agent,
     /// Questions the agent asked the user, with the answers once given.
     Question,
+    /// What a finished turn took: its `duration_ms` and `cost_usd`.
+    TurnSummary,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -79,6 +81,9 @@ pub struct ChatItem {
     pub checkpoint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    /// Estimated at API list prices.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
     /// The agent whose conversation this item was carried from; read-only in this one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
@@ -145,6 +150,7 @@ impl ChatItem {
             status: None,
             checkpoint: None,
             duration_ms: None,
+            cost_usd: None,
             origin: None,
             parent: None,
             questions: Vec::new(),
@@ -161,6 +167,18 @@ impl ChatItem {
     pub fn with_detail(mut self, detail: Option<String>) -> Self {
         self.detail = detail.filter(|detail| !detail.is_empty());
         self
+    }
+
+    /// None when the agent reported neither how long the turn took nor what it cost.
+    pub fn turn_summary(duration_ms: Option<u64>, cost_usd: Option<f64>) -> Option<Self> {
+        if duration_ms.is_none() && cost_usd.is_none() {
+            return None;
+        }
+        let id = format!("turn-summary-{}", uuid::Uuid::new_v4());
+        let mut item = Self::new(id, ItemKind::TurnSummary, "");
+        item.duration_ms = duration_ms;
+        item.cost_usd = cost_usd;
+        Some(item)
     }
 
     /// Marks where a turn was stopped before it finished.

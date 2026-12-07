@@ -32,7 +32,7 @@ import { formatSize } from "./formatSize";
 import { summarizeWork, toolCategory } from "./toolCategory";
 import { ToolCategoryIcon } from "./ToolCategoryIcon";
 import { LiveElapsed } from "./LiveElapsed";
-import { useForgetRunWhenStopped } from "./runClock";
+import { formatElapsed, useForgetRunWhenStopped } from "./runClock";
 import { isFailedStep } from "./toolVisibility";
 import { launchesOf } from "./subagentLaunches";
 
@@ -617,6 +617,22 @@ function MessageQueueState({
   );
 }
 
+const formatCost = (usd: number) => (usd < 0.01 ? "<$0.01" : `$${usd.toFixed(2)}`);
+
+function TurnSummary({ item }: { item: ChatItem }) {
+  return (
+    <p className="flex gap-1 text-xs text-text-muted select-text">
+      {item.durationMs !== undefined && <span>Worked for {formatElapsed(item.durationMs)}</span>}
+      {item.durationMs !== undefined && item.costUsd !== undefined && (
+        <span aria-hidden="true">·</span>
+      )}
+      {item.costUsd !== undefined && (
+        <span title="Estimated at API list prices">~{formatCost(item.costUsd)}</span>
+      )}
+    </p>
+  );
+}
+
 /** Callbacks must be stable so a row only re-renders when its own item changes. */
 export const ChatItemView = memo(ChatItemContent);
 
@@ -718,6 +734,8 @@ function ChatItemContent({
       return <SubagentCard item={item} steps={steps} />;
     case "question":
       return <QuestionCard item={item} />;
+    case "turnSummary":
+      return <TurnSummary item={item} />;
     case "command": {
       const launches = launchesOf(item);
       if (launches.length === 0) return <Activity item={item} />;

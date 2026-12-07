@@ -1410,6 +1410,47 @@ describe("ChatPane", () => {
     );
   });
 
+  it("closes a turn with its summary below its change summary", async () => {
+    const turn = {
+      before: "b1",
+      after: "a1",
+      files: [
+        {
+          folder: "/wt/a",
+          path: "x.ts",
+          status: "modified",
+          additions: 1,
+          deletions: 1,
+          binary: false,
+        },
+      ],
+    };
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "chat_open")
+        return Promise.resolve(
+          snapshot({
+            items: [
+              { id: "u", kind: "user", text: "Fix the bug" },
+              { id: "a", kind: "assistant", text: "Fixed" },
+              { id: "s", kind: "turnSummary", text: "", durationMs: 2_000 },
+            ],
+          })
+        );
+      if (command === "chat_changes")
+        return Promise.resolve({
+          turns: [{ items: ["u"], changes: turn, branch: null }],
+          conversation: turn,
+        });
+      return Promise.resolve(undefined);
+    });
+    render(<ChatPane taskId="t1" agent="codex" folders={["/wt/a"]} />);
+
+    const card = await screen.findByRole("button", { name: /Review 1 changed file/ });
+    expect(card.compareDocumentPosition(screen.getByText("Worked for 2s"))).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
+  });
+
   it("summarizes each turn per repository and reviews the conversation's changes", async () => {
     const file = (folder: string, path: string, additions: number, deletions: number) => ({
       folder,
