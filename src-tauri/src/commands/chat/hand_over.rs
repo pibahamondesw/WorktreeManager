@@ -180,6 +180,7 @@ impl ChatRegistry {
             }
         };
         self.configure_agent(&session_id, model(request), effort)?;
+        tabs::owner_writes(tab_store(app), &request.task_id, Some(tab));
         self.send(&session_id, &request.message, &[])?;
         Ok((session_id, continued))
     }
@@ -354,6 +355,7 @@ fn named_tab<R: Runtime>(
     let closed = ChatTab {
         id: tab.into(),
         agent: agent.clone(),
+        automation_item: None,
     };
     let reopened = store.reopen(task_id, main_agent, closed)?;
     announce(app, task_id);
@@ -640,6 +642,7 @@ mod tests {
         let open = [ChatTab {
             id: "a1".into(),
             agent: "claude".into(),
+            automation_item: None,
         }];
         assert_eq!(existing_tab(&open, "a1", "claude"), Ok(true));
         assert_eq!(existing_tab(&open, "b2", "claude"), Ok(false));

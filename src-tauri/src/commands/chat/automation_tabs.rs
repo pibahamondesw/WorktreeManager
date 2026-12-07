@@ -1,14 +1,16 @@
 //! The chat tab an item's shared automation conversation is kept in, so the task shows it after
 //! its session ends, the run finishes or the app restarts: the tab that already keeps the
-//! conversation, else the main tab while it has no conversation with messages, else a new tab.
-//! An owner's chat waiting for input in the tab gives way, since the conversation goes on there.
+//! conversation, else the main tab while it has no conversation with messages, else a tab an
+//! ended item of the same automation left and the owner never wrote in, else a new tab. An
+//! owner's chat waiting for input in the tab gives way, since the conversation goes on there or
+//! the owner has nothing in it.
 //! The tab's open lock is held while the session starts, so a pane or a hand-over opening the
 //! same tab finds it taken.
 use tauri::{AppHandle, Runtime};
 
 use super::conversations::ConversationStore;
 use super::headless::HeadlessRequest;
-use super::tabs::{self, announce, tab_store, ChatTab, MAIN_TAB};
+use super::tabs::{self, announce, tab_store, AutomationItem, ChatTab, MAIN_TAB};
 use super::{conversation_store, primary_folder, ChatRegistry, ChatSession, ChatStatus};
 use crate::commands::agents::permission::PermissionPolicy;
 use crate::commands::agents::Agents;
@@ -27,6 +29,26 @@ fn unused(session: &ChatSession) -> bool {
     waiting_for_input(session) && session.shared.lock().unwrap().snapshot.items.is_empty()
 }
 
+/// The automation item whose shared conversation the session carries, and whether an item a tab
+/// was left by has ended.
+pub(crate) struct ItemTab<'a> {
+    pub item: &'a AutomationItem,
+    pub ended: &'a dyn Fn(&AutomationItem) -> bool,
+}
+
+impl ItemTab<'_> {
+    /// An ended item of the same automation left the tab running the agent, and the owner never
+    /// wrote in it.
+    fn may_take(&self, tab: &ChatTab, agent: &str) -> bool {
+        tab.id != MAIN_TAB
+            && tab.agent == agent
+            && tab
+                .automation_item
+                .as_ref()
+                .is_some_and(|left| left.automation == self.item.automation && (self.ended)(left))
+    }
+}
+
 impl ChatRegistry {
     /// Starts an automation session whose conversation the task keeps in one of its chat tabs.
     pub(crate) fn start_in_task_tab<R: Runtime>(
@@ -36,6 +58,7 @@ impl ChatRegistry {
         agent: &str,
         request: HeadlessRequest,
         policy: PermissionPolicy,
+        item_tab: ItemTab,
     ) -> Result<String, String> {
         let store = tab_store(app)?;
         let open = store.list(task_id, Some(agent))?;
@@ -66,7 +89,28 @@ impl ChatRegistry {
             return self.start_automation(app, task_id, agent, main, request, policy);
         }
         drop(main_opening);
-        let tab = store.open(task_id, agent, agent)?;
+        for tab in open.iter().filter(|tab| item_tab.may_take(tab, agent)) {
+            let slot = tabs::slot(agent, Some(&tab.id));
+            let lock = self.open_lock(&(task_id.to_string(), slot.clone()));
+            let _opening = lock.blocking_lock();
+            let still_left = store
+                .list(task_id, None)?
+                .iter()
+                .any(|current| current == tab);
+            if !still_left
+                || self.sessions.lock().unwrap().driven(task_id, &slot)
+                || !self.stop_owner_chat(task_id, &slot, waiting_for_input)
+            {
+                continue;
+            }
+            let taken = Some(tab.id.clone());
+            let started = self.start_automation(app, task_id, agent, taken, request, policy);
+            if let (Ok(_), Some(left)) = (&started, &tab.automation_item) {
+                let _ = store.hand_to_next_item(task_id, &tab.id, left, item_tab.item);
+            }
+            return started;
+        }
+        let tab = store.open_for_automation(task_id, agent, item_tab.item)?;
         announce(app, task_id);
         let lock = self.open_lock(&(task_id.to_string(), tabs::slot(agent, Some(&tab.id))));
         let _opening = lock.blocking_lock();
@@ -168,7 +212,7 @@ mod tests {
 
     use super::super::conversations::Conversation;
     use super::super::hand_over::{chat_hand_over, HandOver};
-    use super::super::tests::{insert_live_session, set_turn};
+    use super::super::tests::{insert_live_session, insert_live_tab_session, set_turn};
     use super::super::{chat_open, OpenMode, AUTOMATION_DRIVES_TAB};
     use super::*;
     use crate::commands::agents::claude::Claude;
@@ -213,6 +257,16 @@ mod tests {
         }
 
         fn start(&self, agent: &str, resume: Option<&str>) -> Result<String, String> {
+            self.start_item(agent, resume, &item("nightly", "i1"), false)
+        }
+
+        fn start_item(
+            &self,
+            agent: &str,
+            resume: Option<&str>,
+            item: &AutomationItem,
+            ended: bool,
+        ) -> Result<String, String> {
             let request = HeadlessRequest {
                 folders: vec![self.cwd()],
                 resume: resume.map(String::from),
@@ -227,6 +281,10 @@ mod tests {
                 agent,
                 request,
                 PermissionPolicy::Interactive,
+                ItemTab {
+                    item,
+                    ended: &|_| ended,
+                },
             )
         }
 
@@ -270,6 +328,32 @@ mod tests {
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join(format!("{conversation}.jsonl")), text).unwrap();
         }
+    }
+
+    fn item(automation: &str, item: &str) -> AutomationItem {
+        AutomationItem {
+            automation: automation.into(),
+            run_id: format!("run-{item}"),
+            item: item.into(),
+        }
+    }
+
+    /// The main tab keeps the owner's conversation, so an item's conversation goes to another tab.
+    fn with_the_main_tab_owned() -> Fixture {
+        let fixture = Fixture::new();
+        fixture.remember("claude", "owned");
+        fixture.write_transcript("owned", r#"{"type":"user","message":{"content":"Hello"}}"#);
+        fixture
+    }
+
+    /// Runs a first item of the automation to its end and returns the tab it left.
+    fn left_by_a_first_item(fixture: &Fixture) -> String {
+        let first = fixture
+            .start_item("claude", None, &item("nightly", "i1"), false)
+            .unwrap();
+        let tab = fixture.tab_of(&first).unwrap();
+        fixture.registry().close(&first);
+        tab
     }
 
     impl Drop for Fixture {
@@ -421,6 +505,90 @@ mod tests {
         assert_eq!(resume_beside_an_owner_chat(&fixture, true), None);
         let sessions = fixture.registry().sessions.lock().unwrap();
         assert!(sessions.primary("task", "claude").is_some());
+    }
+
+    #[test]
+    fn a_later_item_takes_over_the_tab_an_ended_item_of_its_automation_left() {
+        let fixture = with_the_main_tab_owned();
+        let tab = left_by_a_first_item(&fixture);
+        let later = item("nightly", "i2");
+        let session_id = fixture.start_item("claude", None, &later, true).unwrap();
+
+        assert_eq!(fixture.tab_of(&session_id), Some(tab));
+        let tabs = fixture.tabs();
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(tabs[1].automation_item, Some(later));
+        assert_eq!(
+            fixture.remembered(&tabs::slot("claude", Some(&tabs[1].id))),
+            fixture.registry().conversation(&session_id)
+        );
+    }
+
+    #[test]
+    fn an_owner_chat_waiting_in_the_left_tab_gives_way() {
+        let fixture = with_the_main_tab_owned();
+        let tab = left_by_a_first_item(&fixture);
+        let slot = tabs::slot("claude", Some(&tab));
+        insert_live_tab_session(fixture.registry(), "task", "claude", Some(&tab), None);
+        let session_id = fixture
+            .start_item("claude", None, &item("nightly", "i2"), true)
+            .unwrap();
+
+        assert_eq!(fixture.tab_of(&session_id), Some(tab));
+        let sessions = fixture.registry().sessions.lock().unwrap();
+        assert!(sessions.primary("task", &slot).is_none());
+    }
+
+    #[test]
+    fn a_tab_whose_item_has_not_ended_is_not_taken_over() {
+        let fixture = with_the_main_tab_owned();
+        let tab = left_by_a_first_item(&fixture);
+        let session_id = fixture
+            .start_item("claude", None, &item("nightly", "i2"), false)
+            .unwrap();
+
+        assert_ne!(fixture.tab_of(&session_id), Some(tab));
+        assert_eq!(fixture.tabs().len(), 3);
+    }
+
+    #[test]
+    fn a_tab_another_automation_left_is_not_taken_over() {
+        let fixture = with_the_main_tab_owned();
+        let tab = left_by_a_first_item(&fixture);
+        let session_id = fixture
+            .start_item("claude", None, &item("weekly", "i2"), true)
+            .unwrap();
+
+        assert_ne!(fixture.tab_of(&session_id), Some(tab));
+    }
+
+    #[test]
+    fn a_tab_the_owner_wrote_in_is_not_taken_over() {
+        let fixture = with_the_main_tab_owned();
+        let tab = left_by_a_first_item(&fixture);
+        tabs::owner_writes(tab_store(fixture.app.handle()), "task", Some(&tab));
+        let session_id = fixture
+            .start_item("claude", None, &item("nightly", "i2"), true)
+            .unwrap();
+
+        assert_ne!(fixture.tab_of(&session_id), Some(tab));
+        assert_eq!(fixture.tabs()[1].automation_item, None);
+    }
+
+    #[test]
+    fn a_left_tab_in_use_is_not_taken_over() {
+        let fixture = with_the_main_tab_owned();
+        let tab = left_by_a_first_item(&fixture);
+        let slot = tabs::slot("claude", Some(&tab));
+        insert_live_tab_session(fixture.registry(), "task", "claude", Some(&tab), None);
+        set_turn(fixture.registry(), "task", &slot, true);
+        let session_id = fixture
+            .start_item("claude", None, &item("nightly", "i2"), true)
+            .unwrap();
+
+        assert_ne!(fixture.tab_of(&session_id), Some(tab));
+        let sessions = fixture.registry().sessions.lock().unwrap();
+        assert!(sessions.primary("task", &slot).is_some());
     }
 
     #[test]

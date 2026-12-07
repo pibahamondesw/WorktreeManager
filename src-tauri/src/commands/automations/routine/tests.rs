@@ -717,7 +717,12 @@ fn steps_share_a_session_unless_they_ask_for_a_fresh_one() {
     let item = &run.items[0].id;
     assert_eq!(started[0].name, *item);
     assert_eq!(started[1].name, format!("{item} · review"));
-    assert!(started[0].task_tab && !started[1].task_tab);
+    let shared = started[0].task_tab.as_ref().unwrap();
+    assert_eq!(
+        (shared.run_id.as_str(), shared.item.as_str()),
+        (run.id.as_str(), item.as_str())
+    );
+    assert!(started[1].task_tab.is_none());
     let prompt = &harness.prompts()[0];
     assert!(prompt.starts_with(&format!(
         "Use the fix-it skill.\n\n{INSTRUCTIONS}\n\nFix the first one."

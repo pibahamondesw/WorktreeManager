@@ -58,6 +58,7 @@ use super::store::RunStore;
 use super::wait::Watchers;
 use super::watchers::{self, CliWatchForge};
 use crate::commands::agents::permission::{Grant, UnattendedMode};
+use crate::commands::chat::tabs::AutomationItem;
 use crate::commands::chat::{truncate_to, SettledRequest, TurnEnd};
 pub(super) use app::{resolved as resolved_task, task_of};
 use commands::{Item, TaskCommands};
@@ -166,8 +167,8 @@ pub struct SessionLaunch {
     pub env: Vec<(String, String)>,
     /// What a new conversation is called, for the owner to find the item's sessions.
     pub name: String,
-    /// The task keeps the conversation in one of its chat tabs, as it does the item's shared one.
-    pub task_tab: bool,
+    /// The item whose shared conversation the task keeps in one of its chat tabs, if it does.
+    pub task_tab: Option<AutomationItem>,
 }
 
 /// Task operations, run with the same validation and persistence as the UI and the CLI.
@@ -1003,7 +1004,11 @@ impl<'a> ItemSteps<'a> {
                 self.worked_item(),
                 step.fresh_session.then_some(request.step.id.as_str()),
             ),
-            task_tab: !step.fresh_session,
+            task_tab: (!step.fresh_session).then(|| AutomationItem {
+                automation: self.request.automation.clone(),
+                run_id: self.request.run_id.clone(),
+                item: request.item.to_string(),
+            }),
         };
         let session_id = match self.session_for(request, step, &workplace, launch) {
             Ok(session_id) => session_id,

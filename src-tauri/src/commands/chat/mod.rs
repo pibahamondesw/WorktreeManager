@@ -44,6 +44,7 @@ pub mod tabs;
 mod turns;
 mod window;
 
+pub(crate) use automation_tabs::ItemTab;
 pub(crate) use conversations::ConversationFork;
 pub(crate) use headless::{HeadlessRequest, SettledRequest, TurnEnd};
 pub use interrupted::record_interrupted_sessions;
@@ -1552,6 +1553,7 @@ pub fn chat_send<R: Runtime>(
     tab: Option<String>,
 ) -> Result<(), String> {
     let images = images.unwrap_or_default();
+    tabs::owner_writes(tabs::tab_store(&app), &task_id, tab.as_deref());
     registry.with_session(&task_id, &tabs::slot(&agent, tab.as_deref()), |session| {
         session.send(&text, &images)
     })?;
@@ -1580,26 +1582,30 @@ pub fn chat_configure<R: Runtime>(
 }
 
 #[tauri::command(async)]
-pub fn chat_compact(
+pub fn chat_compact<R: Runtime>(
+    app: AppHandle<R>,
     registry: State<'_, ChatRegistry>,
     task_id: String,
     agent: String,
     tab: Option<String>,
     instructions: Option<String>,
 ) -> Result<(), String> {
+    tabs::owner_writes(tabs::tab_store(&app), &task_id, tab.as_deref());
     registry.with_session(&task_id, &tabs::slot(&agent, tab.as_deref()), |session| {
         session.with_provider(|provider, _, out| provider.compact(instructions.as_deref(), out))
     })
 }
 
 #[tauri::command(async)]
-pub fn chat_review(
+pub fn chat_review<R: Runtime>(
+    app: AppHandle<R>,
     registry: State<'_, ChatRegistry>,
     task_id: String,
     agent: String,
     target: ReviewTarget,
     tab: Option<String>,
 ) -> Result<(), String> {
+    tabs::owner_writes(tabs::tab_store(&app), &task_id, tab.as_deref());
     registry.with_session(&task_id, &tabs::slot(&agent, tab.as_deref()), |session| {
         session.with_provider(|provider, _, out| provider.review(&target, out))
     })
@@ -2079,6 +2085,16 @@ pub(crate) mod tests {
         agent: &str,
         conversation: Option<&str>,
     ) {
+        insert_live_tab_session(registry, task_id, agent, None, conversation);
+    }
+
+    pub(crate) fn insert_live_tab_session(
+        registry: &ChatRegistry,
+        task_id: &str,
+        agent: &str,
+        tab: Option<&str>,
+        conversation: Option<&str>,
+    ) {
         let session = spawn("sleep 60", Arc::default(), Arc::default());
         {
             let turns = &mut session.shared.lock().unwrap().turns;
@@ -2089,17 +2105,13 @@ pub(crate) mod tests {
                 None => *turns = Default::default(),
             }
         }
+        let slot = tabs::slot(agent, tab);
         registry.sessions.lock().unwrap().insert(
-            format!("{task_id}:{agent}"),
-            ChatOwner {
-                task_id: task_id.into(),
-                agent: agent.into(),
-                tab: None,
-                origin: ChatOrigin::User,
-            },
+            format!("{task_id}:{slot}"),
+            ChatOwner::user(task_id, agent, tab),
             session,
         );
-        set_turn(registry, task_id, agent, false);
+        set_turn(registry, task_id, &slot, false);
     }
 
     pub(crate) fn set_turn(registry: &ChatRegistry, task_id: &str, agent: &str, in_progress: bool) {

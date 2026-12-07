@@ -112,7 +112,7 @@ fn chat_sessions_run_turns_of_a_headless_agent_with_the_step_settings() {
         resume: None,
         env: vec![("TEST_ENV_NUMBER".into(), "13".into())],
         name: "Fix the parser · review".into(),
-        task_tab: false,
+        task_tab: None,
     };
 
     let session_id = sessions.start(&task, &launch).unwrap();
@@ -182,7 +182,7 @@ fn chat_sessions_hold_result_steps_to_their_schema_and_resume_conversations() {
         resume: Some("c1".into()),
         env: Vec::new(),
         name: "Fix the parser".into(),
-        task_tab: false,
+        task_tab: None,
     };
     let task = worktree_task(&scratch);
     let transcripts = scratch.0.join(".claude/projects/elsewhere");
@@ -233,7 +233,11 @@ fn chat_sessions_keep_the_shared_conversation_in_a_task_tab() {
         resume: None,
         env: Vec::new(),
         name: "Fix the parser".into(),
-        task_tab: true,
+        task_tab: Some(AutomationItem {
+            automation: "nightly".into(),
+            run_id: "r1".into(),
+            item: "i1".into(),
+        }),
     };
     let scratch_task = ResolvedTask {
         id: String::new(),
@@ -521,4 +525,99 @@ fn bridge_tasks_link_the_linear_issue_as_the_cli_does() {
 
     assert_eq!(created, Ok(linked.clone()));
     assert_eq!(tasks.link_issue("t2", "ENG-1"), Ok(linked));
+}
+
+#[test]
+fn an_item_has_ended_once_its_run_log_records_it_completed() {
+    use crate::commands::automations::store::events::{
+        ItemStatus, RunEvent, RunSource, RunTrigger,
+    };
+    use crate::commands::automations::store::Claim;
+    let scratch = Scratch::new();
+    let app = scratch.app();
+    let writer = RunStore::of(app.handle())
+        .unwrap()
+        .writer("nightly")
+        .unwrap();
+    let trigger = RunTrigger {
+        source: RunSource::Manual,
+        trigger_key: "manual:1".into(),
+        scheduled_for: None,
+        definition_hash: None,
+        test: false,
+        task_id: None,
+    };
+    let Claim::Created(run_id) = writer.claim(trigger).unwrap() else {
+        panic!("expected a new run");
+    };
+    let status = |status| RunEvent::ItemStatus {
+        item: "i1".into(),
+        status,
+        phase: None,
+        stage: None,
+        cause: None,
+        counter: None,
+    };
+    let created = RunEvent::ItemCreated {
+        item: "i1".into(),
+        version: "1".into(),
+        title: None,
+        data: Default::default(),
+    };
+    writer.append(&run_id, &created).unwrap();
+    writer.append(&run_id, &status(ItemStatus::Active)).unwrap();
+    let item = AutomationItem {
+        automation: "nightly".into(),
+        run_id: run_id.clone(),
+        item: "i1".into(),
+    };
+    let missing = AutomationItem {
+        run_id: "missing".into(),
+        ..item.clone()
+    };
+
+    assert!(!item_ended(app.handle(), &item));
+    writer
+        .append(&run_id, &status(ItemStatus::Completed))
+        .unwrap();
+    assert!(item_ended(app.handle(), &item));
+    assert!(!item_ended(app.handle(), &missing));
+}
+
+#[test]
+fn chat_sessions_leave_the_tab_of_an_item_the_run_log_has_not_ended() {
+    let scratch = Scratch::new();
+    let app = scratch.app();
+    let sessions = ChatSessions(app.handle().clone());
+    let launch = |item: &str| SessionLaunch {
+        agent: AgentSettings {
+            id: "claude".into(),
+            model: "default".into(),
+            effort: None,
+            permission: UnattendedPolicy::default(),
+        },
+        grants: Vec::new(),
+        read_only: false,
+        output_schema: None,
+        resume: None,
+        env: Vec::new(),
+        name: "Nightly check".into(),
+        task_tab: Some(AutomationItem {
+            automation: "nightly".into(),
+            run_id: "r1".into(),
+            item: item.into(),
+        }),
+    };
+    let task = worktree_task(&scratch);
+
+    let in_main = sessions.start(&task, &launch("i1")).unwrap();
+    let left = sessions.start(&task, &launch("i2")).unwrap();
+    let left_tab = tab_of(&app, &left);
+    sessions.close(&left);
+    let next = sessions.start(&task, &launch("i3")).unwrap();
+
+    assert_eq!(tab_of(&app, &in_main), Some(json!("main")));
+    assert_ne!(tab_of(&app, &next), left_tab);
+    sessions.close(&in_main);
+    sessions.close(&next);
 }

@@ -390,6 +390,10 @@ const RELEASED_SUPPORT_FILES: &[ReleasedSupportFile] = &[
         sha256: "4a4492d7b0f239391710bd25ea00e4584f906bfcbefd5e1319775b53bd978de9",
     },
     ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/reference.md",
+        sha256: "bf9bf92f6a836c0bf5e6a14653f373d07fb3f1270590f4c37574c3aa3489aea4",
+    },
+    ReleasedSupportFile {
         rel_path: "skills/wtm-automation/templates.md",
         sha256: "69d2821fa2644638e16c894ce90e675b4130e5c7f5c5de0abd40bfd1e7087d3b",
     },
