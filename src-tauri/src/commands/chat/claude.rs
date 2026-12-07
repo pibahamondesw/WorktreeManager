@@ -1300,8 +1300,8 @@ const USAGE_WINDOWS: [(&str, &str); 4] = [
 
 fn api_retry(message: &Value) -> ApiRetry {
     ApiRetry {
-        attempt: message["attempt"].as_u64().unwrap_or_default(),
-        max_retries: message["max_retries"].as_u64().unwrap_or_default(),
+        attempt: message["attempt"].as_u64(),
+        max_retries: message["max_retries"].as_u64(),
         reason: message["error"]
             .as_str()
             .filter(|error| *error != "unknown")
@@ -2548,8 +2548,8 @@ mod tests {
         assert_eq!(
             snapshot.retry,
             Some(ApiRetry {
-                attempt: 2,
-                max_retries: 10,
+                attempt: Some(2),
+                max_retries: Some(10),
                 reason: Some("rate limit".into()),
             })
         );

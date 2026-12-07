@@ -222,8 +222,8 @@ export type ChatEvent =
 
 /** The agent retries a failed API request. */
 export interface ApiRetry {
-  attempt: number;
-  maxRetries: number;
+  attempt: number | null;
+  maxRetries: number | null;
   reason: string | null;
 }
 
