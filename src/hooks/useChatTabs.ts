@@ -25,7 +25,7 @@ const conversationKey = (agent: AgentId, conversation: string) => `${agent}:${co
 export function tabIndicator(chat: ChatInfo | undefined): TaskIndicator | null {
   if (!chat) return null;
   if (chat.hasError || chat.status.kind === "failed") return "error";
-  if (chat.waiting) return "input";
+  if (chat.waiting) return chat.approval ? "approval" : "input";
   if (chat.status.kind === "busy" || (chat.status.kind === "idle" && chat.backgroundAgents))
     return "working";
   return null;

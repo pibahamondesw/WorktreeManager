@@ -145,8 +145,61 @@ describe("WorktreeCard session indicator", () => {
     );
     expect(screen.getByTitle("Agent needs your input")).toHaveClass("bg-warning");
     expect(screen.getByTitle("Agent needs your input")).not.toHaveClass("motion-pulse-steps");
+    expect(screen.getByText("Needs input")).toBeInTheDocument();
     expect(view.container.querySelector("[data-attention]")).not.toBeNull();
+
+    view.rerender(
+      <Card
+        task={task}
+        workspace={workspace}
+        vault={vault}
+        onDelete={vi.fn()}
+        repoSlugs={{}}
+        sessionStatus={{ kind: "running" }}
+        agentActivity={{
+          state: "waiting",
+          agent: "claude",
+          surface: "chat",
+          unread: true,
+          at: 3,
+          approval: true,
+        }}
+      />
+    );
+    expect(screen.getByTitle("Agent needs your approval")).toHaveClass("bg-warning");
+    expect(screen.getByText("Needs approval")).toBeInTheDocument();
+    expect(screen.queryByText("Needs input")).not.toBeInTheDocument();
   });
+});
+
+it("recedes until hovered or focused, unless selected", () => {
+  const view = render(
+    <Card
+      task={task}
+      workspace={workspace}
+      vault={vault}
+      onDelete={vi.fn()}
+      repoSlugs={{}}
+      recede
+    />
+  );
+  const card = view.container.querySelector(`[data-task-card="${task.id}"]`)!;
+  expect(card).toHaveAttribute("data-recede");
+  expect(card).toHaveClass("opacity-60", "hover:opacity-100", "focus-within:opacity-100");
+
+  view.rerender(
+    <Card
+      task={task}
+      workspace={workspace}
+      vault={vault}
+      onDelete={vi.fn()}
+      repoSlugs={{}}
+      recede
+      selected
+    />
+  );
+  expect(card).not.toHaveAttribute("data-recede");
+  expect(card).not.toHaveClass("opacity-60");
 });
 
 it("badges tasks created by an automation", () => {

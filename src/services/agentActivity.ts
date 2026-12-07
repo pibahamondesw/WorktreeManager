@@ -23,6 +23,8 @@ export interface AgentActivity {
   at: number;
   /** A non-blocking question is still unanswered, so the agent keeps waiting on you. */
   openQuestion?: boolean;
+  /** The agent waits for an approval rather than an answer. */
+  approval?: boolean;
 }
 
 export type AgentActivities = Record<string, AgentActivity>;
@@ -39,6 +41,8 @@ export interface AgentEvent {
   prompt?: boolean;
   /** Codex asked with `request_user_input_async`, which does not block its turn. */
   asyncQuestion?: boolean;
+  /** The agent waits for a permission, not for an answer to a question. */
+  approval?: boolean;
 }
 
 export const EMBEDDED_SURFACES: readonly AgentSurfaceKind[] = [
@@ -132,7 +136,17 @@ export function nextActivity(
     return { ...current, at: event.at };
   const { state, agent, surface, at } = event;
   const unread = state !== "working" && !viewing;
-  return { state, agent, surface, unread, at, ...(event.asyncQuestion && { openQuestion: true }) };
+  const askingAlready = current?.state === "waiting" && !current.approval;
+  const approval = state === "waiting" && event.approval && !askingAlready;
+  return {
+    state,
+    agent,
+    surface,
+    unread,
+    at,
+    ...(event.asyncQuestion && { openQuestion: true }),
+    ...(approval && { approval: true }),
+  };
 }
 
 export function applyAgentEvent(
@@ -220,7 +234,8 @@ export function chatActivityEvent(
 ): Omit<AgentEvent, "cwd" | "taskId"> | "end" | null {
   const base = { agent: chat.agent, surface: "chat" as const, at };
   if (!isLive(chat.status)) return "end";
-  if (chat.waiting) return previous?.waiting ? null : { ...base, state: "waiting" };
+  if (chat.waiting)
+    return previous?.waiting ? null : { ...base, state: "waiting", approval: !!chat.approval };
   if (chat.idleCompaction) return null;
   if (isChatWorking(chat))
     return previous && isChatWorking(previous) && !previous.waiting
@@ -261,15 +276,15 @@ export function surfaceTurnInProgress(activities: AgentActivities): boolean {
   );
 }
 
-/** Agent errors take priority over input, work, idle and ended sessions. */
-export type TaskIndicator = "error" | "input" | "working" | "idle" | "ended";
+/** Agent errors take priority over approvals, input, work, idle and ended sessions. */
+export type TaskIndicator = "error" | "approval" | "input" | "working" | "idle" | "ended";
 
 export function taskIndicator(
   activity: AgentActivity | undefined,
   session: TerminalStatus | undefined
 ): TaskIndicator | null {
   if (sessionHasError(session)) return "error";
-  if (activity?.state === "waiting") return "input";
+  if (activity?.state === "waiting") return activity.approval ? "approval" : "input";
   if (activity?.state === "working") return "working";
   if (session?.kind === "running" || activity?.unread) return "idle";
   if (session?.kind === "exited") return "ended";
@@ -279,6 +294,7 @@ export function taskIndicator(
 /** Palette order: errors, needs input, idle sessions, then working. */
 export const INDICATOR_RANK: Record<TaskIndicator, number> = {
   error: 4,
+  approval: 3,
   input: 3,
   idle: 2,
   working: 1,
@@ -288,6 +304,7 @@ export const INDICATOR_RANK: Record<TaskIndicator, number> = {
 /** Workspace rollup order: a working agent outranks idle sessions so its pulse stays visible. */
 const ROLLUP_RANK: Record<TaskIndicator, number> = {
   error: 4,
+  approval: 3,
   input: 3,
   working: 2,
   idle: 1,
@@ -302,8 +319,24 @@ export function strongestIndicator(indicators: (TaskIndicator | null)[]): TaskIn
   );
 }
 
+/** A pending approval or answer, or an unread result, waits for you; work and seen idle don't. */
+export function awaitsYou(
+  activity: AgentActivity | undefined,
+  session: TerminalStatus | undefined
+): boolean {
+  const indicator = taskIndicator(activity, session);
+  return indicator === "approval" || indicator === "input" || needsAttention(activity);
+}
+
+/** Errors also need action, but they last until the next prompt, so only they never recede. */
+export const needsAction = (
+  activity: AgentActivity | undefined,
+  session: TerminalStatus | undefined
+) => sessionHasError(session) || awaitsYou(activity, session);
+
 export const INDICATOR_LABELS: Record<TaskIndicator, string> = {
   error: "Agent error requires attention",
+  approval: "Agent needs your approval",
   input: "Agent needs your input",
   working: "Agent working",
   idle: "Agent session active",
@@ -333,15 +366,16 @@ export function embeddedSurface(
 
 export function notificationFor(
   task: Task,
-  event: Pick<AgentEvent, "state" | "agent" | "surface">
+  event: Pick<AgentEvent, "state" | "agent" | "surface" | "approval">
 ) {
   const subject = task.linearIssueIdentifier
     ? `${task.linearIssueIdentifier} · ${task.linearIssueTitle ?? task.branchName}`
     : task.branchName;
+  const agent = activityAgentLabel(event.agent);
   const title =
-    event.state === "waiting"
-      ? `${activityAgentLabel(event.agent)} needs your input`
-      : `${activityAgentLabel(event.agent)} finished`;
+    event.state === "done"
+      ? `${agent} finished`
+      : `${agent} needs your ${event.approval ? "approval" : "input"}`;
   const target: NotificationTarget = {
     taskId: task.id,
     surface: event.surface,

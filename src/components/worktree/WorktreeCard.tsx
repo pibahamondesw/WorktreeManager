@@ -47,6 +47,8 @@ interface WorktreeCardProps {
   index?: number;
   sessionStatus?: TerminalStatus;
   agentActivity?: AgentActivity;
+  /** Another task needs action and this one doesn't, so it steps back until hovered or focused. */
+  recede?: boolean;
   repoSlugs: Record<string, string> | null;
   requestDelete?: boolean;
   snoozed?: boolean;
@@ -99,6 +101,7 @@ export const WorktreeCard = memo(function WorktreeCard({
   index,
   sessionStatus,
   agentActivity,
+  recede,
   repoSlugs,
   requestDelete,
   snoozed = false,
@@ -213,9 +216,10 @@ export const WorktreeCard = memo(function WorktreeCard({
       data-task-card={task.id}
       data-selected={selected ? "true" : undefined}
       data-attention={agentActivity?.state === "waiting" ? "" : undefined}
+      data-recede={recede && !selected ? "" : undefined}
       className={`group relative bg-bg-secondary border rounded-xl p-3 pl-2 hover:border-border-light hover:bg-bg-tertiary/50 transition-all cursor-pointer outline-none ${
         selected ? "border-accent/50 bg-bg-tertiary/30" : "border-border"
-      }`}
+      } ${recede && !selected ? "opacity-60 hover:opacity-100 focus-within:opacity-100" : ""}`}
     >
       <div className="relative flex items-start justify-between gap-3">
         {pinned && (
@@ -306,7 +310,11 @@ export const WorktreeCard = memo(function WorktreeCard({
               </span>
             )}
             {indicator && <TaskIndicatorDot indicator={indicator} />}
-            {agentActivity?.state === "waiting" && <Badge variant="warning">Needs input</Badge>}
+            {(indicator === "approval" || indicator === "input") && (
+              <Badge variant="warning">
+                {indicator === "approval" ? "Needs approval" : "Needs input"}
+              </Badge>
+            )}
             {snoozed && task.snoozedUntil && (
               <Badge>{`Snoozed until ${snoozeDateLabel(task.snoozedUntil)}`}</Badge>
             )}

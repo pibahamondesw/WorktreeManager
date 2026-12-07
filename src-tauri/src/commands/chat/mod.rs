@@ -169,6 +169,9 @@ pub struct ChatActivity {
     status: ChatStatus,
     /// An approval or question is pending an answer.
     waiting: bool,
+    /// One of the pending requests is an approval.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    approval: bool,
     /// Background subagents keep the agent working after its turn ends.
     background_agents: bool,
     /// The current turn reported an agent error.
@@ -243,10 +246,18 @@ impl Shared {
         !self.snapshot.pending.is_empty()
     }
 
+    fn awaiting_approval(&self) -> bool {
+        self.snapshot
+            .pending
+            .iter()
+            .any(|request| matches!(request.kind, model::PendingKind::Approval { .. }))
+    }
+
     fn activity(&self) -> ChatActivity {
         ChatActivity {
             status: self.snapshot.status.clone(),
             waiting: self.waiting(),
+            approval: self.awaiting_approval(),
             background_agents: self.snapshot.background_agents,
             has_error: self.snapshot.has_error(),
             idle_compaction: self.idle_compacting,
@@ -851,6 +862,7 @@ impl ChatSession {
         (self.notify)(ChatActivity {
             status: ChatStatus::Exited { code: None },
             waiting: false,
+            approval: false,
             background_agents: false,
             has_error: false,
             idle_compaction: false,
@@ -2461,11 +2473,19 @@ pub(crate) mod tests {
         let notify: Notify = {
             let notified = notified.clone();
             Arc::new(move |activity: ChatActivity| {
-                notified
-                    .lock()
-                    .unwrap()
-                    .push((activity.status, activity.waiting))
+                notified.lock().unwrap().push((
+                    activity.status,
+                    activity.waiting,
+                    activity.approval,
+                ))
             })
+        };
+        let request = |id: &str, kind| PendingRequest {
+            id: id.into(),
+            title: "Pick one".into(),
+            detail: None,
+            format: DetailFormat::Text,
+            kind,
         };
         let mut shared = Shared::new(Box::new(Echo), ChatSnapshot::new(1), Default::default());
         let mut out = ProviderOutput::default();
@@ -2473,22 +2493,29 @@ pub(crate) mod tests {
             status: ChatStatus::Busy,
         });
         out.event(ChatEvent::Pending {
-            request: PendingRequest {
-                id: "q1".into(),
-                title: "Pick one".into(),
-                detail: None,
-                format: DetailFormat::Text,
-                kind: PendingKind::Unsupported,
-            },
+            request: request("q1", PendingKind::Unsupported),
         });
         out.event(ChatEvent::Resolved { id: "q1".into() });
+        out.event(ChatEvent::Pending {
+            request: request(
+                "a1",
+                PendingKind::Approval {
+                    decisions: Vec::new(),
+                    feedback: false,
+                    editable_plan: false,
+                },
+            ),
+        });
+        out.event(ChatEvent::Resolved { id: "a1".into() });
         shared.commit(out, &drop, &notify);
         assert_eq!(
             *notified.lock().unwrap(),
             [
-                (ChatStatus::Busy, false),
-                (ChatStatus::Busy, true),
-                (ChatStatus::Busy, false)
+                (ChatStatus::Busy, false, false),
+                (ChatStatus::Busy, true, false),
+                (ChatStatus::Busy, false, false),
+                (ChatStatus::Busy, true, true),
+                (ChatStatus::Busy, false, false)
             ]
         );
     }

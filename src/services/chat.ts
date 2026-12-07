@@ -264,6 +264,8 @@ export interface ChatInfo {
   status: ChatStatus;
   /** An approval or question is waiting for an answer. */
   waiting: boolean;
+  /** One of the pending requests is an approval. */
+  approval?: boolean;
   /** Background subagents keep the agent working after its turn ends. */
   backgroundAgents: boolean;
   /** The current turn reported an agent error; cleared by the next prompt. */

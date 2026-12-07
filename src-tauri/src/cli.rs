@@ -728,13 +728,20 @@ fn agent_event_cwd(payload: &Value) -> Option<String> {
     })
 }
 
-/// Which hook fired, where it matters: a submitted prompt answers any pending question, and
-/// Codex's `request_user_input_async` asks without blocking, so its turn still ends with `Stop`.
+/// Which hook fired, where it matters: a submitted prompt answers any pending question, a
+/// permission request waits for an approval rather than an answer, and Codex's
+/// `request_user_input_async` asks without blocking, so its turn still ends with `Stop`.
 fn agent_event_kind(payload: &Value) -> Map<String, Value> {
     let mut kind = Map::new();
     match payload["hook_event_name"].as_str() {
         Some("UserPromptSubmit") => {
             kind.insert("prompt".into(), json!(true));
+        }
+        Some("PermissionRequest") => {
+            kind.insert("approval".into(), json!(true));
+        }
+        Some("Notification") if payload["notification_type"] == "permission_prompt" => {
+            kind.insert("approval".into(), json!(true));
         }
         Some("PreToolUse")
             if payload["tool_name"]
@@ -1017,7 +1024,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_event_kind_flags_prompts_and_async_questions() {
+    fn agent_event_kind_flags_prompts_approvals_and_async_questions() {
         assert_eq!(
             agent_event_kind(&json!({ "hook_event_name": "UserPromptSubmit" }))["prompt"],
             true
@@ -1030,6 +1037,13 @@ mod tests {
             true
         );
         for payload in [
+            json!({ "hook_event_name": "PermissionRequest", "tool_name": "Bash" }),
+            json!({ "hook_event_name": "Notification", "notification_type": "permission_prompt" }),
+        ] {
+            assert_eq!(agent_event_kind(&payload)["approval"], true, "{payload}");
+        }
+        for payload in [
+            json!({ "hook_event_name": "Notification", "notification_type": "elicitation_dialog" }),
             json!({ "hook_event_name": "PreToolUse", "tool_name": "request_user_input" }),
             json!({ "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion" }),
             json!({ "hook_event_name": "Stop" }),

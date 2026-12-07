@@ -9,6 +9,8 @@ import type { TaskCardActions } from "./WorktreeCard";
 import { useWorktreeListKeyboardShortcuts } from "../../hooks/useWorktreeListKeyboardShortcuts";
 import type { OpenedTask } from "../../hooks/useOpenTask";
 import { loadShowAutomationTasks, persist } from "../../services/store";
+import type { AgentActivities } from "../../services/agentActivity";
+import type { TerminalStatus } from "../../services/terminal";
 
 vi.mock("../../services/store", () => ({
   loadShowAutomationTasks: vi.fn(),
@@ -49,14 +51,17 @@ vi.mock("./WorktreeCard", () => ({
     task,
     actions,
     selected,
+    recede,
   }: {
     task: Task;
     actions: TaskCardActions;
     selected: boolean;
+    recede?: boolean;
   }) => (
     <>
       <button
         data-selected={selected ? "true" : undefined}
+        data-recede={recede ? "" : undefined}
         onClick={() => actions.togglePin?.(task)}
       >
         {task.id}
@@ -105,11 +110,15 @@ function fixture({
   revealTaskId = null,
   openedTask = null,
   onTaskDeleted = vi.fn<TaskActions["delete"]>(),
+  agentActivities = {},
+  agentSessions = {},
 }: {
   tasks?: Task[];
   revealTaskId?: string | null;
   openedTask?: OpenedTask | null;
   onTaskDeleted?: TaskActions["delete"];
+  agentActivities?: AgentActivities;
+  agentSessions?: Record<string, TerminalStatus>;
 } = {}) {
   const onTaskPinned = vi.fn().mockResolvedValue(undefined);
   const onTaskShelved = vi.fn().mockResolvedValue(undefined);
@@ -155,6 +164,8 @@ function fixture({
       onCloseTask={vi.fn()}
       onSwitchSurface={vi.fn()}
       autoShelve={{ inactiveDays: null, since: null }}
+      agentActivities={agentActivities}
+      agentSessions={agentSessions}
     />
   );
   const view = render(listProps(tasks));
@@ -235,6 +246,38 @@ it("rings the card revealed from search or history", () => {
   const ring = screen.getByTestId("reveal-ring");
   fireEvent(ring, new Event("webkitAnimationEnd", { bubbles: true }));
   expect(screen.queryByTestId("reveal-ring")).not.toBeInTheDocument();
+});
+
+it("recedes the cards that need no action only while another one does", () => {
+  const recedes = (id: string) => screen.getByText(id).hasAttribute("data-recede");
+  fixture({
+    agentActivities: {
+      first: { state: "working", agent: "claude", surface: "chat", unread: false, at: 1 },
+      second: {
+        state: "waiting",
+        agent: "claude",
+        surface: "chat",
+        unread: false,
+        at: 1,
+        approval: true,
+      },
+    },
+  });
+  expect(recedes("first")).toBe(true);
+  expect(recedes("second")).toBe(false);
+  expect(recedes("unpinned")).toBe(true);
+  cleanup();
+
+  fixture({
+    agentActivities: {
+      first: { state: "working", agent: "claude", surface: "chat", unread: false, at: 1 },
+    },
+  });
+  expect(document.querySelector("[data-recede]")).toBeNull();
+  cleanup();
+
+  fixture({ agentSessions: { first: { kind: "exited", code: 1 } } });
+  expect(document.querySelector("[data-recede]")).toBeNull();
 });
 
 it("rings the card jumped to by number", () => {
