@@ -42,7 +42,7 @@ impl Selector for AgentSelector<'_> {
                 &format!("{} · selector", self.request.automation),
                 SESSION_NAME_CHARS,
             ),
-            task_tab: false,
+            task_tab: None,
         };
         let sessions = &self.executor.sessions;
         let session_id = sessions

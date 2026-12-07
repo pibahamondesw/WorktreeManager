@@ -44,6 +44,18 @@ pub fn slot(agent: &str, tab: Option<&str>) -> String {
 pub struct ChatTab {
     pub id: String,
     pub agent: String,
+    /// The automation item whose conversation an automation left in the tab, until the owner
+    /// writes there; a later item of the same automation may take the tab over once it ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation_item: Option<AutomationItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationItem {
+    pub automation: String,
+    pub run_id: String,
+    pub item: String,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -77,6 +89,7 @@ fn main_tab(agent: &str) -> ChatTab {
     ChatTab {
         id: MAIN_TAB.into(),
         agent: agent.into(),
+        automation_item: None,
     }
 }
 
@@ -141,14 +154,79 @@ impl TabStore {
     }
 
     pub fn open(&self, task_id: &str, main_agent: &str, agent: &str) -> Result<ChatTab, String> {
+        self.open_tab(task_id, main_agent, agent, None)
+    }
+
+    /// Opens a tab keeping the conversation of an automation item.
+    pub fn open_for_automation(
+        &self,
+        task_id: &str,
+        agent: &str,
+        item: &AutomationItem,
+    ) -> Result<ChatTab, String> {
+        self.open_tab(task_id, agent, agent, Some(item.clone()))
+    }
+
+    fn open_tab(
+        &self,
+        task_id: &str,
+        main_agent: &str,
+        agent: &str,
+        automation_item: Option<AutomationItem>,
+    ) -> Result<ChatTab, String> {
         self.change(task_id, main_agent, |tabs| {
             let tab = ChatTab {
                 id: new_tab_id(),
                 agent: agent.into(),
+                automation_item,
             };
             tabs.push(tab.clone());
             Ok(tab)
         })
+    }
+
+    /// The tab keeps `next`'s conversation, unless the owner took it since `left` left it.
+    pub fn hand_to_next_item(
+        &self,
+        task_id: &str,
+        tab: &str,
+        left: &AutomationItem,
+        next: &AutomationItem,
+    ) -> Result<(), String> {
+        self.edit_automation_item(task_id, tab, |item| {
+            if item.as_ref() == Some(left) {
+                *item = Some(next.clone());
+            }
+        })
+    }
+
+    /// The tab's conversation is the owner's from now on.
+    pub fn release_to_owner(&self, task_id: &str, tab: &str) -> Result<(), String> {
+        self.edit_automation_item(task_id, tab, |item| *item = None)
+    }
+
+    /// Writes only when `edit` changes the tab's item; a task or tab no longer recorded is left
+    /// alone.
+    fn edit_automation_item(
+        &self,
+        task_id: &str,
+        tab: &str,
+        edit: impl FnOnce(&mut Option<AutomationItem>),
+    ) -> Result<(), String> {
+        let _guard = STORE_LOCK.lock().unwrap();
+        let mut map = self.read();
+        let Some(entry) = map
+            .get_mut(task_id)
+            .and_then(|tabs| tabs.iter_mut().find(|entry| entry.id == tab))
+        else {
+            return Ok(());
+        };
+        let before = entry.automation_item.clone();
+        edit(&mut entry.automation_item);
+        if entry.automation_item == before {
+            return Ok(());
+        }
+        self.write(&map)
     }
 
     /// Puts a closed tab back last, under its id, so its slot finds the conversation it kept, and
@@ -237,6 +315,18 @@ pub(super) async fn close_tab<R: Runtime>(
         Ok(())
     })
     .await
+}
+
+/// The owner writes in the tab: its conversation is theirs from now on, so no automation takes the
+/// tab over. Failing to record it is only logged, since the message is already sent.
+pub(super) fn owner_writes(store: Result<TabStore, String>, task_id: &str, tab: Option<&str>) {
+    let Some(tab) = extra_tab(tab) else {
+        return;
+    };
+    let released = store.and_then(|store| store.release_to_owner(task_id, tab));
+    if let Err(error) = released {
+        log::warn!("could not hand chat tab {tab} to its owner: {error}");
+    }
 }
 
 /// Tells the app a task's tabs changed, e.g. `wtm task chat` opened one.
@@ -423,5 +513,70 @@ mod tests {
         store.forget_task("missing").unwrap();
         assert_eq!(store.list("t1", None), Ok(Vec::new()));
         assert_eq!(store.list("t2", None), Ok(vec![main_tab("claude"), kept]));
+    }
+
+    fn nightly(item: &str) -> AutomationItem {
+        AutomationItem {
+            automation: "nightly".into(),
+            run_id: "r1".into(),
+            item: item.into(),
+        }
+    }
+
+    #[test]
+    fn tabs_recorded_before_automation_items_still_load() {
+        let store = store("legacy");
+        fs::create_dir_all(&store.dir).unwrap();
+        fs::write(&store.path, r#"{"t1":[{"id":"main","agent":"claude"}]}"#).unwrap();
+        assert_eq!(store.list("t1", None), Ok(vec![main_tab("claude")]));
+    }
+
+    #[test]
+    fn a_tab_keeps_the_automation_item_it_was_opened_for_until_the_owner_writes() {
+        let store = store("automation-item");
+        let tab = store
+            .open_for_automation("t1", "claude", &nightly("a"))
+            .unwrap();
+        let reloaded = TabStore::new(&store.dir);
+        assert_eq!(reloaded.list("t1", None).unwrap()[1], tab);
+        store
+            .hand_to_next_item("t1", &tab.id, &nightly("a"), &nightly("b"))
+            .unwrap();
+        assert_eq!(
+            store.list("t1", None).unwrap()[1].automation_item,
+            Some(nightly("b"))
+        );
+
+        owner_writes(Ok(TabStore::new(&store.dir)), "t1", Some(&tab.id));
+        assert_eq!(store.list("t1", None).unwrap()[1].automation_item, None);
+        store
+            .hand_to_next_item("t1", &tab.id, &nightly("b"), &nightly("c"))
+            .unwrap();
+        assert_eq!(store.list("t1", None).unwrap()[1].automation_item, None);
+    }
+
+    #[test]
+    fn an_unchanged_automation_item_is_not_written() {
+        use std::os::unix::fs::PermissionsExt;
+        let store = store("unchanged");
+        store.release_to_owner("t1", "a1").unwrap();
+        assert!(!store.path.exists());
+        let tab = store
+            .open_for_automation("t1", "claude", &nightly("a"))
+            .unwrap();
+        let read_only = |mode| fs::set_permissions(&store.dir, fs::Permissions::from_mode(mode));
+        read_only(0o555).unwrap();
+
+        let unchanged = store.hand_to_next_item("t1", &tab.id, &nightly("b"), &nightly("c"));
+        let missing = store.release_to_owner("t1", "missing");
+        let changed = store.release_to_owner("t1", &tab.id);
+        owner_writes(Ok(TabStore::new(&store.dir)), "t1", Some(&tab.id));
+        owner_writes(Ok(TabStore::new(&store.dir)), "t1", Some(MAIN_TAB));
+        owner_writes(Err("no app data".into()), "t1", Some(&tab.id));
+        read_only(0o755).unwrap();
+
+        assert_eq!((unchanged, missing), (Ok(()), Ok(())));
+        assert!(changed.is_err());
+        assert_eq!(store.list("t1", None).unwrap()[1], tab);
     }
 }

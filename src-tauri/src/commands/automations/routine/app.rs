@@ -16,7 +16,8 @@ use super::{
 };
 use crate::commands::agents::permission::{PermissionPolicy, UnattendedPolicy};
 use crate::commands::agents::Agents;
-use crate::commands::chat::{ChatRegistry, HeadlessRequest, SettledRequest, TurnEnd};
+use crate::commands::chat::tabs::AutomationItem;
+use crate::commands::chat::{ChatRegistry, HeadlessRequest, ItemTab, SettledRequest, TurnEnd};
 
 const DEFAULT_MODEL: &str = "default";
 /// Tells the main window, with the automation's name, to reload its runs and Inbox.
@@ -156,6 +157,17 @@ fn paths(members: &[Value]) -> Vec<String> {
         .collect()
 }
 
+/// The run log records the item as completed, failed or canceled.
+fn item_ended<R: Runtime>(app: &AppHandle<R>, item: &AutomationItem) -> bool {
+    RunStore::of(app)
+        .and_then(|store| store.run(&item.automation, &item.run_id))
+        .is_ok_and(|run| {
+            run.items
+                .iter()
+                .any(|logged| logged.id == item.item && logged.status.is_terminal())
+        })
+}
+
 struct ChatSessions<R: Runtime>(AppHandle<R>);
 
 impl<R: Runtime> Sessions for ChatSessions<R> {
@@ -181,10 +193,15 @@ impl<R: Runtime> Sessions for ChatSessions<R> {
             read_only: launch.read_only,
             ..agent.permission.clone()
         });
-        let session_id = if launch.task_tab && !task.is_scratch() {
-            registry.start_in_task_tab(&self.0, &task.id, &agent.id, request, policy)?
-        } else {
-            registry.start_headless(&self.0, &task.id, &agent.id, request, policy)?
+        let session_id = match launch.task_tab.as_ref().filter(|_| !task.is_scratch()) {
+            Some(item) => {
+                let tab = ItemTab {
+                    item,
+                    ended: &|item| item_ended(&self.0, item),
+                };
+                registry.start_in_task_tab(&self.0, &task.id, &agent.id, request, policy, tab)?
+            }
+            None => registry.start_headless(&self.0, &task.id, &agent.id, request, policy)?,
         };
         let model = Some(agent.model.as_str()).filter(|model| *model != DEFAULT_MODEL);
         registry

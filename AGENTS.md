@@ -24,7 +24,7 @@ Keep changes small and follow nearby patterns. Prioritize user data, consistent 
 - Templates use `{var}`; validate references when the definition loads, since a missing variable at render time otherwise fails silently.
 - Run logs outlive app versions: prefer optional fields on existing events over new event types, and keep older runs loading.
 - Agent steps must work with every agent adapter. Result schemas stay valid in strict mode (no free-form objects); agent-only features, like naming a conversation, degrade to a no-op elsewhere.
-- Automation sessions never replace the task owner's chat. An item's shared conversation is kept in the main tab only while it has no conversation with messages, else in a new tab; an explicit hand-over (`wtm.chat_open`, `wtm task chat`) takes the main tab only while it has no conversation at all. `fresh_session` conversations stay apart from the tabs.
+- Automation sessions never replace the task owner's chat. An item's shared conversation is kept in the main tab only while it has no conversation with messages, else in the tab an ended item of its automation left if the owner never wrote there, else in a new tab; an explicit hand-over (`wtm.chat_open`, `wtm task chat`) takes the main tab only while it has no conversation at all. `fresh_session` conversations stay apart from the tabs.
 
 ## Platform and UI conventions
 

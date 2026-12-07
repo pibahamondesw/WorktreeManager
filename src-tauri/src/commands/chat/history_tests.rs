@@ -2576,6 +2576,7 @@ fn chat_tab_commands_list_open_and_close_tabs_and_reach_a_tab_session() {
     });
     let (task, agent) = ("task".to_string(), "codex".to_string());
     chat_compact(
+        handle(),
         fixture.app.state(),
         task.clone(),
         agent.clone(),
@@ -2586,6 +2587,7 @@ fn chat_tab_commands_list_open_and_close_tabs_and_reach_a_tab_session() {
     let target = ReviewTarget::UncommittedChanges;
     assert_eq!(
         chat_review(
+            handle(),
             fixture.app.state(),
             task.clone(),
             agent.clone(),

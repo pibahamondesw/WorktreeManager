@@ -239,6 +239,7 @@ pub fn chat_resume_schedule<R: Runtime>(
     tab: Option<String>,
 ) -> Result<ScheduledResume, String> {
     let tab = tabs::extra_tab(tab.as_deref()).map(String::from);
+    tabs::owner_writes(tabs::tab_store(&app), &task_id, tab.as_deref());
     let conversation_id = registry
         .sessions
         .lock()
