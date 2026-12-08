@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../ui/Button";
 import { PlusIcon } from "../ui/Icons";
 import { ChatPane } from "./ChatPane";
+import { AgentUpdateGate } from "./AgentUpdateGate";
 import { ComposerSeed } from "./Composer";
 import { SideChatPanel } from "./SideChatPanel";
 import { quotedReply } from "./sideChat";
@@ -177,7 +178,7 @@ export function ChatWorkspace({
   onAgentChange,
   onSnooze,
 }: ChatWorkspaceProps) {
-  const { tabs, setTabs, error, titleOf, canRename, indicatorOf, reload } = useChatTabs(
+  const { tabs, setTabs, error, titleOf, canRename, indicatorOf, reload, runningIn } = useChatTabs(
     taskId,
     agent,
     folders
@@ -528,23 +529,30 @@ export function ChatWorkspace({
       ) : active ? (
         <div className="flex-1 min-h-0 flex">
           <div className="flex-1 min-w-0 flex flex-col">
-            <ChatPane
-              key={`${active.id}:${active.agent}:${revisions[active.id] ?? 0}`}
-              taskId={taskId}
+            <AgentUpdateGate
+              key={active.agent}
               agent={active.agent}
-              tab={paneTab(active.id)}
-              folders={folders}
-              toolbar={toolbar}
-              onStatusChange={onStatusChange}
-              onSwitchAgent={(intent) => void switchAgent(active, intent)}
-              takeOpenIntent={takeOpenIntent}
-              onAskAside={(question) => askAside(active, question)}
-              insertion={side?.source === active.id ? insertion : null}
-              onInserted={inserted}
-              onQueuedEditChange={setEditingQueued}
-              onSnooze={onSnooze}
-              subagents={active.subagents}
-            />
+              label={describeAgent(active.agent, catalog).label}
+              running={runningIn(active)}
+            >
+              <ChatPane
+                key={`${active.id}:${active.agent}:${revisions[active.id] ?? 0}`}
+                taskId={taskId}
+                agent={active.agent}
+                tab={paneTab(active.id)}
+                folders={folders}
+                toolbar={toolbar}
+                onStatusChange={onStatusChange}
+                onSwitchAgent={(intent) => void switchAgent(active, intent)}
+                takeOpenIntent={takeOpenIntent}
+                onAskAside={(question) => askAside(active, question)}
+                insertion={side?.source === active.id ? insertion : null}
+                onInserted={inserted}
+                onQueuedEditChange={setEditingQueued}
+                onSnooze={onSnooze}
+                subagents={active.subagents}
+              />
+            </AgentUpdateGate>
           </div>
           {side?.source === active.id && (
             <SideChatPanel

@@ -6,6 +6,7 @@ import {
   chatSessions,
   ChatTab,
   chatTabs,
+  isLive,
   MAIN_TAB,
   onChatStatus,
   onChatTabs,
@@ -136,6 +137,11 @@ export function useChatTabs(taskId: string, mainAgent: AgentId, folders: string[
     return chat?.agent === tab.agent ? tabIndicator(chat) : null;
   };
 
+  const runningIn = (tab: ChatTab) => {
+    const chat = activity[tab.id];
+    return chat?.agent === tab.agent && isLive(chat.status);
+  };
+
   return {
     tabs,
     setTabs,
@@ -144,5 +150,6 @@ export function useChatTabs(taskId: string, mainAgent: AgentId, folders: string[
     titleOf,
     canRename,
     indicatorOf,
+    runningIn,
   };
 }
