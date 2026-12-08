@@ -26,8 +26,10 @@ import type { InboxMarks } from "./automationInbox";
 import { SYSTEM_THEME_ID, CUSTOM_THEME_ID, themes } from "../themes";
 import { Typography, normalizeContrast, normalizeTypography } from "../appearance";
 import type { AutoShelveSettings } from "./taskShelf";
+import type { AutoDeleteSettings } from "./finishedCleanup";
 
 export const DEFAULT_AUTO_SHELVE_INACTIVE_DAYS = 30;
+export const DEFAULT_AUTO_DELETE_FINISHED_DAYS = 30;
 
 export interface Preferences {
   vault: VaultConfig;
@@ -44,6 +46,7 @@ export interface Preferences {
   /** Compact idle Claude chats with a large context before the prompt cache expires. */
   compactIdleChats: boolean;
   autoShelve: AutoShelveSettings;
+  autoDeleteFinished: AutoDeleteSettings;
   scriptApprovals: Record<string, string[]>;
   agentAlerts: AgentAlertSettings;
   navigationHistory: NavigationEntry[];
@@ -128,10 +131,16 @@ export const normalizers: { [K in keyof PersistedValues]: (raw: unknown) => Pers
           : typeof days === "number" && Number.isSafeInteger(days) && days > 0
             ? days
             : DEFAULT_AUTO_SHELVE_INACTIVE_DAYS,
-      since:
-        typeof value.since === "string" && !Number.isNaN(Date.parse(value.since))
-          ? value.since
-          : null,
+      since: ruleStart(value.since),
+    };
+  },
+  autoDeleteFinished: (raw) => {
+    const value = record(raw);
+    const days = value.finishedDays;
+    return {
+      finishedDays:
+        typeof days === "number" && Number.isSafeInteger(days) && days > 0 ? days : null,
+      since: ruleStart(value.since),
     };
   },
   scriptApprovals: (raw) =>
@@ -154,6 +163,10 @@ export const normalizers: { [K in keyof PersistedValues]: (raw: unknown) => Pers
   },
   showAutomationTasks: (raw) => raw !== false,
 };
+
+function ruleStart(value: unknown): string | null {
+  return typeof value === "string" && !Number.isNaN(Date.parse(value)) ? value : null;
+}
 
 export async function loadPreference<K extends keyof PersistedValues>(
   key: K
@@ -249,6 +262,7 @@ export type InterfacePreferences = Pick<
   | "keepRunningInBackground"
   | "compactIdleChats"
   | "autoShelve"
+  | "autoDeleteFinished"
 >;
 
 export function defaultInterfacePreferences(): InterfacePreferences {
@@ -263,6 +277,7 @@ export function defaultInterfacePreferences(): InterfacePreferences {
     keepRunningInBackground: normalizers.keepRunningInBackground(undefined),
     compactIdleChats: normalizers.compactIdleChats(undefined),
     autoShelve: normalizers.autoShelve(undefined),
+    autoDeleteFinished: normalizers.autoDeleteFinished(undefined),
   };
 }
 

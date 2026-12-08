@@ -4,7 +4,9 @@ import { CollapsibleSectionHeader } from "../ui/CollapsibleSectionHeader";
 import { isTaskSnoozed } from "../../utils";
 import { useNow } from "../../hooks/useNow";
 import { useAutoShelve } from "../../hooks/useAutoShelve";
+import { useAutoDeleteFinished } from "../../hooks/useAutoDeleteFinished";
 import type { AutoShelveSettings } from "../../services/taskShelf";
+import { AUTO_DELETE_OPTIONS, AutoDeleteSettings } from "../../services/finishedCleanup";
 import { matchesProject } from "../../search/projects";
 import {
   ReactNode,
@@ -111,6 +113,7 @@ interface WorktreeListProps {
   onSwitchSurface: (taskId: string, surface: TaskSurface) => void;
   navigation: ListNavigation;
   autoShelve: AutoShelveSettings;
+  autoDeleteFinished: AutoDeleteSettings;
   /** Palette asking this list to open the new-task modal. */
   requestNewTask?: boolean;
   onRequestNewTaskHandled?: () => void;
@@ -232,6 +235,7 @@ export function WorktreeList({
   requestNewTask,
   onRequestNewTaskHandled,
   autoShelve,
+  autoDeleteFinished,
 }: WorktreeListProps) {
   const {
     create: onTaskCreated,
@@ -344,6 +348,15 @@ export function WorktreeList({
     settings: autoShelve,
     now,
     shelveTasks: onShelveFinishedTasks,
+  });
+
+  useAutoDeleteFinished({
+    tasks: allTasks,
+    gitStatuses,
+    settings: autoDeleteFinished,
+    now,
+    openTaskId: openedTask?.taskId ?? null,
+    deleteTask: (id) => latest.current.deleteTask(id, AUTO_DELETE_OPTIONS),
   });
 
   useEffect(() => {

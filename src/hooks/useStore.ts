@@ -16,6 +16,7 @@ import {
   loadKeepRunningInBackground,
   loadCompactIdleChats,
   loadAutoShelve,
+  loadAutoDeleteFinished,
   persist,
 } from "../services/store";
 import {
@@ -55,6 +56,7 @@ export function useStore() {
     keepRunningInBackground,
     compactIdleChats,
     autoShelve,
+    autoDeleteFinished,
   } = preferences;
   const [workspaceSwitching, setWorkspaceSwitching] = useState(true);
   const [persistError, setPersistError] = useState<string | null>(null);
@@ -124,6 +126,7 @@ export function useStore() {
       loadKeepRunningInBackground(),
       loadCompactIdleChats(),
       loadAutoShelve(),
+      loadAutoDeleteFinished(),
       loadTypography(),
       loadContrast(),
     ])
@@ -138,6 +141,7 @@ export function useStore() {
           keepRunning,
           compactIdle,
           autoShelveSettings,
+          autoDeleteSettings,
           fonts,
           contrastLevel,
         ]) => {
@@ -155,6 +159,7 @@ export function useStore() {
             keepRunningInBackground: keepRunning,
             compactIdleChats: compactIdle,
             autoShelve: autoShelveSettings,
+            autoDeleteFinished: autoDeleteSettings,
           });
           if (autoShelveSettings.since === null)
             void preferenceSession.update(
@@ -349,6 +354,15 @@ export function useStore() {
     [preferenceSession]
   );
 
+  const updateAutoDeleteFinishedDays = useCallback(
+    (finishedDays: number | null) =>
+      preferenceSession.update(
+        { autoDeleteFinished: { finishedDays, since: new Date().toISOString() } },
+        "Failed to save the Finished cleanup preference"
+      ),
+    [preferenceSession]
+  );
+
   const updateThemeId = useCallback(
     (id: string) =>
       preferenceSession.update(
@@ -430,6 +444,8 @@ export function useStore() {
     updateCompactIdleChats,
     autoShelve,
     updateAutoShelveInactiveDays,
+    autoDeleteFinished,
+    updateAutoDeleteFinishedDays,
     updateThemeId,
     updateCustomColors,
     typography,

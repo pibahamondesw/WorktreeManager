@@ -734,7 +734,7 @@ describe("shared operations", () => {
     await expect(operations.deleteTask("t1", { deleteWorktrees: true })).rejects.toMatchObject({
       code: "sessions_active",
     });
-    expect(lifecycle.calls).toEqual([]);
+    expect(lifecycle.calls.filter((call) => call.step !== "readScripts")).toEqual([]);
     expect(operations.task("t1")).toBe(task);
   });
 
@@ -940,6 +940,7 @@ describe("repository scripts", () => {
     });
     expect(lifecycle.worktrees.size).toBe(2);
     expect(operations.task("t1")).toBe(task);
+    expect(closeTaskSessions).not.toHaveBeenCalled();
 
     await operations.deleteTask("t1", { deleteWorktrees: true, approveTeardown: true });
     expect(persist).toHaveBeenCalledWith([

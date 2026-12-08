@@ -93,6 +93,8 @@ function App() {
     updateCompactIdleChats,
     autoShelve,
     updateAutoShelveInactiveDays,
+    autoDeleteFinished,
+    updateAutoDeleteFinishedDays,
     updateThemeId,
     updateCustomColors,
   } = useStore();
@@ -634,6 +636,7 @@ function App() {
                   requestNewTask={newTaskRequested}
                   onRequestNewTaskHandled={clearNewTaskRequest}
                   autoShelve={autoShelve}
+                  autoDeleteFinished={autoDeleteFinished}
                 />
               </FirstPromptContext.Provider>
             </TaskConversationsContext.Provider>
@@ -713,6 +716,8 @@ function App() {
         onCompactIdleChatsChange={(compact) => void updateCompactIdleChats(compact)}
         autoShelveInactiveDays={autoShelve.inactiveDays}
         onAutoShelveInactiveDaysChange={(days) => void updateAutoShelveInactiveDays(days)}
+        autoDeleteFinishedDays={autoDeleteFinished.finishedDays}
+        onAutoDeleteFinishedDaysChange={(days) => void updateAutoDeleteFinishedDays(days)}
         firstPromptTemplate={state.firstPromptTemplate}
         onFirstPromptTemplateChange={(template) => operations.updateFirstPromptTemplate(template)}
         severity={doctorSeverity}

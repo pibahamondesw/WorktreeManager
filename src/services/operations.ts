@@ -189,6 +189,8 @@ const TEARDOWN_TIMEOUT_SECS = 300;
 
 type SetupSteps = { stage: string; status: string }[];
 
+type Teardown = { task: Task; member: TaskMember; script: PhaseScript };
+
 type RepoScriptsResolution = { resolved: ResolvedScripts } | { error: string };
 
 function repoScriptsResolution(
@@ -1026,12 +1028,11 @@ export class Operations {
   }
 
   /**
-   * Run each repository's teardown script before its worktree is removed. Missing worktrees are
-   * skipped. Repository scripts need approval: unapproved ones stop the deletion so the user can
-   * review them, and any failure retains the task.
+   * Resolve each repository's teardown script, skipping missing worktrees. Repository scripts need
+   * approval: unapproved ones stop the deletion before anything closes so the user can review them.
    */
-  private async runTeardowns(tasks: Task[], options: DeleteOptions) {
-    const pending: { task: Task; member: TaskMember; script: PhaseScript }[] = [];
+  private async approvedTeardowns(tasks: Task[], options: DeleteOptions): Promise<Teardown[]> {
+    const pending: Teardown[] = [];
     for (const task of tasks) {
       const workspace = this.getState().workspaces.find((item) => item.id === task.workspaceId);
       for (const member of task.members) {
@@ -1050,7 +1051,7 @@ export class Operations {
           });
       }
     }
-    if (!pending.length) return;
+    if (!pending.length) return [];
     const untrusted = [];
     for (const item of pending)
       if (!(await isScriptTrusted(item.member.localPath, item.script))) untrusted.push(item);
@@ -1068,6 +1069,11 @@ export class Operations {
       );
     for (const { member, script } of untrusted)
       await approveScripts(member.localPath, [script.hash!]);
+    return pending;
+  }
+
+  /** Run the teardown scripts before their worktrees are removed; any failure retains the task. */
+  private async runTeardowns(tasks: Task[], pending: Teardown[]) {
     const failed: string[] = [];
     for (const task of tasks) {
       const taskScripts = pending.filter((item) => item.task === task);
@@ -1351,6 +1357,10 @@ export class Operations {
         "Setup is still running. Wait for it to finish before deleting this task or workspace."
       );
     }
+    const teardowns =
+      options.deleteWorktrees && !options.skipTeardown
+        ? await this.approvedTeardowns(tasks, options)
+        : [];
     try {
       await Promise.all(tasks.map((task) => closeTaskSessions(task.id)));
     } catch {
@@ -1364,7 +1374,7 @@ export class Operations {
       await this.removeTaskWorkspaces(tasks, warnings);
       return;
     }
-    if (!options.skipTeardown) await this.runTeardowns(tasks, options);
+    await this.runTeardowns(tasks, teardowns);
     const removed: TaskMember[] = [];
     const failed: TaskMember[] = [];
     for (const task of tasks) {
