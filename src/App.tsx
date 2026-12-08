@@ -33,6 +33,7 @@ import { useAgentActivity } from "./hooks/useAgentActivity";
 import { SurfaceSwitchDialog } from "./components/task/SurfaceSwitchDialog";
 import { NotificationTarget, embeddedSurface } from "./services/agentActivity";
 import { loadAgentCatalog } from "./services/agents";
+import { prefetchAgentUpdates } from "./services/toolUpdates";
 import { useAutomations } from "./hooks/useAutomations";
 import { needsAttention } from "./services/automations";
 import { AutomationsModal } from "./components/automations/AutomationsModal";
@@ -140,7 +141,9 @@ function App() {
 
   useEffect(() => {
     editorPresentation.reset();
-    void loadAgentCatalog().catch(() => undefined);
+    void loadAgentCatalog()
+      .then(prefetchAgentUpdates)
+      .catch(() => undefined);
   }, []);
 
   const openSearch = useCallback(

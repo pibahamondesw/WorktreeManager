@@ -542,7 +542,9 @@ it("keeps the owner's conversation selected when the task has one", async () => 
     "aria-selected",
     "true"
   );
-  expect(chatOpens()).toEqual([expect.objectContaining({ agent: "claude", tab: undefined })]);
+  await waitFor(() =>
+    expect(chatOpens()).toEqual([expect.objectContaining({ agent: "claude", tab: undefined })])
+  );
 });
 
 it("opens on the automation when the owner's conversation has no messages", async () => {

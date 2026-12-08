@@ -84,6 +84,8 @@ pub fn run() {
                 commands::git_watch::git_status_watch,
                 commands::git::git_remote_url,
                 commands::doctor::doctor_probe,
+                commands::tool_updates::tool_updates_check,
+                commands::tool_updates::tool_update,
                 commands::github::github_pr_status_batch,
                 commands::github::github_pr_checks,
                 commands::github::github_pr_ready,

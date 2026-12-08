@@ -25,6 +25,7 @@ pub mod process;
 pub mod scripts;
 pub mod shell_env;
 pub mod terminal;
+pub mod tool_updates;
 pub mod user_file;
 pub mod vault;
 pub mod vault_agents;
