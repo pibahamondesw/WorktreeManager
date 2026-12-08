@@ -11,6 +11,7 @@ import {
   TrashIcon,
   PinIcon,
   GripIcon,
+  AgentIcon,
 } from "../ui/Icons";
 import {
   Task,
@@ -26,7 +27,13 @@ import { groupTaskPrs } from "../../services/taskLinear";
 import { openCreatePr } from "../../services/pullRequest";
 import { startOfLocalDay, timeAgo } from "../../utils";
 import { TerminalStatus } from "../../services/terminal";
-import { AgentActivity, TaskIndicator, taskIndicator } from "../../services/agentActivity";
+import {
+  AgentActivity,
+  TaskIndicator,
+  activityAgentLabel,
+  taskIndicator,
+} from "../../services/agentActivity";
+import { agentPresentation } from "../../services/agents";
 import { TaskIndicatorDot } from "../ui/TaskIndicatorDot";
 import { DeleteOptions, OperationResult } from "../../services/operations";
 import { DeleteRequest } from "../../services/deletion";
@@ -320,6 +327,14 @@ export const WorktreeCard = memo(function WorktreeCard({
               </span>
             )}
             {indicator && <TaskIndicatorDot indicator={indicator} />}
+            {agentActivity && (
+              <span className="inline-flex" title={activityAgentLabel(agentActivity.agent)}>
+                <AgentIcon
+                  agent={agentActivity.agent}
+                  className={agentPresentation(agentActivity.agent).tone.text}
+                />
+              </span>
+            )}
             {attentionBadge && <Badge variant="warning">{attentionBadge}</Badge>}
             {snoozed && task.snoozedUntil && (
               <Badge>{`Snoozed until ${snoozeDateLabel(task.snoozedUntil)}`}</Badge>

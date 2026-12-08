@@ -117,6 +117,20 @@ describe("WorktreeCard session indicator", () => {
     expect(screen.queryByTitle(/Agent session/)).not.toBeInTheDocument();
   });
 
+  it("shows the icon of the agent the task's conversation uses", () => {
+    render(
+      <Card
+        task={task}
+        workspace={workspace}
+        vault={vault}
+        onDelete={vi.fn()}
+        repoSlugs={{}}
+        agentActivity={{ state: "done", agent: "codex", surface: "chat", unread: false, at: 1 }}
+      />
+    );
+    expect(screen.getByTitle(/^codex$/i)).toBeInTheDocument();
+  });
+
   it("blinks only while working and marks a card waiting for input", () => {
     const view = render(
       <Card
