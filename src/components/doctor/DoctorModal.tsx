@@ -9,6 +9,7 @@ import { Badge } from "../ui/Badge";
 import { CopyButton } from "../ui/CopyButton";
 import { CopyIcon, ExternalLinkIcon, SpinnerIcon } from "../ui/Icons";
 import { CheckSeverity, CheckStatus, DependencyCheck, DoctorReport } from "../../services/doctor";
+import { checkToolUpdates, ToolUpdate, updateTool } from "../../services/toolUpdates";
 
 interface DoctorModalProps {
   open: boolean;
@@ -88,19 +89,36 @@ export function DependencySettings({
     }
   };
 
+  const updates = useToolUpdates(report, onRecheck);
+
   return (
     <>
       <div className="px-6 py-4 border-b border-border flex items-center justify-between gap-4">
         <p className="text-xs text-text-muted">{summary(report, running)}</p>
-        <Button
-          variant="secondary"
-          onClick={onRecheck}
-          disabled={running || repairing !== null}
-          loading={running}
-        >
-          {running ? "Checking…" : "Re-check"}
-        </Button>
+        <div className="flex items-center gap-2 flex-shrink-0">
+          <Button
+            variant="secondary"
+            onClick={() => void updates.check()}
+            disabled={!report || running || updates.busy}
+            loading={updates.checking}
+          >
+            {updates.checking ? "Checking for updates…" : "Check for updates"}
+          </Button>
+          <Button
+            variant="secondary"
+            onClick={onRecheck}
+            disabled={running || repairing !== null || updates.busy}
+            loading={running}
+          >
+            {running ? "Checking…" : "Re-check"}
+          </Button>
+        </div>
       </div>
+      {updates.error && (
+        <p className="px-6 py-2 border-b border-border text-xs text-danger select-text">
+          {updates.error}
+        </p>
+      )}
 
       {!report ? (
         <div className="px-6 py-10 flex items-center justify-center">
@@ -131,6 +149,16 @@ export function DependencySettings({
                   <p className="text-xs text-text-secondary font-mono select-text break-all">
                     {check.detail}
                   </p>
+                )}
+                {updates.results.has(check.id) && (
+                  <UpdateStatus
+                    update={updates.results.get(check.id)!}
+                    label={check.label}
+                    updating={updates.updating === check.id}
+                    disabled={updates.busy || running}
+                    error={updates.failures.get(check.id) ?? null}
+                    onUpdate={() => void updates.update(check.id)}
+                  />
                 )}
                 {check.severity !== "ok" &&
                   (check.repair ? (
@@ -179,6 +207,106 @@ export function DependencySettings({
       </div>
     </>
   );
+}
+
+const cliName = (checkId: string) => checkId.slice("cli:".length);
+
+/** Update checks for the installed CLIs the report lists, keyed by check id. */
+function useToolUpdates(report: DoctorReport | null, onUpdated: () => void) {
+  const [results, setResults] = useState<Map<string, ToolUpdate>>(new Map());
+  const [failures, setFailures] = useState<Map<string, string>>(new Map());
+  const [checking, setChecking] = useState(false);
+  const [updating, setUpdating] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const check = async () => {
+    const ids = (report?.checks ?? [])
+      .filter((c) => c.id.startsWith("cli:") && c.status === "ok")
+      .map((c) => c.id);
+    setChecking(true);
+    setError(null);
+    setFailures(new Map());
+    try {
+      const found = await checkToolUpdates(ids.map(cliName));
+      setResults(new Map(found.map((update) => [`cli:${update.name}`, update])));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const update = async (checkId: string) => {
+    setUpdating(checkId);
+    setFailures((current) => withoutKey(current, checkId));
+    try {
+      const updated = await updateTool(cliName(checkId));
+      setResults((current) => new Map(current).set(checkId, updated));
+      onUpdated();
+    } catch (e) {
+      setFailures((current) => new Map(current).set(checkId, String(e)));
+    } finally {
+      setUpdating(null);
+    }
+  };
+
+  return {
+    results,
+    failures,
+    checking,
+    updating,
+    error,
+    busy: checking || updating !== null,
+    check,
+    update,
+  };
+}
+
+function withoutKey<V>(map: Map<string, V>, key: string): Map<string, V> {
+  const next = new Map(map);
+  next.delete(key);
+  return next;
+}
+
+function UpdateStatus({
+  update,
+  label,
+  updating,
+  disabled,
+  error,
+  onUpdate,
+}: {
+  update: ToolUpdate;
+  label: string;
+  updating: boolean;
+  disabled: boolean;
+  error: string | null;
+  onUpdate: () => void;
+}) {
+  if (!update.available) {
+    return <p className="text-xs text-text-muted">{upToDateNote(update)}</p>;
+  }
+  return (
+    <div className="space-y-2 pt-1">
+      <p className="text-xs text-warning">
+        Update available: {update.installed} → {update.latest}
+      </p>
+      <div className="flex items-center gap-2">
+        <Button variant="secondary" onClick={onUpdate} disabled={disabled} loading={updating}>
+          {updating ? `Updating ${label}…` : `Update ${label}`}
+        </Button>
+        <span className="text-xs font-mono text-text-secondary select-text">{update.command}</span>
+      </div>
+      {error && <p className="text-xs text-danger select-text whitespace-pre-wrap">{error}</p>}
+    </div>
+  );
+}
+
+function upToDateNote(update: ToolUpdate): string {
+  if (!update.command)
+    return "Can't check for updates: installed outside Homebrew or a package manager.";
+  if (!update.latest) return "Could not read the latest version.";
+  return "Up to date";
 }
 
 function Remedy({ check }: { check: DependencyCheck }) {
