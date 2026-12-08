@@ -23,6 +23,7 @@ vi.mock("../services/store", () => ({
   loadKeepRunningInBackground: vi.fn().mockResolvedValue(true),
   loadCompactIdleChats: vi.fn().mockResolvedValue(true),
   loadAutoShelve: vi.fn().mockResolvedValue({ inactiveDays: 30, since: null }),
+  loadAutoDeleteFinished: vi.fn().mockResolvedValue({ finishedDays: null, since: null }),
   loadAgentViews: vi.fn().mockResolvedValue({ claude: "chat", codex: "chat" }),
   persist: vi.fn().mockResolvedValue(undefined),
 }));
@@ -135,6 +136,15 @@ describe("useStore preferences", () => {
     await act(async () => result.current.updateAutoShelveInactiveDays(null));
     expect(result.current.autoShelve.inactiveDays).toBeNull();
     expect(Date.parse(result.current.autoShelve.since!)).toBeGreaterThanOrEqual(before);
+  });
+
+  it("starts counting time in Finished when the deletion rule changes", async () => {
+    const { result } = renderHook(() => useStore());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const before = Date.now();
+    await act(async () => result.current.updateAutoDeleteFinishedDays(14));
+    expect(result.current.autoDeleteFinished.finishedDays).toBe(14);
+    expect(Date.parse(result.current.autoDeleteFinished.since!)).toBeGreaterThanOrEqual(before);
   });
 
   it("restores the sidebar and shows a banner when saving fails", async () => {

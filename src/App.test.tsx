@@ -171,6 +171,7 @@ beforeEach(() => {
     selectedTasks: [],
     selectWorkspace: mocks.selectWorkspace,
     autoShelve: { inactiveDays: 30, since: null },
+    autoDeleteFinished: { finishedDays: null, since: null },
   });
 });
 afterEach(() => {

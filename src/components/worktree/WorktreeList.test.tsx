@@ -11,6 +11,7 @@ import type { OpenedTask } from "../../hooks/useOpenTask";
 import { loadShowAutomationTasks, persist } from "../../services/store";
 import type { AgentActivities } from "../../services/agentActivity";
 import type { TerminalStatus } from "../../services/terminal";
+import type { AutoDeleteSettings } from "../../services/finishedCleanup";
 
 vi.mock("../../services/store", () => ({
   loadShowAutomationTasks: vi.fn(),
@@ -112,6 +113,7 @@ function fixture({
   onTaskDeleted = vi.fn<TaskActions["delete"]>(),
   agentActivities = {},
   agentSessions = {},
+  autoDeleteFinished = { finishedDays: null, since: null },
 }: {
   tasks?: Task[];
   revealTaskId?: string | null;
@@ -119,6 +121,7 @@ function fixture({
   onTaskDeleted?: TaskActions["delete"];
   agentActivities?: AgentActivities;
   agentSessions?: Record<string, TerminalStatus>;
+  autoDeleteFinished?: AutoDeleteSettings;
 } = {}) {
   const onTaskPinned = vi.fn().mockResolvedValue(undefined);
   const onTaskShelved = vi.fn().mockResolvedValue(undefined);
@@ -164,6 +167,7 @@ function fixture({
       onCloseTask={vi.fn()}
       onSwitchSurface={vi.fn()}
       autoShelve={{ inactiveDays: null, since: null }}
+      autoDeleteFinished={autoDeleteFinished}
       agentActivities={agentActivities}
       agentSessions={agentSessions}
     />
@@ -719,4 +723,18 @@ it("clears the selection when the chosen task leaves the list", () => {
   setTasks(TASKS);
   expect(screen.getByText("second")).not.toHaveAttribute("data-selected");
   expect(keyboardShortcuts().selectedTask).toBeNull();
+});
+
+it("deletes tasks long in Finished without forcing their worktrees", async () => {
+  const onTaskDeleted = vi
+    .fn<TaskActions["delete"]>()
+    .mockResolvedValue({ data: { id: "unpinned" }, warnings: [] });
+  fixture({
+    tasks: [{ ...TASKS[2], shelvedAt: "2026-01-01T00:00:00.000Z" }],
+    onTaskDeleted,
+    autoDeleteFinished: { finishedDays: 1, since: "2026-01-01T00:00:00.000Z" },
+  });
+  await waitFor(() =>
+    expect(onTaskDeleted).toHaveBeenCalledWith("unpinned", { deleteWorktrees: true, force: false })
+  );
 });

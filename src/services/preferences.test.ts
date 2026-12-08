@@ -39,6 +39,7 @@ const values: Preferences = {
   keepRunningInBackground: false,
   compactIdleChats: false,
   autoShelve: { inactiveDays: 14, since: "2026-11-01T00:00:00.000Z" },
+  autoDeleteFinished: { finishedDays: 60, since: "2026-11-01T00:00:00.000Z" },
   scriptApprovals: { "/repo": ["sha256"] },
   agentAlerts: {
     sounds: { done: null, waiting: "Ping" },
@@ -203,6 +204,19 @@ describe("normalization", () => {
     });
   });
 
+  it("keeps Finished tasks unless deletion is set to a valid count", async () => {
+    const { normalizers } = await import("./preferences");
+    expect(normalizers.autoDeleteFinished(undefined)).toEqual({ finishedDays: null, since: null });
+    expect(normalizers.autoDeleteFinished({ finishedDays: 0, since: "yesterday" })).toEqual({
+      finishedDays: null,
+      since: null,
+    });
+    expect(normalizers.autoDeleteFinished({ finishedDays: 2.5 }).finishedDays).toBeNull();
+    expect(
+      normalizers.autoDeleteFinished({ finishedDays: 7, since: "2026-11-01T00:00:00.000Z" })
+    ).toEqual({ finishedDays: 7, since: "2026-11-01T00:00:00.000Z" });
+  });
+
   it("shows automation tasks unless explicitly hidden", async () => {
     const { normalizers } = await import("./preferences");
     expect(normalizers.showAutomationTasks(undefined)).toBe(true);
@@ -245,6 +259,7 @@ describe("optimistic preferences", () => {
     "keepRunningInBackground",
     "compactIdleChats",
     "autoShelve",
+    "autoDeleteFinished",
   ];
 
   it.each(interfaceKeys)("publishes and rolls back %s, reporting the failure", async (key) => {

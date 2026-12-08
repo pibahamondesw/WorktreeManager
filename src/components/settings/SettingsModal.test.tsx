@@ -31,6 +31,7 @@ function renderSettings() {
   const onKeepRunningInBackgroundChange = vi.fn();
   const onCompactIdleChatsChange = vi.fn();
   const onAutoShelveInactiveDaysChange = vi.fn();
+  const onAutoDeleteFinishedDaysChange = vi.fn();
   const onRecheck = vi.fn();
   const onClose = vi.fn();
   function Harness() {
@@ -66,6 +67,8 @@ function renderSettings() {
         onCompactIdleChatsChange={onCompactIdleChatsChange}
         autoShelveInactiveDays={30}
         onAutoShelveInactiveDaysChange={onAutoShelveInactiveDaysChange}
+        autoDeleteFinishedDays={null}
+        onAutoDeleteFinishedDaysChange={onAutoDeleteFinishedDaysChange}
         report={null}
         running={false}
         severity="warning"
@@ -81,6 +84,7 @@ function renderSettings() {
     onKeepRunningInBackgroundChange,
     onCompactIdleChatsChange,
     onAutoShelveInactiveDaysChange,
+    onAutoDeleteFinishedDaysChange,
     onRecheck,
     onClose,
   };
@@ -265,6 +269,13 @@ it("turns off moving inactive tasks to Finished from preferences", () => {
   fireEvent.click(screen.getByRole("tab", { name: "Preferences" }));
   fireEvent.click(screen.getByRole("checkbox", { name: /Move tasks inactive for/ }));
   expect(onAutoShelveInactiveDaysChange).toHaveBeenCalledWith(null);
+});
+
+it("turns on deleting tasks long in Finished from preferences", () => {
+  const { onAutoDeleteFinishedDaysChange } = renderSettings();
+  fireEvent.click(screen.getByRole("tab", { name: "Preferences" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: /Delete tasks in Finished for/ }));
+  expect(onAutoDeleteFinishedDaysChange).toHaveBeenCalledWith(30);
 });
 
 it("groups the CircleCI and Slack blocks under Integrations", async () => {

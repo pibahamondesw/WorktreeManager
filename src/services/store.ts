@@ -245,6 +245,7 @@ export const loadSidebarCollapsed = () => loadPreference("sidebarCollapsed");
 export const loadKeepRunningInBackground = () => loadPreference("keepRunningInBackground");
 export const loadCompactIdleChats = () => loadPreference("compactIdleChats");
 export const loadAutoShelve = () => loadPreference("autoShelve");
+export const loadAutoDeleteFinished = () => loadPreference("autoDeleteFinished");
 export const loadAgentAlerts = () => loadPreference("agentAlerts");
 export const loadNavigationHistory = () => loadPreference("navigationHistory");
 export const loadAutomationInbox = () => loadPreference("automationInbox");

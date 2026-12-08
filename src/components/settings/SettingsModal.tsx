@@ -5,6 +5,7 @@ import { TypographySettings } from "./TypographySettings";
 import { FirstPromptSettings } from "./FirstPromptSettings";
 import { ToolVisibilitySettings } from "./ToolVisibilitySettings";
 import { AutoShelveSetting } from "./AutoShelveSetting";
+import { AutoDeleteFinishedSetting } from "./AutoDeleteFinishedSetting";
 import type { Operations } from "../../services/operations";
 import { useEffect, useRef } from "react";
 import { Modal } from "../ui/Modal";
@@ -76,6 +77,8 @@ interface SettingsModalProps {
   onCompactIdleChatsChange: (compact: boolean) => void;
   autoShelveInactiveDays?: number | null;
   onAutoShelveInactiveDaysChange?: (inactiveDays: number | null) => void;
+  autoDeleteFinishedDays?: number | null;
+  onAutoDeleteFinishedDaysChange?: (finishedDays: number | null) => void;
   firstPromptTemplate?: string;
   onFirstPromptTemplateChange?: (template: string) => Promise<void>;
   report: DoctorReport | null;
@@ -167,6 +170,12 @@ export function SettingsModal(props: SettingsModalProps) {
                           inactiveDays={props.autoShelveInactiveDays ?? null}
                           onChange={props.onAutoShelveInactiveDaysChange}
                         />
+                        {props.onAutoDeleteFinishedDaysChange && (
+                          <AutoDeleteFinishedSetting
+                            finishedDays={props.autoDeleteFinishedDays ?? null}
+                            onChange={props.onAutoDeleteFinishedDaysChange}
+                          />
+                        )}
                       </>
                     )}
                     <h4 className="px-6 pt-4 text-xs font-semibold text-text-primary">Chat</h4>
