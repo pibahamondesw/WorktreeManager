@@ -94,7 +94,7 @@ fn probe_launch(names: &[&str]) -> LoginShell {
         .current_dir(outside_projects())
 }
 
-fn outside_projects() -> PathBuf {
+pub(crate) fn outside_projects() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_dir())
@@ -130,7 +130,7 @@ fn parse_probe_output(stdout: &str) -> HashMap<String, (String, String)> {
         .collect()
 }
 
-fn probe_clis(names: &[String]) -> Vec<CliProbe> {
+pub(crate) fn probe_clis(names: &[String]) -> Vec<CliProbe> {
     let safe: Vec<&str> = names
         .iter()
         .map(String::as_str)
