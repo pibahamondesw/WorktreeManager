@@ -186,6 +186,7 @@ pub fn run() {
                 commands::chat::chat_review,
                 commands::chat::chat_refresh_usage,
                 commands::agent_usage::agent_cached_usage,
+                commands::resources::resource_snapshot,
                 commands::chat::chat_file_search,
                 commands::chat::chat_read_image,
                 commands::chat::chat_clipboard_text,
