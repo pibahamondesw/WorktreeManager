@@ -601,6 +601,7 @@ function App() {
               doctorSeverity={doctorSeverity}
               onOpenSettings={() => setSettingsSection("theme")}
               onOpenAutomations={() => setAutomationsOpen(true)}
+              onOpenTask={(task) => void openTask(task)}
               automationsNeedAttention={
                 automationInbox.unread > 0 || automations.automations.some(needsAttention)
               }

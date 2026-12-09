@@ -41,6 +41,7 @@ const baseProps = {
   doctorSeverity: null,
   onOpenSettings: vi.fn(),
   onOpenAutomations: vi.fn(),
+  onOpenTask: vi.fn(),
   automationsNeedAttention: false,
 };
 
@@ -207,6 +208,7 @@ describe("WorkspaceList automations entry point", () => {
         doctorSeverity={null}
         onOpenSettings={vi.fn()}
         onOpenAutomations={onOpenAutomations}
+        onOpenTask={vi.fn()}
         automationsNeedAttention={automationsNeedAttention}
       />
     );
@@ -246,6 +248,7 @@ it("counts only active tasks per workspace", () => {
       doctorSeverity={null}
       onOpenSettings={vi.fn()}
       onOpenAutomations={vi.fn()}
+      onOpenTask={vi.fn()}
       automationsNeedAttention={false}
     />
   );
