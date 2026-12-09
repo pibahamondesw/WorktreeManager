@@ -120,6 +120,11 @@ export interface GitStatus {
   last_commit_epoch: number;
 }
 
+export interface TaskLabel {
+  name: string;
+  color?: string;
+}
+
 export interface GithubPrStatus {
   state: "open" | "closed" | "merged";
   isDraft: boolean;
@@ -127,6 +132,7 @@ export interface GithubPrStatus {
   review: "approved" | "changes_requested" | "pending";
   hasConflicts?: boolean;
   headSha?: string;
+  labels?: TaskLabel[];
 }
 
 export interface GithubPrCheck {
@@ -148,6 +154,7 @@ export interface IssueLinearInfo {
   project?: { id: string; name: string } | null;
   status: { name: string; type: string } | null;
   prs: PullRequestInfo[];
+  labels?: TaskLabel[];
 }
 
 export type EditorApp = "cursor" | "vscode-web" | "claude-code" | "codex" | "opencode-web" | "zed";

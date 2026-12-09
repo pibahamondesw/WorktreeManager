@@ -4,6 +4,7 @@ import { SlackSettings } from "./SlackSettings";
 import { TypographySettings } from "./TypographySettings";
 import { FirstPromptSettings } from "./FirstPromptSettings";
 import { ToolVisibilitySettings } from "./ToolVisibilitySettings";
+import { TaskTagsSettings } from "./TaskTagsSettings";
 import { AutoShelveSetting } from "./AutoShelveSetting";
 import { AutoDeleteFinishedSetting } from "./AutoDeleteFinishedSetting";
 import type { Operations } from "../../services/operations";
@@ -178,6 +179,8 @@ export function SettingsModal(props: SettingsModalProps) {
                         )}
                       </>
                     )}
+                    <h4 className="px-6 pt-4 text-xs font-semibold text-text-primary">Task tags</h4>
+                    <TaskTagsSettings />
                     <h4 className="px-6 pt-4 text-xs font-semibold text-text-primary">Chat</h4>
                     <ToolVisibilitySettings />
                     {props.shortcutOperations && (

@@ -115,12 +115,14 @@ export class PrEventTracker {
     const previous = this.seen.get(key);
     this.seen.set(key, status);
     if (!previous) return;
+    const eventStatus = { ...status };
+    delete eventStatus.labels;
     for (const action of prActions(previous, status))
       this.emit({
         type: `pr.${action}`,
         task: eventTask(task),
         pr: {
-          ...status,
+          ...eventStatus,
           headSha: status.headSha,
           repo: pr.repoSlug,
           number: pr.number,

@@ -4,6 +4,7 @@ import { Badge } from "../ui/Badge";
 import { PullRequestInfo } from "../../types";
 import { PullRequestDisplayState, PullRequestStateIcon } from "../ui/Icons";
 import { PullRequestChecksPopover } from "./PullRequestChecksPopover";
+import { TaskTags } from "./TaskTags";
 
 const prBadgeVariants: Record<string, "success" | "accent" | "danger" | "default"> = {
   merged: "accent",
@@ -117,6 +118,7 @@ export function PullRequestLinks({
             </Badge>
           </>
         )}
+        {showBadges && <TaskTags tags={status?.labels ?? []} source="github" />}
         {index < prs.length - 1 && <span className="-ml-1 text-text-muted">,</span>}
       </span>
     );

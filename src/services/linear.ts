@@ -88,6 +88,7 @@ interface IssuesBatchResponse {
       id: string;
       state: { name: string; type: string } | null;
       project?: { id: string; name: string } | null;
+      labels?: { nodes: { name: string; color?: string }[] };
       attachments: { nodes: GqlAttachmentNode[] };
     }>;
   };
@@ -260,6 +261,7 @@ const ISSUES_BATCH_QUERY = `
         id
         state { name type }
         project { id name }
+        labels { nodes { name color } }
         attachments { nodes { url title subtitle metadata } }
       }
     }
@@ -767,6 +769,7 @@ export class LinearService {
           project: node.project,
           status: node.state ? { name: node.state.name, type: node.state.type } : null,
           prs: extractPrsFromAttachments(node.attachments?.nodes ?? []),
+          labels: node.labels?.nodes.map(({ name, color }) => ({ name, color })) ?? [],
         };
       }
       return result;

@@ -98,7 +98,11 @@ describe("automation app events", () => {
     tracker.observe(task, pr, open);
     expect(emit).not.toHaveBeenCalled();
 
-    tracker.observe(task, pr, { ...open, state: "merged" });
+    tracker.observe(task, pr, {
+      ...open,
+      state: "merged",
+      labels: [{ name: "bug", color: "#d73a4a" }],
+    });
     tracker.observe({ ...task, id: "t2" }, pr, { ...open, state: "merged" });
 
     expect(emit).toHaveBeenCalledOnce();

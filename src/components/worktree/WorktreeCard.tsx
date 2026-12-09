@@ -22,6 +22,7 @@ import {
   PullRequestInfo,
 } from "../../types";
 import { PullRequestLinks } from "./PullRequestLinks";
+import { TaskTags } from "./TaskTags";
 import { runTaskAction, TaskActionId } from "../../services/taskActions";
 import { groupTaskPrs } from "../../services/taskLinear";
 import { openCreatePr } from "../../services/pullRequest";
@@ -313,6 +314,7 @@ export const WorktreeCard = memo(function WorktreeCard({
                 <Badge variant={stateVariant[status.type] ?? "default"}>{status.name}</Badge>
               </span>
             )}
+            <TaskTags tags={linearInfo?.labels ?? []} source="linear" />
             {task.automationId && (
               <span className="inline-flex" title={`Created by automation ${task.automationId}`}>
                 <Badge variant="accent">Automation</Badge>

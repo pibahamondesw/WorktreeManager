@@ -154,6 +154,7 @@ it("loads projects in bounded batches and preserves successful batches on failur
             id,
             project: { id: "project", name: "API" },
             state: null,
+            labels: { nodes: [{ name: "Bug", color: "#eb5757" }] },
             attachments: { nodes: [] },
           })),
         },
@@ -166,6 +167,7 @@ it("loads projects in bounded batches and preserves successful batches on failur
   expect(request.mock.calls.map((call) => call[1].filter.id.in.length)).toEqual([50, 50, 1]);
   expect(Object.keys(result)).toHaveLength(101);
   expect(result["issue-100"].project).toEqual({ id: "project", name: "API" });
+  expect(result["issue-100"].labels).toEqual([{ name: "Bug", color: "#eb5757" }]);
   request.mockRejectedValueOnce(new Error("offline"));
   const partial = await service.fetchIssueLinearInfoBatch(ids);
   expect(Object.keys(partial)).toHaveLength(51);
