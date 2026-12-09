@@ -19,7 +19,12 @@ import { useWindowDrag } from "./hooks/useWindowDrag";
 import { useNavigationHistory } from "./hooks/useNavigationHistory";
 import { usePresence } from "./hooks/usePresence";
 import { useOpenTask } from "./hooks/useOpenTask";
-import { NavigationEntry, lastTaskVisits } from "./navigation/history";
+import {
+  NavigationDirection,
+  NavigationEntry,
+  lastTaskVisits,
+  locationLabel,
+} from "./navigation/history";
 import { useTaskActivityRecorder } from "./hooks/useTaskActivityRecorder";
 import { withScope } from "./search/query";
 import { WorkspaceAction } from "./search/commands";
@@ -179,6 +184,8 @@ function App() {
     recordWorkspaceVisit,
     back: goBack,
     forward: goForward,
+    jumpTo: jumpToLocation,
+    toward: historyToward,
     ...history
   } = useNavigationHistory({
     isNavigable,
@@ -259,12 +266,24 @@ function App() {
     [operations, createTask, removeTask]
   );
 
+  const locationsToward = useCallback(
+    (direction: NavigationDirection) =>
+      historyToward(direction).map(({ index, entry }) => ({
+        label: locationLabel(entry, state.tasks, state.workspaces),
+        index,
+        entry,
+      })),
+    [historyToward, state.tasks, state.workspaces]
+  );
+
   const listNavigation = useMemo<ListNavigation>(
     () => ({
       canGoBack: history.canGoBack,
       canGoForward: history.canGoForward,
       goBack,
       goForward,
+      locationsToward,
+      goToLocation: jumpToLocation,
       openRecentlyViewed,
       sidebarCollapsed,
       expandSidebar: toggleSidebarCollapsed,
@@ -275,6 +294,8 @@ function App() {
       history.canGoForward,
       goBack,
       goForward,
+      locationsToward,
+      jumpToLocation,
       openRecentlyViewed,
       sidebarCollapsed,
       toggleSidebarCollapsed,

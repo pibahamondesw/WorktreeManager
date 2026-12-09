@@ -6,6 +6,7 @@ import {
   NavigationEntry,
   NavigationHistory,
   appendVisit,
+  navigableIndexes,
   nextNavigableIndex,
   pushEntry,
   seedSession,
@@ -79,15 +80,35 @@ export function useNavigationHistory({ isNavigable, onNavigate }: Params) {
     [record]
   );
 
+  /** Ignored when `entry` is no longer at `index`, as after a visit reshaped the stack. */
+  const jumpTo = useCallback(
+    (index: number, entry: NavigationEntry) => {
+      const current = historyRef.current;
+      if (current.entries[index] !== entry || !isNavigable(entry)) return;
+      commit({ ...current, cursor: index });
+      onNavigate(entry);
+    },
+    [commit, isNavigable, onNavigate]
+  );
+
   const step = useCallback(
     (direction: NavigationDirection) => {
       const current = historyRef.current;
       const index = nextNavigableIndex(current, direction, isNavigable);
-      if (index === null) return;
-      commit({ ...current, cursor: index });
-      onNavigate(current.entries[index]);
+      if (index !== null) jumpTo(index, current.entries[index]);
     },
-    [commit, isNavigable, onNavigate]
+    [isNavigable, jumpTo]
+  );
+
+  const toward = useCallback(
+    (direction: NavigationDirection) => {
+      const current = historyRef.current;
+      return navigableIndexes(current, direction, isNavigable).map((index) => ({
+        index,
+        entry: current.entries[index],
+      }));
+    },
+    [isNavigable]
   );
 
   return {
@@ -97,6 +118,8 @@ export function useNavigationHistory({ isNavigable, onNavigate }: Params) {
     canGoForward: nextNavigableIndex(history, 1, isNavigable) !== null,
     back: useCallback(() => step(-1), [step]),
     forward: useCallback(() => step(1), [step]),
+    jumpTo,
+    toward,
     recordWorkspaceVisit,
     recordTaskVisit,
   };

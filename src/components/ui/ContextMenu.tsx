@@ -84,9 +84,9 @@ export function ContextMenu<Action extends { label: string }>({
       style={placed}
       className="fixed z-50 rounded-lg border border-border bg-bg-secondary p-1 shadow-xl"
     >
-      {actions.map((action) => (
+      {actions.map((action, index) => (
         <button
-          key={action.label}
+          key={`${index}:${action.label}`}
           role="menuitem"
           type="button"
           title={action.label}

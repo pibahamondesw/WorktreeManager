@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => ({
   historyBack: vi.fn(),
   historyForward: vi.fn(),
   visits: [] as unknown[],
+  historyJumpTo: vi.fn(),
+  historyToward: vi.fn<(direction: number) => { index: number; entry: unknown }[]>(),
   recordWorkspaceVisit: vi.fn(),
   recordTaskVisit: vi.fn(),
   historyParams: { onNavigate: (() => undefined) as (entry: unknown) => void },
@@ -65,6 +67,8 @@ vi.mock("./hooks/useNavigationHistory", () => ({
     canGoForward: true,
     back: mocks.historyBack,
     forward: mocks.historyForward,
+    jumpTo: mocks.historyJumpTo,
+    toward: mocks.historyToward,
     recordWorkspaceVisit: mocks.recordWorkspaceVisit,
     recordTaskVisit: mocks.recordTaskVisit,
   }),
@@ -114,13 +118,26 @@ vi.mock("./components/worktree/WorktreeList", () => ({
     workspace,
     openedTask,
     onOpenTask,
+    navigation,
   }: {
     tasks: Task[];
     workspace: Workspace;
     openedTask: { taskId: string } | null;
     onOpenTask: (task: Task) => Promise<boolean>;
+    navigation: {
+      locationsToward: (direction: -1) => { label: string; index: number; entry: unknown }[];
+      goToLocation: (index: number, entry: unknown) => void;
+    };
   }) => (
     <>
+      {navigation.locationsToward(-1).map((location) => (
+        <button
+          key={location.label}
+          onClick={() => navigation.goToLocation(location.index, location.entry)}
+        >
+          Previous: {location.label}
+        </button>
+      ))}
       <div>{openedTask ? "Task surface" : "Tasks"}</div>
       <div>Current workspace: {workspace.name}</div>
       {tasks[0] && <button onClick={() => void onOpenTask(tasks[0])}>Open task</button>}
@@ -156,6 +173,8 @@ beforeEach(() => {
   mocks.historyForward.mockClear();
   mocks.recordWorkspaceVisit.mockClear();
   mocks.recordTaskVisit.mockClear();
+  mocks.historyJumpTo.mockClear();
+  mocks.historyToward.mockReset().mockReturnValue([]);
   mocks.visits = [];
   mocks.listen.mockReset().mockResolvedValue(mocks.unlisten);
   mocks.unlisten.mockReset();
@@ -688,6 +707,16 @@ describe("navigation history shortcuts", () => {
     render(<App />);
     fireEvent.keyDown(window, { key, metaKey: true });
     expect(mocks[handler]).toHaveBeenCalledOnce();
+  });
+
+  it("names the previous locations and jumps to the picked one", () => {
+    const entry = { kind: "workspace", workspaceId: "first", at: "" };
+    mocks.historyToward.mockImplementation((direction) =>
+      direction === -1 ? [{ index: 4, entry }] : []
+    );
+    const view = render(<App />);
+    fireEvent.click(view.getByRole("button", { name: "Previous: First" }));
+    expect(mocks.historyJumpTo).toHaveBeenCalledExactlyOnceWith(4, entry);
   });
 
   it("switches workspace when history navigation lands on another one", () => {

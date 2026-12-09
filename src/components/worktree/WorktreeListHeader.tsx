@@ -1,5 +1,5 @@
 import { useShortcutLabels } from "../../shortcuts/runtime";
-import { ReactNode } from "react";
+import { MouseEvent, ReactNode, useCallback, useState } from "react";
 import { Button } from "../ui/Button";
 import { EditorPicker } from "../ui/EditorPicker";
 import {
@@ -11,7 +11,21 @@ import {
   ChevronRightIcon,
   RecentIcon,
 } from "../ui/Icons";
+import { ContextMenu, MenuPosition } from "../ui/ContextMenu";
 import { EditorApp } from "../../types";
+import { NavigationDirection, NavigationEntry } from "../../navigation/history";
+
+export interface HistoryLocation {
+  label: string;
+  index: number;
+  entry: NavigationEntry;
+}
+
+interface HistoryMenu {
+  label: string;
+  position: MenuPosition;
+  locations: HistoryLocation[];
+}
 
 interface WorktreeListHeaderProps {
   workspaceName: string;
@@ -30,6 +44,8 @@ interface WorktreeListHeaderProps {
   canGoForward: boolean;
   onGoBack: () => void;
   onGoForward: () => void;
+  locationsToward: (direction: NavigationDirection) => HistoryLocation[];
+  onGoToLocation: (index: number, entry: NavigationEntry) => void;
   onOpenRecentlyViewed: () => void;
 }
 
@@ -50,9 +66,24 @@ export function WorktreeListHeader({
   canGoForward,
   onGoBack,
   onGoForward,
+  locationsToward,
+  onGoToLocation,
   onOpenRecentlyViewed,
 }: WorktreeListHeaderProps) {
   const shortcutLabel = useShortcutLabels();
+  const [historyMenu, setHistoryMenu] = useState<HistoryMenu | null>(null);
+  const closeHistoryMenu = useCallback(() => setHistoryMenu(null), []);
+  const openHistoryMenu =
+    (direction: NavigationDirection, label: string) => (event: MouseEvent) => {
+      event.preventDefault();
+      const locations = locationsToward(direction);
+      if (locations.length === 0) return;
+      setHistoryMenu({
+        label,
+        position: { left: event.clientX, top: event.clientY },
+        locations,
+      });
+    };
   return (
     <>
       <div
@@ -82,6 +113,7 @@ export function WorktreeListHeader({
               title={`Previous location (${shortcutLabel("app.history.back")})`}
               disabled={!canGoBack}
               onClick={onGoBack}
+              onContextMenu={openHistoryMenu(-1, "Previous locations")}
             >
               <ChevronLeftIcon size={14} />
             </HistoryButton>
@@ -89,6 +121,7 @@ export function WorktreeListHeader({
               title={`Next location (${shortcutLabel("app.history.forward")})`}
               disabled={!canGoForward}
               onClick={onGoForward}
+              onContextMenu={openHistoryMenu(1, "Next locations")}
             >
               <ChevronRightIcon size={14} />
             </HistoryButton>
@@ -133,6 +166,19 @@ export function WorktreeListHeader({
           </Button>
         </div>
       </div>
+      {historyMenu && (
+        <ContextMenu
+          label={historyMenu.label}
+          position={historyMenu.position}
+          actions={historyMenu.locations}
+          onPick={(location) => {
+            setHistoryMenu(null);
+            onGoToLocation(location.index, location.entry);
+          }}
+          onDismiss={closeHistoryMenu}
+          onClose={closeHistoryMenu}
+        />
+      )}
     </>
   );
 }
@@ -140,11 +186,13 @@ export function WorktreeListHeader({
 function HistoryButton({
   title,
   disabled,
+  onContextMenu,
   onClick,
   children,
 }: {
   title: string;
   disabled?: boolean;
+  onContextMenu?: (event: MouseEvent) => void;
   onClick: () => void;
   children: React.ReactNode;
 }) {
@@ -152,6 +200,7 @@ function HistoryButton({
     <button
       type="button"
       onClick={onClick}
+      onContextMenu={onContextMenu}
       disabled={disabled}
       aria-label={title}
       title={title}

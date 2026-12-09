@@ -164,6 +164,49 @@ describe("useNavigationHistory", () => {
     );
   });
 
+  it("lists the locations in each direction and jumps to one without re-recording", async () => {
+    const { result, onNavigate } = setup((e) => e.kind !== "task" || e.taskId !== "gone");
+    await waitFor(() => expect(mocks.loadNavigationHistory).toHaveBeenCalled());
+
+    act(() => result.current.recordWorkspaceVisit("w1"));
+    act(() => result.current.recordTaskVisit(task("gone", "w1")));
+    act(() => result.current.recordTaskVisit(task("t1", "w1")));
+    act(() => result.current.recordWorkspaceVisit("w2"));
+
+    const back = result.current.toward(-1);
+    expect(back.map(({ index }) => index)).toEqual([2, 0]);
+    expect(result.current.toward(1)).toEqual([]);
+
+    act(() => result.current.jumpTo(0, back[1].entry));
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ workspaceId: "w1" })
+    );
+    expect(result.current.toward(1).map(({ index }) => index)).toEqual([2, 3]);
+    expect(mocks.persist).toHaveBeenCalledTimes(4);
+
+    act(() => result.current.jumpTo(1, result.current.entries[1]));
+    act(() => result.current.jumpTo(9, back[0].entry));
+    expect(onNavigate).toHaveBeenCalledOnce();
+  });
+
+  it("ignores a jump whose entry moved after a new visit reshaped the stack", async () => {
+    const { result, onNavigate } = setup();
+    await waitFor(() => expect(mocks.loadNavigationHistory).toHaveBeenCalled());
+
+    act(() => result.current.recordWorkspaceVisit("w1"));
+    act(() => result.current.recordWorkspaceVisit("w2"));
+    act(() => result.current.recordWorkspaceVisit("w3"));
+    act(() => result.current.back());
+    act(() => result.current.back());
+    const [next] = result.current.toward(1);
+    onNavigate.mockClear();
+
+    act(() => result.current.recordWorkspaceVisit("w4"));
+    act(() => result.current.jumpTo(next.index, next.entry));
+
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
   it("does nothing when there is nowhere to go", async () => {
     const { result, onNavigate } = setup();
     await waitFor(() => expect(mocks.loadNavigationHistory).toHaveBeenCalled());

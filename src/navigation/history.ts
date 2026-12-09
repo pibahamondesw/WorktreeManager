@@ -1,4 +1,4 @@
-import type { Task } from "../types";
+import type { Task, Workspace } from "../types";
 
 export type NavigationEntry =
   | { kind: "workspace"; workspaceId: string; at: string }
@@ -79,10 +79,27 @@ export function nextNavigableIndex(
   direction: NavigationDirection,
   isNavigable: (entry: NavigationEntry) => boolean
 ): number | null {
-  for (let i = history.cursor + direction; i >= 0 && i < history.entries.length; i += direction) {
-    if (isNavigable(history.entries[i])) return i;
+  return navigableIndexes(history, direction, isNavigable, 1)[0] ?? null;
+}
+
+export const HISTORY_MENU_LIMIT = 15;
+
+/** Indexes of the visitable entries in `direction`, nearest first, as a browser's back menu. */
+export function navigableIndexes(
+  history: NavigationHistory,
+  direction: NavigationDirection,
+  isNavigable: (entry: NavigationEntry) => boolean,
+  limit = HISTORY_MENU_LIMIT
+): number[] {
+  const indexes: number[] = [];
+  for (
+    let i = history.cursor + direction;
+    i >= 0 && i < history.entries.length && indexes.length < limit;
+    i += direction
+  ) {
+    if (isNavigable(history.entries[i])) indexes.push(i);
   }
-  return null;
+  return indexes;
 }
 
 export function lastTaskVisits(entries: NavigationEntry[]): Map<string, string> {
@@ -91,6 +108,21 @@ export function lastTaskVisits(entries: NavigationEntry[]): Map<string, string> 
     if (entry.kind === "task") visits.set(entry.taskId, entry.at);
   }
   return visits;
+}
+
+/** How a history menu names an entry; callers pass entries that still resolve. */
+export function locationLabel(
+  entry: NavigationEntry,
+  tasks: Task[],
+  workspaces: Workspace[]
+): string {
+  if (entry.kind === "workspace") {
+    return workspaces.find((w) => w.id === entry.workspaceId)?.name ?? "";
+  }
+  const task = tasks.find((t) => t.id === entry.taskId);
+  return [task?.linearIssueIdentifier, task?.linearIssueTitle || task?.branchName]
+    .filter(Boolean)
+    .join(" ");
 }
 
 export const RECENTLY_VIEWED_LIMIT = 10;
