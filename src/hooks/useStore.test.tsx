@@ -22,6 +22,7 @@ vi.mock("../services/store", () => ({
   loadSidebarCollapsed: vi.fn().mockResolvedValue(false),
   loadKeepRunningInBackground: vi.fn().mockResolvedValue(true),
   loadCompactIdleChats: vi.fn().mockResolvedValue(true),
+  loadCloneCheckouts: vi.fn().mockResolvedValue(true),
   loadAutoShelve: vi.fn().mockResolvedValue({ inactiveDays: 30, since: null }),
   loadAutoDeleteFinished: vi.fn().mockResolvedValue({ finishedDays: null, since: null }),
   loadAgentViews: vi.fn().mockResolvedValue({ claude: "chat", codex: "chat" }),

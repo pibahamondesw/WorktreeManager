@@ -15,6 +15,7 @@ import {
   loadSidebarCollapsed,
   loadKeepRunningInBackground,
   loadCompactIdleChats,
+  loadCloneCheckouts,
   loadAutoShelve,
   loadAutoDeleteFinished,
   persist,
@@ -55,6 +56,7 @@ export function useStore() {
     sidebarCollapsed,
     keepRunningInBackground,
     compactIdleChats,
+    cloneCheckouts,
     autoShelve,
     autoDeleteFinished,
   } = preferences;
@@ -125,6 +127,7 @@ export function useStore() {
       loadAgentViews(),
       loadKeepRunningInBackground(),
       loadCompactIdleChats(),
+      loadCloneCheckouts(),
       loadAutoShelve(),
       loadAutoDeleteFinished(),
       loadTypography(),
@@ -140,6 +143,7 @@ export function useStore() {
           views,
           keepRunning,
           compactIdle,
+          cloneCheckoutsEnabled,
           autoShelveSettings,
           autoDeleteSettings,
           fonts,
@@ -158,6 +162,7 @@ export function useStore() {
             sidebarCollapsed: collapsed,
             keepRunningInBackground: keepRunning,
             compactIdleChats: compactIdle,
+            cloneCheckouts: cloneCheckoutsEnabled,
             autoShelve: autoShelveSettings,
             autoDeleteFinished: autoDeleteSettings,
           });
@@ -345,6 +350,15 @@ export function useStore() {
     [preferenceSession]
   );
 
+  const updateCloneCheckouts = useCallback(
+    (clone: boolean) =>
+      preferenceSession.update(
+        { cloneCheckouts: clone },
+        "Failed to save the worktree cloning preference"
+      ),
+    [preferenceSession]
+  );
+
   const updateAutoShelveInactiveDays = useCallback(
     (inactiveDays: number | null) =>
       preferenceSession.update(
@@ -442,6 +456,8 @@ export function useStore() {
     updateKeepRunningInBackground,
     compactIdleChats,
     updateCompactIdleChats,
+    cloneCheckouts,
+    updateCloneCheckouts,
     autoShelve,
     updateAutoShelveInactiveDays,
     autoDeleteFinished,

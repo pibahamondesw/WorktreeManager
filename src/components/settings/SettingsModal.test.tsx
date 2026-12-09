@@ -30,6 +30,7 @@ function renderSettings() {
   const onAlertsChange = vi.fn();
   const onKeepRunningInBackgroundChange = vi.fn();
   const onCompactIdleChatsChange = vi.fn();
+  const onCloneCheckoutsChange = vi.fn();
   const onAutoShelveInactiveDaysChange = vi.fn();
   const onAutoDeleteFinishedDaysChange = vi.fn();
   const onRecheck = vi.fn();
@@ -65,6 +66,8 @@ function renderSettings() {
         onKeepRunningInBackgroundChange={onKeepRunningInBackgroundChange}
         compactIdleChats
         onCompactIdleChatsChange={onCompactIdleChatsChange}
+        cloneCheckouts
+        onCloneCheckoutsChange={onCloneCheckoutsChange}
         autoShelveInactiveDays={30}
         onAutoShelveInactiveDaysChange={onAutoShelveInactiveDaysChange}
         autoDeleteFinishedDays={null}
@@ -83,6 +86,7 @@ function renderSettings() {
     onAlertsChange,
     onKeepRunningInBackgroundChange,
     onCompactIdleChatsChange,
+    onCloneCheckoutsChange,
     onAutoShelveInactiveDaysChange,
     onAutoDeleteFinishedDaysChange,
     onRecheck,
@@ -218,6 +222,17 @@ describe("SettingsModal", () => {
     expect(toggle).toBeChecked();
     fireEvent.click(toggle);
     expect(onCompactIdleChatsChange).toHaveBeenCalledWith(false);
+  });
+
+  it("turns off creating worktrees from cached checkouts", () => {
+    const { onCloneCheckoutsChange } = renderSettings();
+    fireEvent.click(screen.getByRole("tab", { name: "Preferences" }));
+    const toggle = screen.getByRole("checkbox", {
+      name: "Create worktrees from cached checkouts",
+    });
+    expect(toggle).toBeChecked();
+    fireEvent.click(toggle);
+    expect(onCloneCheckoutsChange).toHaveBeenCalledWith(false);
   });
 
   it("shows hooks that report to another app and replaces them only after confirming", async () => {

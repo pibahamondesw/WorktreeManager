@@ -45,6 +45,8 @@ export interface Preferences {
   keepRunningInBackground: boolean;
   /** Compact idle Claude chats with a large context before the prompt cache expires. */
   compactIdleChats: boolean;
+  /** Create worktrees by cloning a recent checkout with APFS clonefile (macOS). */
+  cloneCheckouts: boolean;
   autoShelve: AutoShelveSettings;
   autoDeleteFinished: AutoDeleteSettings;
   scriptApprovals: Record<string, string[]>;
@@ -121,6 +123,7 @@ export const normalizers: { [K in keyof PersistedValues]: (raw: unknown) => Pers
   sidebarCollapsed: (raw) => raw === true,
   keepRunningInBackground: (raw) => raw !== false,
   compactIdleChats: (raw) => raw !== false,
+  cloneCheckouts: (raw) => raw !== false,
   autoShelve: (raw) => {
     const value = record(raw);
     const days = value.inactiveDays;
@@ -261,6 +264,7 @@ export type InterfacePreferences = Pick<
   | "sidebarCollapsed"
   | "keepRunningInBackground"
   | "compactIdleChats"
+  | "cloneCheckouts"
   | "autoShelve"
   | "autoDeleteFinished"
 >;
@@ -276,6 +280,7 @@ export function defaultInterfacePreferences(): InterfacePreferences {
     sidebarCollapsed: normalizers.sidebarCollapsed(undefined),
     keepRunningInBackground: normalizers.keepRunningInBackground(undefined),
     compactIdleChats: normalizers.compactIdleChats(undefined),
+    cloneCheckouts: normalizers.cloneCheckouts(undefined),
     autoShelve: normalizers.autoShelve(undefined),
     autoDeleteFinished: normalizers.autoDeleteFinished(undefined),
   };

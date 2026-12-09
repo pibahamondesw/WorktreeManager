@@ -7,6 +7,7 @@ import { ToolVisibilitySettings } from "./ToolVisibilitySettings";
 import { TaskTagsSettings } from "./TaskTagsSettings";
 import { AutoShelveSetting } from "./AutoShelveSetting";
 import { AutoDeleteFinishedSetting } from "./AutoDeleteFinishedSetting";
+import { IS_WINDOWS } from "../../platform";
 import type { Operations } from "../../services/operations";
 import { useEffect, useRef } from "react";
 import { Modal } from "../ui/Modal";
@@ -76,6 +77,8 @@ interface SettingsModalProps {
   onKeepRunningInBackgroundChange: (keepRunning: boolean) => void;
   compactIdleChats: boolean;
   onCompactIdleChatsChange: (compact: boolean) => void;
+  cloneCheckouts: boolean;
+  onCloneCheckoutsChange: (clone: boolean) => void;
   autoShelveInactiveDays?: number | null;
   onAutoShelveInactiveDaysChange?: (inactiveDays: number | null) => void;
   autoDeleteFinishedDays?: number | null;
@@ -175,6 +178,12 @@ export function SettingsModal(props: SettingsModalProps) {
                           <AutoDeleteFinishedSetting
                             finishedDays={props.autoDeleteFinishedDays ?? null}
                             onChange={props.onAutoDeleteFinishedDaysChange}
+                          />
+                        )}
+                        {!IS_WINDOWS && (
+                          <CloneCheckoutsSetting
+                            clone={props.cloneCheckouts}
+                            onChange={props.onCloneCheckoutsChange}
                           />
                         )}
                       </>
@@ -288,6 +297,29 @@ function BackgroundSetting({
         Closing the window while an agent is mid-turn hides it instead of quitting, so the turn can
         finish; the app quits once it does. Reopen it from the Dock or with wtm. Quitting ends
         sessions; chats can be resumed.
+      </p>
+    </div>
+  );
+}
+
+function CloneCheckoutsSetting({
+  clone,
+  onChange,
+}: {
+  clone: boolean;
+  onChange: (clone: boolean) => void;
+}) {
+  return (
+    <div className="px-6 pb-6 space-y-1">
+      <label className="flex items-center gap-2 text-sm text-text-primary cursor-pointer">
+        <input type="checkbox" checked={clone} onChange={(e) => onChange(e.target.checked)} />
+        Create worktrees from cached checkouts
+      </label>
+      <p className="text-xs text-text-muted">
+        Clones one of the three most recent checkouts of each repository with APFS copy-on-write
+        instead of writing every file again, then updates it to the new branch. Falls back to a
+        normal checkout for Git LFS, sparse checkouts or a different disk. The cache lives in
+        ~/Library/Caches/WorktreeManager and shares disk blocks with your worktrees.
       </p>
     </div>
   );

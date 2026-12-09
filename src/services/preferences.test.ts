@@ -38,6 +38,7 @@ const values: Preferences = {
   sidebarCollapsed: true,
   keepRunningInBackground: false,
   compactIdleChats: false,
+  cloneCheckouts: false,
   autoShelve: { inactiveDays: 14, since: "2026-11-01T00:00:00.000Z" },
   autoDeleteFinished: { finishedDays: 60, since: "2026-11-01T00:00:00.000Z" },
   scriptApprovals: { "/repo": ["sha256"] },
@@ -187,6 +188,13 @@ describe("normalization", () => {
     expect(normalizers.compactIdleChats(undefined)).toBe(true);
     expect(normalizers.compactIdleChats("false")).toBe(true);
     expect(normalizers.compactIdleChats(false)).toBe(false);
+  });
+
+  it("clones checkouts unless explicitly turned off", async () => {
+    const { normalizers } = await import("./preferences");
+    expect(normalizers.cloneCheckouts(undefined)).toBe(true);
+    expect(normalizers.cloneCheckouts("false")).toBe(true);
+    expect(normalizers.cloneCheckouts(false)).toBe(false);
   });
 
   it("moves tasks after 30 inactive days unless turned off or set to a valid count", async () => {
