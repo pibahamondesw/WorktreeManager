@@ -1,4 +1,5 @@
 import {
+  Activity,
   ArrowUpRight,
   Bell,
   BookOpen,
@@ -104,6 +105,7 @@ export const NotebookIcon = libraryIcon(Notebook, 14);
 export const CodeBranchIcon = libraryIcon(SquareCode, 24);
 export const GearIcon = libraryIcon(Settings, 14);
 export const AutomationIcon = libraryIcon(Zap, 14);
+export const ResourcesIcon = libraryIcon(Activity, 14);
 export const WrenchIcon = libraryIcon(Wrench, 32);
 export const SidebarIcon = libraryIcon(PanelLeft, 14);
 export const BellIcon = libraryIcon(Bell, 14);

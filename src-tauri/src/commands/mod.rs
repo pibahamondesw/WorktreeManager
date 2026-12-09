@@ -22,6 +22,7 @@ pub mod login_shell;
 pub mod notes;
 pub mod opencode;
 pub mod process;
+pub mod resources;
 pub mod scripts;
 pub mod shell_env;
 pub mod terminal;

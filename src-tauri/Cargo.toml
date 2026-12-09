@@ -53,6 +53,7 @@ serde_norway = "0.9"
 croner = { version = "4", default-features = false, features = ["jiff"] }
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 jsonschema = { version = "0.33.0", default-features = false }
+sysinfo = { version = "0.36.1", default-features = false, features = ["system"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"

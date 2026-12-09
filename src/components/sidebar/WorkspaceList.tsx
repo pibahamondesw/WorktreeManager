@@ -6,6 +6,7 @@ import { AddWorkspaceModal } from "./AddWorkspaceModal";
 import { EditWorkspaceModal } from "./EditWorkspaceModal";
 import { RemoveWorkspaceModal } from "./RemoveWorkspaceModal";
 import { PlusIcon, GearIcon, GripIcon, SidebarIcon, AutomationIcon } from "../ui/Icons";
+import { ResourceMonitor } from "./ResourceMonitor";
 import { ContextMenu, MenuPosition } from "../ui/ContextMenu";
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, useSidebarWidth } from "../../hooks/useSidebarWidth";
 import { DeleteOptions, OperationResult } from "../../services/operations";
@@ -64,6 +65,7 @@ interface WorkspaceListProps {
   doctorSeverity: CheckSeverity | null;
   onOpenSettings: () => void;
   onOpenAutomations: () => void;
+  onOpenTask: (task: Task) => void;
   /** An automation is invalid, failing or auto-paused. */
   automationsNeedAttention: boolean;
   /** Palette (or anything else) asking this list to open a sidebar overlay. */
@@ -90,6 +92,7 @@ export function WorkspaceList({
   doctorSeverity,
   onOpenSettings,
   onOpenAutomations,
+  onOpenTask,
   automationsNeedAttention,
   workspaceAction,
   onWorkspaceActionHandled,
@@ -294,7 +297,7 @@ export function WorkspaceList({
         })}
       </div>
 
-      {/* Footer: automations and global settings */}
+      {/* Footer: automations, resources and global settings */}
       <div className="flex-shrink-0 border-t border-border px-4 py-2 flex flex-col gap-0.5">
         <button
           onClick={onOpenAutomations}
@@ -310,6 +313,7 @@ export function WorkspaceList({
             <span aria-hidden="true" className="ml-auto w-1.5 h-1.5 rounded-full bg-warning" />
           )}
         </button>
+        <ResourceMonitor tasks={tasks} workspaces={workspaces} onOpenTask={onOpenTask} />
         <button
           onClick={onOpenSettings}
           className="w-full min-w-0 flex items-center gap-2 px-2 py-1.5 rounded-lg text-text-muted hover:text-text-primary hover:bg-bg-hover transition-colors cursor-pointer text-xs"

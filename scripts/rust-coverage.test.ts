@@ -187,6 +187,7 @@ describe("Rust coverage pipeline", () => {
         "commands::codex_usage::tests::",
         "commands::login_shell::tests::",
         "commands::process::tests::",
+        "commands::resources::tests::",
         "commands::doctor::tests::",
         "commands::tool_updates::tests::",
         "commands::doppler::tests::",
