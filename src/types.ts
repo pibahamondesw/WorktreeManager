@@ -133,6 +133,8 @@ export interface GithubPrStatus {
   hasConflicts?: boolean;
   headSha?: string;
   labels?: TaskLabel[];
+  checksTotal?: number;
+  checksDone?: number;
 }
 
 export interface GithubPrCheck {

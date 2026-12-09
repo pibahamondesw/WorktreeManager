@@ -42,9 +42,11 @@ it("shares verified CI, review and draft with both rendered views", async () => 
     </div>
   );
   await act(() => refreshGithubPrs([pr]));
-  expect(screen.getAllByText("CI running")).toHaveLength(2);
+  expect(screen.getAllByRole("button", { name: "CI running" })).toHaveLength(2);
+  expect(screen.queryByText("CI running")).not.toBeInTheDocument();
   expect(screen.getAllByText("Changes requested")).toHaveLength(2);
-  expect(screen.getAllByText("draft")).toHaveLength(2);
+  expect(screen.queryByText("draft")).not.toBeInTheDocument();
+  expect(document.querySelectorAll('[data-state="draft"]')).toHaveLength(2);
   expect(screen.queryByText("open")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Mark as ready" }));
   expect(onReady).toHaveBeenCalledWith(pr);
@@ -57,7 +59,8 @@ it("keeps existing links and hides ready when GitHub is unavailable", async () =
   vi.mocked(invoke).mockRejectedValue(new Error("missing gh"));
   render(<PullRequestLinks prs={[pr]} onReady={vi.fn()} />);
   await act(() => refreshGithubPrs([pr]));
-  expect(screen.getByText("draft")).toBeInTheDocument();
+  expect(screen.queryByText("draft")).not.toBeInTheDocument();
+  expect(screen.getByTitle("#1 (draft): One")).toBeInTheDocument();
   expect(screen.queryByText("Mark as ready")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: /#1/ }));
   expect(openUrl).toHaveBeenCalledWith(pr.url);
@@ -72,10 +75,34 @@ it("omits CI when no checks exist and hides active chips for merged PRs", async 
     <PullRequestLinks prs={[pr, { ...pr, number: 2, url: `${pr.url}2` }]} onReady={vi.fn()} />
   );
   await act(() => refreshGithubPrs([pr, { ...pr, number: 2 }]));
-  expect(screen.queryByText(/^CI /)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^CI / })).not.toBeInTheDocument();
   expect(screen.getAllByText("Changes requested")).toHaveLength(1);
   expect(screen.getByText("merged")).toBeInTheDocument();
   expect(screen.queryByText("Mark as ready")).not.toBeInTheDocument();
+});
+
+it("shows CI as an icon with the share of finished checks while running", async () => {
+  vi.mocked(invoke).mockResolvedValue({
+    1: { ...status, isDraft: false, checksTotal: 4, checksDone: 1 },
+    2: { ...status, isDraft: false, ci: "passing" },
+    3: { ...status, isDraft: false, ci: "failing" },
+    4: { ...status, isDraft: false, ci: "unknown" },
+  });
+  const prs = [1, 2, 3, 4].map((number) => ({ ...pr, number, url: `${pr.url}${number}` }));
+  render(<PullRequestLinks prs={prs} />);
+  await act(() => refreshGithubPrs(prs));
+  const running = screen.getByRole("button", { name: "CI running (1 of 4 checks done)" });
+  expect(running).toHaveAttribute("title", "CI running (1 of 4 checks done)");
+  const arcs = running.querySelectorAll("circle");
+  expect(arcs[1].getAttribute("stroke-dasharray")).toMatch(/^14\.13\d* 56\.5/);
+  for (const [name, state] of [
+    ["CI passing", "passing"],
+    ["CI failing", "failing"],
+    ["CI unknown", "unknown"],
+  ])
+    expect(
+      screen.getByRole("button", { name }).querySelector(`[data-state="${state}"]`)
+    ).toBeInTheDocument();
 });
 
 it("reports a ready failure without losing the draft", async () => {
@@ -93,7 +120,7 @@ it("reports a ready failure without losing the draft", async () => {
     fireEvent.click(screen.getByText("Mark as ready"));
   });
   expect(onOpenError).toHaveBeenCalledWith("Error: denied");
-  expect(screen.getByText("draft")).toBeInTheDocument();
+  expect(screen.getByTitle("#1 (draft): One")).toBeInTheDocument();
 });
 
 it("omits the default open badge without GitHub data and preserves inactive states", () => {

@@ -9,6 +9,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleCheck,
+  CircleDashed,
   CircleExclamationPoint,
   Copy,
   Download,
@@ -178,6 +179,63 @@ export function PullRequestStateIcon({
     <Glyph
       size={remSize(size)}
       className={`${stateClassName} ${className}`}
+      aria-hidden="true"
+      data-state={state}
+    />
+  );
+}
+
+export type CiDisplayState = "passing" | "failing" | "running" | "unknown";
+
+const CI_RING_RADIUS = 9;
+const CI_RING_CIRCUMFERENCE = 2 * Math.PI * CI_RING_RADIUS;
+
+function CiProgressRing({
+  size,
+  className,
+  doneFraction,
+}: Required<IconProps> & { doneFraction: number }) {
+  const doneLength = CI_RING_CIRCUMFERENCE * Math.min(Math.max(doneFraction, 0), 1);
+  return (
+    <svg
+      width={remSize(size)}
+      height={remSize(size)}
+      viewBox="0 0 24 24"
+      fill="none"
+      strokeWidth="3"
+      className={className}
+      aria-hidden="true"
+      data-state="running"
+    >
+      <circle cx="12" cy="12" r={CI_RING_RADIUS} className="stroke-warning" />
+      <circle
+        cx="12"
+        cy="12"
+        r={CI_RING_RADIUS}
+        className="stroke-success"
+        strokeDasharray={`${doneLength} ${CI_RING_CIRCUMFERENCE}`}
+        transform="rotate(-90 12 12)"
+      />
+    </svg>
+  );
+}
+
+export function CiStateIcon({
+  state,
+  doneFraction = 0,
+  size = 14,
+  className = "",
+}: IconProps & { state: CiDisplayState; doneFraction?: number }) {
+  if (state === "running")
+    return <CiProgressRing size={size} className={className} doneFraction={doneFraction} />;
+  const Glyph = state === "passing" ? Check : state === "failing" ? X : CircleDashed;
+  const tone =
+    state === "passing" ? "text-success" : state === "failing" ? "text-danger" : "text-text-muted";
+  return (
+    <Glyph
+      size={remSize(size)}
+      strokeWidth={2.5}
+      className={`${tone} ${className}`}
       aria-hidden="true"
       data-state={state}
     />

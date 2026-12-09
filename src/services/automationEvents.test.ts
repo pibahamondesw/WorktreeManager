@@ -102,6 +102,8 @@ describe("automation app events", () => {
       ...open,
       state: "merged",
       labels: [{ name: "bug", color: "#d73a4a" }],
+      checksTotal: 4,
+      checksDone: 1,
     });
     tracker.observe({ ...task, id: "t2" }, pr, { ...open, state: "merged" });
 

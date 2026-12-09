@@ -45,12 +45,14 @@ function popoverPosition(anchor: HTMLElement) {
 
 interface PullRequestChecksPopoverProps {
   pr: PullRequestInfo;
+  label: string;
   children: ReactNode;
   onOpenError?: (msg: string) => void;
 }
 
 export function PullRequestChecksPopover({
   pr,
+  label,
   children,
   onOpenError,
 }: PullRequestChecksPopoverProps) {
@@ -132,7 +134,8 @@ export function PullRequestChecksPopover({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? popoverId : undefined}
-        title="Show checks"
+        aria-label={label}
+        title={label}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") event.stopPropagation();
           if (event.key === "Escape" && open) {
@@ -145,7 +148,7 @@ export function PullRequestChecksPopover({
           event.stopPropagation();
           toggle();
         }}
-        className="pointer-events-auto cursor-pointer rounded-md hover:opacity-80 focus-visible:outline-2 focus-visible:outline-accent"
+        className="pointer-events-auto inline-flex cursor-pointer rounded-md hover:opacity-80 focus-visible:outline-2 focus-visible:outline-accent"
       >
         {children}
       </button>
