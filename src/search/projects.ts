@@ -9,3 +9,14 @@ export function taskProjectKey(task: Task): string {
 export function matchesProject(task: Task, project: string): boolean {
   return !project || taskProjectKey(task) === project;
 }
+
+const MAX_PROJECT_LABEL_LENGTH = 32;
+
+export function projectOptionLabel(name: string): string {
+  const characters = Array.from(name);
+  if (characters.length <= MAX_PROJECT_LABEL_LENGTH) return name;
+  return `${characters
+    .slice(0, MAX_PROJECT_LABEL_LENGTH - 1)
+    .join("")
+    .trimEnd()}…`;
+}

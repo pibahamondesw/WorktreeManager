@@ -1,5 +1,5 @@
 import { Task } from "../../types";
-import { NO_PROJECT, taskProjectKey } from "../../search/projects";
+import { NO_PROJECT, projectOptionLabel, taskProjectKey } from "../../search/projects";
 
 export function ProjectFilter({
   tasks,
@@ -26,8 +26,8 @@ export function ProjectFilter({
         .filter(([id]) => id !== NO_PROJECT)
         .sort((a, b) => a[1].localeCompare(b[1]))
         .map(([id, name]) => (
-          <option key={id} value={id}>
-            {name}
+          <option key={id} value={id} title={name}>
+            {projectOptionLabel(name)}
           </option>
         ))}
       <option value={NO_PROJECT}>No project</option>
