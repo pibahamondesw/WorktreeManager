@@ -6,6 +6,7 @@ import {
   NavigationEntry,
   NavigationHistory,
   appendVisit,
+  navigableIndexes,
   nextNavigableIndex,
   pushEntry,
   seedSession,
@@ -22,13 +23,14 @@ interface Params {
 /**
  * Browser-style back/forward over the places the user visited: workspaces selected and tasks
  * opened or revealed. The stack is per session, seeded with the last visit of the previous one.
- * Every visit is also appended to a persisted log (`navigationHistory`) meant to feed recency
- * into search.
+ * Every visit is also appended to a persisted log (`navigationHistory`), exposed as `visits`:
+ * the source of the recently viewed list, also meant to feed recency into search.
  */
 export function useNavigationHistory({ isNavigable, onNavigate }: Params) {
   const [history, setHistory] = useState<NavigationHistory>(EMPTY_HISTORY);
   const historyRef = useRef(history);
   const logRef = useRef<NavigationEntry[]>([]);
+  const [visits, setVisits] = useState<NavigationEntry[]>([]);
 
   const commit = useCallback((next: NavigationHistory) => {
     historyRef.current = next;
@@ -42,6 +44,7 @@ export function useNavigationHistory({ isNavigable, onNavigate }: Params) {
         if (cancelled) return;
         const recorded = historyRef.current.entries;
         logRef.current = recorded.reduce(appendVisit, loaded);
+        setVisits(logRef.current);
         commit(seedSession(loaded, recorded));
       })
       .catch(() => undefined);
@@ -54,6 +57,7 @@ export function useNavigationHistory({ isNavigable, onNavigate }: Params) {
     (entry: NavigationEntry) => {
       commit(pushEntry(historyRef.current, entry));
       logRef.current = appendVisit(logRef.current, entry);
+      setVisits(logRef.current);
       persist([["navigationHistory", logRef.current]]).catch(() => undefined);
     },
     [commit]
@@ -76,23 +80,46 @@ export function useNavigationHistory({ isNavigable, onNavigate }: Params) {
     [record]
   );
 
-  const step = useCallback(
-    (direction: NavigationDirection) => {
+  /** Ignored when `entry` is no longer at `index`, as after a visit reshaped the stack. */
+  const jumpTo = useCallback(
+    (index: number, entry: NavigationEntry) => {
       const current = historyRef.current;
-      const index = nextNavigableIndex(current, direction, isNavigable);
-      if (index === null) return;
+      if (current.entries[index] !== entry || !isNavigable(entry)) return;
       commit({ ...current, cursor: index });
-      onNavigate(current.entries[index]);
+      onNavigate(entry);
     },
     [commit, isNavigable, onNavigate]
   );
 
+  const step = useCallback(
+    (direction: NavigationDirection) => {
+      const current = historyRef.current;
+      const index = nextNavigableIndex(current, direction, isNavigable);
+      if (index !== null) jumpTo(index, current.entries[index]);
+    },
+    [isNavigable, jumpTo]
+  );
+
+  const toward = useCallback(
+    (direction: NavigationDirection) => {
+      const current = historyRef.current;
+      return navigableIndexes(current, direction, isNavigable).map((index) => ({
+        index,
+        entry: current.entries[index],
+      }));
+    },
+    [isNavigable]
+  );
+
   return {
     entries: history.entries,
+    visits,
     canGoBack: nextNavigableIndex(history, -1, isNavigable) !== null,
     canGoForward: nextNavigableIndex(history, 1, isNavigable) !== null,
     back: useCallback(() => step(-1), [step]),
     forward: useCallback(() => step(1), [step]),
+    jumpTo,
+    toward,
     recordWorkspaceVisit,
     recordTaskVisit,
   };

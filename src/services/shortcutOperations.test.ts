@@ -53,7 +53,7 @@ describe("shortcut operations", () => {
     expect(h.save).not.toHaveBeenCalled();
     vi.mocked(syncNativeShortcuts).mockRejectedValue(new Error("Unsupported native key"));
     await expect(
-      h.operations.updateShortcut("native.back", [shortcut("y", "meta")])
+      h.operations.updateShortcut("native.back", [shortcut("u", "meta")])
     ).rejects.toThrow("Unsupported");
     expect(h.save).not.toHaveBeenCalled();
     expect(h.publish).not.toHaveBeenCalled();

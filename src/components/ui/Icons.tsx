@@ -38,6 +38,7 @@ import {
   GitPullRequestDraft,
   Globe,
   GripVertical,
+  History,
   Maximize2,
   Notebook,
   PanelLeft,
@@ -88,6 +89,7 @@ export const ChevronDownIcon = libraryIcon(ChevronDown, 10);
 export const ChevronUpIcon = libraryIcon(ChevronUp, 10);
 export const ChevronLeftIcon = libraryIcon(ChevronLeft, 14);
 export const ChevronRightIcon = libraryIcon(ChevronRight, 14);
+export const RecentIcon = libraryIcon(History, 14);
 export const ExternalLinkIcon = libraryIcon(ArrowUpRight, 10);
 export const CopyIcon = libraryIcon(Copy, 12);
 export const PencilIcon = libraryIcon(Pencil, 12);

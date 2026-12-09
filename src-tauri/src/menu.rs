@@ -30,11 +30,16 @@ pub struct ShortcutMenuState {
     editing: bool,
 }
 
+const NATIVE_ACTIONS: [&str; 5] = [
+    "back",
+    "search",
+    "history-back",
+    "history-forward",
+    "history-recent",
+];
+
 fn accelerator(binding: &ShortcutBinding) -> Result<String, String> {
-    if !matches!(
-        binding.action.as_str(),
-        "back" | "search" | "history-back" | "history-forward"
-    ) {
+    if !NATIVE_ACTIONS.contains(&binding.action.as_str()) {
         return Err("Unknown shortcut command".into());
     }
     if binding.modifiers.is_empty() {
@@ -114,6 +119,7 @@ fn apply_menu(
         ("search", "Search tasks"),
         ("history-back", "Previous location"),
         ("history-forward", "Next location"),
+        ("history-recent", "Recently viewed"),
     ] {
         let values: Vec<_> = bindings
             .iter()
@@ -229,25 +235,26 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
         ..Default::default()
     }));
     apply_menu(app.handle(), &[], false, "list", false).map_err(std::io::Error::other)?;
-    app.on_menu_event(|app, event| {
-        let id = event.id().as_ref();
-        let action = if id.starts_with("shortcut:back:") {
-            "back"
-        } else if id.starts_with("shortcut:search:") {
-            "search"
-        } else if id.starts_with("shortcut:history-back:") {
-            "history-back"
-        } else if id.starts_with("shortcut:history-forward:") {
-            "history-forward"
-        } else {
-            return;
-        };
-        if let Some(main) = app.get_webview("main") {
-            let _ = main.set_focus();
-        }
-        let _ = app.emit_to("main", "editor-navigate", action);
-    });
+    app.on_menu_event(|app, event| forward_menu_action(app, event.id().as_ref()));
     Ok(())
+}
+
+fn menu_action(id: &str) -> Option<&'static str> {
+    let item = id.strip_prefix("shortcut:")?;
+    NATIVE_ACTIONS.into_iter().find(|action| {
+        item.strip_prefix(action)
+            .is_some_and(|rest| rest.starts_with(':'))
+    })
+}
+
+pub fn forward_menu_action(app: &tauri::AppHandle, id: &str) {
+    let Some(action) = menu_action(id) else {
+        return;
+    };
+    if let Some(main) = app.get_webview("main") {
+        let _ = main.set_focus();
+    }
+    let _ = app.emit_to("main", "editor-navigate", action);
 }
 
 #[cfg(test)]
@@ -274,10 +281,27 @@ mod tests {
         );
     }
     #[test]
+    fn maps_menu_items_to_their_action() {
+        for (id, action) in [
+            ("shortcut:back:native.back.0", Some("back")),
+            ("shortcut:history-back:unassigned", Some("history-back")),
+            (
+                "shortcut:history-recent:app.history.recent.0",
+                Some("history-recent"),
+            ),
+            ("shortcut:history-sideways:x", None),
+            ("history-back:x", None),
+        ] {
+            assert_eq!(menu_action(id), action, "{id}");
+        }
+    }
+
+    #[test]
     fn translates_history_accelerators() {
         for (action, key, expected) in [
             ("history-back", "ArrowLeft", "Super+Left"),
             ("history-forward", "ArrowRight", "Super+Right"),
+            ("history-recent", "y", "Super+y"),
         ] {
             let binding = ShortcutBinding {
                 id: action.into(),

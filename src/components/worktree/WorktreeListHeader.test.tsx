@@ -2,18 +2,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
-import { WorktreeListHeader } from "./WorktreeListHeader";
+import { HistoryLocation, WorktreeListHeader } from "./WorktreeListHeader";
 import { ProjectFilter } from "../ui/ProjectFilter";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(false) }));
 
 function renderHeader(
   sidebarCollapsed: boolean,
-  history = { canGoBack: false, canGoForward: false }
+  history = { canGoBack: false, canGoForward: false },
+  locationsToward: (direction: -1 | 1) => HistoryLocation[] = () => []
 ) {
+  const onGoToLocation = vi.fn();
   const onExpandSidebar = vi.fn();
   const onGoBack = vi.fn();
   const onGoForward = vi.fn();
+  const onOpenRecentlyViewed = vi.fn();
   render(
     <WorktreeListHeader
       workspaceName="Payments"
@@ -32,9 +35,12 @@ function renderHeader(
       canGoForward={history.canGoForward}
       onGoBack={onGoBack}
       onGoForward={onGoForward}
+      locationsToward={locationsToward}
+      onGoToLocation={onGoToLocation}
+      onOpenRecentlyViewed={onOpenRecentlyViewed}
     />
   );
-  return { onExpandSidebar, onGoBack, onGoForward };
+  return { onExpandSidebar, onGoBack, onGoForward, onOpenRecentlyViewed, onGoToLocation };
 }
 
 afterEach(cleanup);
@@ -83,5 +89,45 @@ describe("WorktreeListHeader history controls", () => {
     fireEvent.click(screen.getByTitle("Next location (⌘→)"));
     expect(onGoBack).toHaveBeenCalledOnce();
     expect(onGoForward).toHaveBeenCalledOnce();
+  });
+
+  it("opens recently viewed even when there is nowhere to go", () => {
+    const { onOpenRecentlyViewed } = renderHeader(false);
+    fireEvent.click(screen.getByRole("button", { name: "Recently viewed (⌘Y)" }));
+    expect(onOpenRecentlyViewed).toHaveBeenCalledOnce();
+  });
+
+  it("lists the locations in each direction on right click and goes to the picked one", () => {
+    const location = (label: string, index: number): HistoryLocation => ({
+      label,
+      index,
+      entry: { kind: "workspace", workspaceId: label, at: "" },
+    });
+    const picked = location("ABC-1 Fix login", 2);
+    const locationsToward = (direction: -1 | 1) =>
+      direction === -1 ? [picked, location("Payments", 0)] : [location("ABC-2 Later", 4)];
+    const { onGoToLocation } = renderHeader(
+      false,
+      { canGoBack: true, canGoForward: true },
+      locationsToward
+    );
+
+    fireEvent.contextMenu(screen.getByTitle("Next location (⌘→)"));
+    expect(screen.getByRole("menu", { name: "Next locations" })).toHaveTextContent("ABC-2 Later");
+
+    fireEvent.contextMenu(screen.getByTitle("Previous location (⌘←)"));
+    const menu = screen.getByRole("menu", { name: "Previous locations" });
+    expect([...menu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(
+      ["ABC-1 Fix login", "Payments"]
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "ABC-1 Fix login" }));
+    expect(onGoToLocation).toHaveBeenCalledExactlyOnceWith(2, picked.entry);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("opens no menu when there is nowhere to go", () => {
+    renderHeader(false);
+    fireEvent.contextMenu(screen.getByTitle("Previous location (⌘←)"));
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 });

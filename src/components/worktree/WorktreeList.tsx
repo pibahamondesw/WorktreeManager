@@ -33,7 +33,8 @@ import { WorktreeCard, TaskCardActions } from "./WorktreeCard";
 import { cardScrollDelta } from "./cardScroll";
 import { WorktreeCardSkeleton } from "./WorktreeCardSkeleton";
 import { WorktreeEmptyWorktrees, WorktreeNoRepoPlaceholder } from "./WorktreeListEmptyStates";
-import { WorktreeListHeader } from "./WorktreeListHeader";
+import { HistoryLocation, WorktreeListHeader } from "./WorktreeListHeader";
+import { NavigationDirection, NavigationEntry } from "../../navigation/history";
 import { WorktreeListKeyboardHints } from "./WorktreeListKeyboardHints";
 import { WorktreeListToast } from "./WorktreeListToast";
 import { DepartingCard } from "./DepartingCard";
@@ -85,6 +86,9 @@ export interface ListNavigation {
   canGoForward: boolean;
   goBack: () => void;
   goForward: () => void;
+  locationsToward: (direction: NavigationDirection) => HistoryLocation[];
+  goToLocation: (index: number, entry: NavigationEntry) => void;
+  openRecentlyViewed: () => void;
   sidebarCollapsed: boolean;
   expandSidebar: () => void;
   openSearch: () => void;
@@ -255,6 +259,9 @@ export function WorktreeList({
     canGoForward,
     goBack: onGoBack,
     goForward: onGoForward,
+    locationsToward,
+    goToLocation: onGoToLocation,
+    openRecentlyViewed: onOpenRecentlyViewed,
     sidebarCollapsed,
     expandSidebar: onExpandSidebar,
     openSearch: onOpenSearch,
@@ -687,6 +694,9 @@ export function WorktreeList({
             canGoForward={canGoForward}
             onGoBack={onGoBack}
             onGoForward={onGoForward}
+            locationsToward={locationsToward}
+            onGoToLocation={onGoToLocation}
+            onOpenRecentlyViewed={onOpenRecentlyViewed}
           />
 
           <div ref={listRef} className="flex-1 overflow-y-auto p-3">

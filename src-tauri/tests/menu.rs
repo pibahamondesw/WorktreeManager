@@ -228,6 +228,21 @@ fn predefined_items(items: Vec<MenuItemKind<tauri::Wry>>) -> Vec<String> {
 }
 
 #[cfg(target_os = "macos")]
+fn assert_menu_items_navigate_the_main_view(app: &tauri::App, main: tauri::Webview) {
+    use tauri::Listener;
+
+    let received = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = received.clone();
+    app.listen_any("editor-navigate", move |event| {
+        sink.lock().unwrap().push(event.payload().to_string())
+    });
+    menu::forward_menu_action(app.handle(), "shortcut:history-recent:app.history.recent.0");
+    menu::forward_menu_action(app.handle(), "shortcut:unknown:item");
+    assert_eq!(*received.lock().unwrap(), ["\"history-recent\""]);
+    main.close().unwrap();
+}
+
+#[cfg(target_os = "macos")]
 fn main() {
     let mut context = tauri::generate_context!();
     let app_data = std::env::temp_dir().join(format!("wtm-menu-{}", std::process::id()));
@@ -380,6 +395,7 @@ fn main() {
     assert_key_routing(&editor, "z", 1 << 20, 6, false);
     commands::code_server::native_test_failed_view_cleanup(&editor);
     commands::embedded::native_test_lifecycle(app.handle());
+    assert_menu_items_navigate_the_main_view(&app, create_view("main"));
     main.close().unwrap();
     window.close().unwrap();
     println!("menu regression passed: no native close command; other actions preserved");

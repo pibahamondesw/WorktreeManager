@@ -15,7 +15,11 @@ const mocks = vi.hoisted(() => ({
   selectWorkspace: vi.fn(),
   historyBack: vi.fn(),
   historyForward: vi.fn(),
+  visits: [] as unknown[],
+  historyJumpTo: vi.fn(),
+  historyToward: vi.fn<(direction: number) => { index: number; entry: unknown }[]>(),
   recordWorkspaceVisit: vi.fn(),
+  recordTaskVisit: vi.fn(),
   historyParams: { onNavigate: (() => undefined) as (entry: unknown) => void },
   useStore:
     vi.fn<
@@ -58,12 +62,15 @@ vi.mock("./hooks/useNavigationHistory", () => ({
   useNavigationHistory: (params: { onNavigate: (entry: unknown) => void }) => ({
     ...(mocks.historyParams = params),
     entries: [],
+    visits: mocks.visits,
     canGoBack: true,
     canGoForward: true,
     back: mocks.historyBack,
     forward: mocks.historyForward,
+    jumpTo: mocks.historyJumpTo,
+    toward: mocks.historyToward,
     recordWorkspaceVisit: mocks.recordWorkspaceVisit,
-    recordTaskVisit: vi.fn(),
+    recordTaskVisit: mocks.recordTaskVisit,
   }),
 }));
 vi.mock("./hooks/useWindowDrag", () => ({ useWindowDrag: vi.fn() }));
@@ -111,13 +118,26 @@ vi.mock("./components/worktree/WorktreeList", () => ({
     workspace,
     openedTask,
     onOpenTask,
+    navigation,
   }: {
     tasks: Task[];
     workspace: Workspace;
     openedTask: { taskId: string } | null;
     onOpenTask: (task: Task) => Promise<boolean>;
+    navigation: {
+      locationsToward: (direction: -1) => { label: string; index: number; entry: unknown }[];
+      goToLocation: (index: number, entry: unknown) => void;
+    };
   }) => (
     <>
+      {navigation.locationsToward(-1).map((location) => (
+        <button
+          key={location.label}
+          onClick={() => navigation.goToLocation(location.index, location.entry)}
+        >
+          Previous: {location.label}
+        </button>
+      ))}
       <div>{openedTask ? "Task surface" : "Tasks"}</div>
       <div>Current workspace: {workspace.name}</div>
       {tasks[0] && <button onClick={() => void onOpenTask(tasks[0])}>Open task</button>}
@@ -152,6 +172,10 @@ beforeEach(() => {
   mocks.historyBack.mockClear();
   mocks.historyForward.mockClear();
   mocks.recordWorkspaceVisit.mockClear();
+  mocks.recordTaskVisit.mockClear();
+  mocks.historyJumpTo.mockClear();
+  mocks.historyToward.mockReset().mockReturnValue([]);
+  mocks.visits = [];
   mocks.listen.mockReset().mockResolvedValue(mocks.unlisten);
   mocks.unlisten.mockReset();
   mocks.invoke
@@ -637,6 +661,44 @@ describe("doctor alerts", () => {
   });
 });
 
+describe("recently viewed", () => {
+  const task: Task = {
+    id: "recent",
+    workspaceId: "first",
+    branchName: "feature/recent",
+    linearIssueIdentifier: "ABC-1",
+    linearIssueTitle: "Recent work",
+    members: [],
+    createdAt: "2026-09-24T00:00:00Z",
+  };
+
+  beforeEach(() => {
+    const store = mocks.useStore();
+    mocks.useStore.mockReturnValue({ ...store, state: { ...store.state, tasks: [task] } });
+    mocks.visits = [{ kind: "task", taskId: task.id, workspaceId: "first", at: "" }];
+  });
+
+  it("opens with Cmd+Y and visits the chosen task in its workspace", async () => {
+    const view = render(<App />);
+    fireEvent.keyDown(window, { key: "y", metaKey: true });
+    const dialog = view.getByRole("dialog", { name: "Recently viewed" });
+    expect(dialog.textContent).toContain("Recent work");
+
+    fireEvent.keyDown(document.body, { key: "0" });
+
+    expect(view.queryByRole("dialog", { name: "Recently viewed" })).toBeNull();
+    expect(mocks.recordTaskVisit).toHaveBeenCalledExactlyOnceWith(task);
+    await waitFor(() => expect(mocks.selectWorkspace).toHaveBeenCalledWith("first"));
+  });
+
+  it("opens from the native menu event", async () => {
+    const view = render(<App />);
+    const notify = mocks.listen.mock.calls.find(([event]) => event === "editor-navigate")![1];
+    await act(async () => notify({ payload: "history-recent" }));
+    expect(view.getByRole("dialog", { name: "Recently viewed" })).toBeTruthy();
+  });
+});
+
 describe("navigation history shortcuts", () => {
   it.each([
     ["ArrowLeft", "historyBack"],
@@ -645,6 +707,16 @@ describe("navigation history shortcuts", () => {
     render(<App />);
     fireEvent.keyDown(window, { key, metaKey: true });
     expect(mocks[handler]).toHaveBeenCalledOnce();
+  });
+
+  it("names the previous locations and jumps to the picked one", () => {
+    const entry = { kind: "workspace", workspaceId: "first", at: "" };
+    mocks.historyToward.mockImplementation((direction) =>
+      direction === -1 ? [{ index: 4, entry }] : []
+    );
+    const view = render(<App />);
+    fireEvent.click(view.getByRole("button", { name: "Previous: First" }));
+    expect(mocks.historyJumpTo).toHaveBeenCalledExactlyOnceWith(4, entry);
   });
 
   it("switches workspace when history navigation lands on another one", () => {

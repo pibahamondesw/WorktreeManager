@@ -10,7 +10,13 @@ import {
   lastTaskVisits,
   nextNavigableIndex,
   pushEntry,
+  HISTORY_MENU_LIMIT,
+  locationLabel,
+  navigableIndexes,
+  RECENTLY_VIEWED_LIMIT,
+  recentlyViewedTasks,
 } from "./history";
+import { Task } from "../types";
 
 const ws = (id: string, at = "2026-09-06T00:00:00.000Z"): NavigationEntry => ({
   kind: "workspace",
@@ -26,6 +32,87 @@ const task = (
   taskId: id,
   workspaceId,
   at,
+});
+
+describe("navigableIndexes", () => {
+  const history = {
+    entries: [ws("w1"), task("gone"), task("t1"), ws("w2"), task("t2")],
+    cursor: 3,
+  };
+  const isNavigable = (e: NavigationEntry) => e.kind !== "task" || e.taskId !== "gone";
+
+  it("lists visitable entries nearest first in each direction", () => {
+    expect(navigableIndexes(history, -1, isNavigable)).toEqual([2, 0]);
+    expect(navigableIndexes(history, 1, isNavigable)).toEqual([4]);
+  });
+
+  it("stops at the menu limit", () => {
+    const long = historyFromEntries(
+      Array.from({ length: HISTORY_MENU_LIMIT + 5 }, (_, i) => ws(`w${i}`))
+    );
+    expect(navigableIndexes(long, -1, () => true)).toHaveLength(HISTORY_MENU_LIMIT);
+  });
+});
+
+describe("locationLabel", () => {
+  const tasks: Task[] = [
+    {
+      id: "t1",
+      workspaceId: "w1",
+      branchName: "feature/login",
+      linearIssueIdentifier: "ABC-1",
+      linearIssueTitle: "Fix login",
+      members: [],
+      createdAt: "2026-09-06T00:00:00.000Z",
+    },
+    { id: "t2", workspaceId: "w1", branchName: "chore/deps", members: [], createdAt: "" },
+  ];
+  const workspaces = [{ id: "w1", name: "Payments", repos: [] }];
+
+  it("names tasks by issue and title, or branch, and workspaces by name", () => {
+    expect(locationLabel(task("t1"), tasks, workspaces)).toBe("ABC-1 Fix login");
+    expect(locationLabel(task("t2"), tasks, workspaces)).toBe("chore/deps");
+    expect(locationLabel(ws("w1"), tasks, workspaces)).toBe("Payments");
+  });
+
+  it("returns an empty label for entries that no longer resolve", () => {
+    expect(locationLabel(task("gone"), tasks, workspaces)).toBe("");
+    expect(locationLabel(ws("gone"), tasks, workspaces)).toBe("");
+  });
+});
+
+describe("recentlyViewedTasks", () => {
+  const taskRecord = (id: string): Task => ({
+    id,
+    workspaceId: "w1",
+    branchName: id,
+    members: [],
+    createdAt: "2026-09-06T00:00:00.000Z",
+  });
+  const ids = (tasks: Task[]) => tasks.map((t) => t.id);
+
+  it("lists each visited task once, most recent visit first, ignoring workspaces", () => {
+    const tasks = ["t1", "t2", "t3"].map(taskRecord);
+    const visits = [task("t1"), ws("w1"), task("t2"), task("t3"), task("t1")];
+    expect(ids(recentlyViewedTasks(visits, tasks, null))).toEqual(["t1", "t3", "t2"]);
+  });
+
+  it("skips the opened task and tasks that no longer exist", () => {
+    const tasks = ["a", "b"].map(taskRecord);
+    const visits = [task("a"), task("gone"), task("b")];
+    expect(ids(recentlyViewedTasks(visits, tasks, "b"))).toEqual(["a"]);
+  });
+
+  it("keeps only the most recent tasks", () => {
+    const tasks = Array.from({ length: RECENTLY_VIEWED_LIMIT + 2 }, (_, i) => taskRecord(`t${i}`));
+    const recent = recentlyViewedTasks(
+      tasks.map((t) => task(t.id)),
+      tasks,
+      null
+    );
+    expect(recent).toHaveLength(RECENTLY_VIEWED_LIMIT);
+    expect(recent[0].id).toBe(`t${RECENTLY_VIEWED_LIMIT + 1}`);
+  });
 });
 
 describe("lastTaskVisits", () => {

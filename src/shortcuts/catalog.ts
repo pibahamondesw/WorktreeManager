@@ -14,7 +14,7 @@ export interface Binding {
   inText?: boolean;
   bareInPalette?: boolean;
   repeat?: boolean;
-  native?: "back" | "search" | "history-back" | "history-forward";
+  native?: "back" | "search" | "history-back" | "history-forward" | "history-recent";
 }
 
 const app: ShortcutContext[] = ["list", "task", "chat"];
@@ -70,6 +70,9 @@ export const bindings: Binding[] = [
   }),
   binding("app.history.forward", "Next location", "Application", app, primary("ArrowRight"), {
     native: "history-forward",
+  }),
+  binding("app.history.recent", "Recently viewed", "Application", app, primary("y"), {
+    native: "history-recent",
   }),
   binding("native.back", "Back to tasks", "Task", everywhere, primary("["), {
     native: "back",

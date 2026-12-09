@@ -1,3 +1,5 @@
+import type { Task, Workspace } from "../types";
+
 export type NavigationEntry =
   | { kind: "workspace"; workspaceId: string; at: string }
   | { kind: "task"; taskId: string; workspaceId: string; at: string };
@@ -77,10 +79,27 @@ export function nextNavigableIndex(
   direction: NavigationDirection,
   isNavigable: (entry: NavigationEntry) => boolean
 ): number | null {
-  for (let i = history.cursor + direction; i >= 0 && i < history.entries.length; i += direction) {
-    if (isNavigable(history.entries[i])) return i;
+  return navigableIndexes(history, direction, isNavigable, 1)[0] ?? null;
+}
+
+export const HISTORY_MENU_LIMIT = 15;
+
+/** Indexes of the visitable entries in `direction`, nearest first, as a browser's back menu. */
+export function navigableIndexes(
+  history: NavigationHistory,
+  direction: NavigationDirection,
+  isNavigable: (entry: NavigationEntry) => boolean,
+  limit = HISTORY_MENU_LIMIT
+): number[] {
+  const indexes: number[] = [];
+  for (
+    let i = history.cursor + direction;
+    i >= 0 && i < history.entries.length && indexes.length < limit;
+    i += direction
+  ) {
+    if (isNavigable(history.entries[i])) indexes.push(i);
   }
-  return null;
+  return indexes;
 }
 
 export function lastTaskVisits(entries: NavigationEntry[]): Map<string, string> {
@@ -89,6 +108,39 @@ export function lastTaskVisits(entries: NavigationEntry[]): Map<string, string> 
     if (entry.kind === "task") visits.set(entry.taskId, entry.at);
   }
   return visits;
+}
+
+/** How a history menu names an entry; callers pass entries that still resolve. */
+export function locationLabel(
+  entry: NavigationEntry,
+  tasks: Task[],
+  workspaces: Workspace[]
+): string {
+  if (entry.kind === "workspace") {
+    return workspaces.find((w) => w.id === entry.workspaceId)?.name ?? "";
+  }
+  const task = tasks.find((t) => t.id === entry.taskId);
+  return [task?.linearIssueIdentifier, task?.linearIssueTitle || task?.branchName]
+    .filter(Boolean)
+    .join(" ");
+}
+
+export const RECENTLY_VIEWED_LIMIT = 10;
+
+/** Tasks from the most recently visited, once each, without the opened one or deleted ones. */
+export function recentlyViewedTasks(
+  visits: NavigationEntry[],
+  tasks: Task[],
+  openedTaskId: string | null
+): Task[] {
+  const tasksById = new Map(tasks.map((task) => [task.id, task]));
+  const recent = new Set<Task>();
+  for (let i = visits.length - 1; i >= 0 && recent.size < RECENTLY_VIEWED_LIMIT; i--) {
+    const visit = visits[i];
+    const task = visit.kind === "task" ? tasksById.get(visit.taskId) : undefined;
+    if (task && task.id !== openedTaskId) recent.add(task);
+  }
+  return [...recent];
 }
 
 export function isNavigationEntry(value: unknown): value is NavigationEntry {
