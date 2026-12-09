@@ -7,6 +7,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { GithubPrStatus, PullRequestInfo } from "../../types";
 import { refreshGithubPrs, resetGithubCache, setPrReadyPending } from "../../services/github";
 import { PullRequestLinks } from "./PullRequestLinks";
+import { DEFAULT_TASK_TAG_SETTINGS, saveTaskTagSettings } from "../../services/taskTags";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn().mockResolvedValue(undefined) }));
@@ -228,4 +229,17 @@ it("ignores checks from a previous opening of the popover", async () => {
   await act(async () => pending[0]([{ name: "stale", state: "failing" }]));
   expect(screen.getByRole("dialog")).toHaveTextContent("fresh");
   expect(screen.getByRole("dialog")).not.toHaveTextContent("stale");
+});
+
+it("shows each pull request's labels next to it, but not in the numbers-only view", async () => {
+  saveTaskTagSettings({ ...DEFAULT_TASK_TAG_SETTINGS, github: { mode: "all", pattern: "" } });
+  vi.mocked(invoke).mockResolvedValue({
+    1: { ...status, labels: [{ name: "risk:low", color: "#0e8a16" }] },
+  });
+  const { rerender } = render(<PullRequestLinks prs={[pr]} />);
+  await act(() => refreshGithubPrs([pr]));
+  expect(screen.getByText("risk:low")).toBeInTheDocument();
+  rerender(<PullRequestLinks prs={[pr]} numbersOnly />);
+  expect(screen.queryByText("risk:low")).not.toBeInTheDocument();
+  saveTaskTagSettings(DEFAULT_TASK_TAG_SETTINGS);
 });

@@ -7,6 +7,7 @@ Keep changes small and follow nearby patterns. Prioritize user data, consistent 
 ## Where things belong
 
 - A workspace groups peer repositories; a task has one worktree per participating repository. Preserve multi-repo behavior even when working on a single-repo flow.
+- Every UI feature has a counterpart outside the UI, so agents and scripts can do the same: actions through the `wtm` CLI, settings through the app's settings mechanism (a `wtm` command or an editable settings file, whichever fits).
 - UI components and hooks coordinate presentation; shared mutations go through [Operations](src/services/operations.ts) so the UI and CLI keep the same validation, serialization and persistence behavior. Native Git, filesystem and process work belongs in [Rust commands](src-tauri/src/commands/).
 - Keep task presentation, generic terminal transport and agent launch/resume logic separate. Agent-specific behavior belongs in [agents](src-tauri/src/commands/agents/).
 

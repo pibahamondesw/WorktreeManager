@@ -18,6 +18,13 @@ pub struct GithubPrStatus {
     has_conflicts: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     head_sha: Option<String>,
+    labels: Vec<GithubLabel>,
+}
+
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct GithubLabel {
+    name: String,
+    color: String,
 }
 
 fn validate_repo(slug: &str) -> Result<(&str, &str), String> {
@@ -106,7 +113,7 @@ fn batch_payload(repo_slug: &str, numbers: &[u32]) -> Result<Value, String> {
         return Err("Invalid pull request number".into());
     }
     let fields = numbers.iter().collect::<BTreeSet<_>>().into_iter().map(|number| format!(
-        "pr{number}: pullRequest(number: {number}) {{ state isDraft mergeable reviewDecision commits(last: 1) {{ nodes {{ commit {{ oid statusCheckRollup {{ state }} }} }} }} }}"
+        "pr{number}: pullRequest(number: {number}) {{ state isDraft mergeable reviewDecision labels(first: 20) {{ nodes {{ name color }} }} commits(last: 1) {{ nodes {{ commit {{ oid statusCheckRollup {{ state }} }} }} }} }}"
     )).collect::<Vec<_>>().join(" ");
     Ok(
         json!({"query": format!("query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {fields} }} }}"), "variables": {"owner": owner, "name": name}}),
@@ -160,6 +167,18 @@ fn parse_statuses(bytes: &[u8]) -> Result<HashMap<u32, GithubPrStatus>, String> 
                     .pointer("/commits/nodes/0/commit/oid")
                     .and_then(Value::as_str)
                     .map(str::to_owned),
+                labels: pr
+                    .pointer("/labels/nodes")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|label| {
+                        Some(GithubLabel {
+                            name: label["name"].as_str()?.to_owned(),
+                            color: format!("#{}", label["color"].as_str().unwrap_or_default()),
+                        })
+                    })
+                    .collect(),
             },
         );
     }
@@ -388,6 +407,26 @@ mod tests {
     fn reports_merge_conflicts() {
         let bytes = br#"{"data":{"repository":{"pr1":{"state":"OPEN","isDraft":false,"mergeable":"CONFLICTING","reviewDecision":null,"commits":{"nodes":[]}}}}}"#;
         assert!(parse_statuses(bytes).unwrap()[&1].has_conflicts);
+    }
+
+    #[test]
+    fn parses_pull_request_labels() {
+        let bytes = br#"{"data":{"repository":{"pr1":{"state":"OPEN","isDraft":false,"reviewDecision":null,"labels":{"nodes":[{"name":"bug","color":"d73a4a"},{"name":"risk:low"}]},"commits":{"nodes":[]}},"pr2":{"state":"OPEN","isDraft":false,"reviewDecision":null,"commits":{"nodes":[]}}}}}"#;
+        let statuses = parse_statuses(bytes).unwrap();
+        assert_eq!(
+            statuses[&1].labels,
+            [
+                GithubLabel {
+                    name: "bug".into(),
+                    color: "#d73a4a".into()
+                },
+                GithubLabel {
+                    name: "risk:low".into(),
+                    color: "#".into()
+                }
+            ]
+        );
+        assert!(statuses[&2].labels.is_empty());
     }
 
     #[test]
