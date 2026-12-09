@@ -4,6 +4,8 @@ pub mod agent_usage;
 pub mod agents;
 pub mod automations;
 pub mod chat;
+#[cfg(target_os = "macos")]
+pub mod checkout_cache;
 pub mod claude_config;
 pub mod claude_usage;
 pub mod code_server;
@@ -15,6 +17,8 @@ pub mod editor;
 pub mod embedded;
 pub mod export;
 pub mod git;
+#[cfg(target_os = "macos")]
+mod git_index;
 pub mod git_watch;
 pub mod github;
 pub mod keychain;

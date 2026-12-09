@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use tauri::{AppHandle, Runtime};
+use tauri_plugin_store::StoreExt;
 
 static WORKTREE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
 
@@ -222,26 +224,98 @@ fn exclude_generated_files(worktree_path: &str) -> Result<(), String> {
     Ok(())
 }
 
+const PREFERENCES_STORE: &str = "store.json";
+const CLONE_CHECKOUTS_KEY: &str = "cloneCheckouts";
+
+/// Where cached checkouts live while the `cloneCheckouts` preference is on (the default).
+fn checkout_cache_root<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
+    let stored = app
+        .get_store(PREFERENCES_STORE)
+        .and_then(|store| store.get(CLONE_CHECKOUTS_KEY));
+    if stored == Some(serde_json::Value::Bool(false)) {
+        return None;
+    }
+    default_checkout_cache_root()
+}
+
+#[cfg(target_os = "macos")]
+fn default_checkout_cache_root() -> Option<PathBuf> {
+    super::checkout_cache::default_root()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn default_checkout_cache_root() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn add_from_checkout_cache(
+    cache_root: Option<&Path>,
+    repo_path: &str,
+    worktree_path: &str,
+    branch_name: &str,
+    start: Option<&str>,
+) -> Option<String> {
+    super::checkout_cache::CheckoutCache::new(cache_root?.to_path_buf()).add(
+        repo_path,
+        worktree_path,
+        branch_name,
+        start,
+    )
+}
+
+#[cfg(not(target_os = "macos"))]
+fn add_from_checkout_cache(
+    _: Option<&Path>,
+    _: &str,
+    _: &str,
+    _: &str,
+    _: Option<&str>,
+) -> Option<String> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn remember_checkout(cache_root: Option<&Path>, repo_path: &str, worktree_path: &str) {
+    if let Some(root) = cache_root {
+        super::checkout_cache::CheckoutCache::new(root.to_path_buf())
+            .remember(repo_path, worktree_path);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn remember_checkout(_: Option<&Path>, _: &str, _: &str) {}
+
 #[tauri::command]
-pub async fn git_worktree_add(
+pub async fn git_worktree_add<R: Runtime>(
+    app: AppHandle<R>,
     repo_path: String,
     worktree_path: String,
     branch_name: String,
     base: Option<String>,
 ) -> Result<WorktreeAddResult, String> {
+    let cache_root = checkout_cache_root(&app);
     tauri::async_runtime::spawn_blocking(move || {
-        worktree_add_blocking(repo_path, worktree_path, branch_name, base)
+        worktree_add_blocking(
+            repo_path,
+            worktree_path,
+            branch_name,
+            base,
+            cache_root.as_deref(),
+        )
     })
     .await
     .map_err(|e| format!("Task failed: {}", e))?
 }
 
-/// A new branch starts from `base` when given, or else from the freshest default branch.
+/// A new branch starts from `base` when given, or else from the freshest default branch. With a
+/// `cache_root`, the worktree is cloned from a cached checkout when possible.
 fn worktree_add_blocking(
     repo_path: String,
     worktree_path: String,
     branch_name: String,
     base: Option<String>,
+    cache_root: Option<&Path>,
 ) -> Result<WorktreeAddResult, String> {
     let lock = worktree_lock(&repo_path)?;
     let _guard = lock.lock().map_err(|_| "Worktree lock unavailable")?;
@@ -314,6 +388,38 @@ fn worktree_add_blocking(
         )),
     };
 
+    let existing_branch_warning = || {
+        fetch_error.as_ref().map(|err| {
+            format!(
+                "could not reach origin — {} may be behind ({})",
+                branch_name, err
+            )
+        })
+    };
+    let finish = |output: String, warning: Option<String>| {
+        exclude_generated_files(&worktree_path)?;
+        remember_checkout(cache_root, &repo_path, &worktree_path);
+        Ok(WorktreeAddResult { output, warning })
+    };
+
+    let branch_exists =
+        cache_root.is_some() && ref_resolves(&repo_path, &format!("refs/heads/{branch_name}"));
+    let cache_start = (!branch_exists).then_some(start_point.as_str());
+    if let Some(output) = add_from_checkout_cache(
+        cache_root,
+        &repo_path,
+        &worktree_path,
+        &branch_name,
+        cache_start,
+    ) {
+        let warning = if branch_exists {
+            existing_branch_warning()
+        } else {
+            warning
+        };
+        return finish(output, warning);
+    }
+
     // 4. Create worktree with new branch based on the resolved start point
     let output = git_command()
         .args([
@@ -330,11 +436,7 @@ fn worktree_add_blocking(
         .map_err(|e| format!("Failed to execute git: {}", e))?;
 
     if output.status.success() {
-        exclude_generated_files(&worktree_path)?;
-        return Ok(WorktreeAddResult {
-            output: String::from_utf8_lossy(&output.stdout).to_string(),
-            warning,
-        });
+        return finish(String::from_utf8_lossy(&output.stdout).to_string(), warning);
     }
 
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -356,18 +458,12 @@ fn worktree_add_blocking(
         .map_err(|e| format!("Failed to execute git: {}", e))?;
 
     if output2.status.success() {
-        exclude_generated_files(&worktree_path)?;
-        Ok(WorktreeAddResult {
-            output: String::from_utf8_lossy(&output2.stdout).to_string(),
-            // The start point never applied to an existing branch, so only a failed fetch is
-            // worth reporting here.
-            warning: fetch_error.map(|err| {
-                format!(
-                    "could not reach origin — {} may be behind ({})",
-                    branch_name, err
-                )
-            }),
-        })
+        // The start point never applied to an existing branch, so only a failed fetch is worth
+        // reporting here.
+        finish(
+            String::from_utf8_lossy(&output2.stdout).to_string(),
+            existing_branch_warning(),
+        )
     } else {
         Err(String::from_utf8_lossy(&output2.stderr).to_string())
     }
@@ -904,7 +1000,7 @@ mod tests {
             resolve_manual_worktree_blocking(root.clone(), base.clone(), "feature".into(), vec![])
                 .unwrap();
         assert_eq!(reused.path, first.path);
-        worktree_add_blocking(root.clone(), reused.path, reused.branch_name, None).unwrap();
+        worktree_add_blocking(root.clone(), reused.path, reused.branch_name, None, None).unwrap();
         assert_eq!(std::fs::read_to_string(local).unwrap(), "keep");
         let owned =
             resolve_manual_worktree_blocking(root, base, "feature".into(), vec![first.path])
@@ -925,6 +1021,7 @@ mod tests {
             root.clone(),
             first.path.clone(),
             first.branch_name.clone(),
+            None,
             None
         )
         .is_err());
@@ -1039,7 +1136,7 @@ mod tests {
         let worktree = repo.0.join("linked");
         let root = repo.0.to_string_lossy().into_owned();
         let path = worktree.to_string_lossy().into_owned();
-        worktree_add_blocking(root.clone(), path.clone(), "feature".into(), None).unwrap();
+        worktree_add_blocking(root.clone(), path.clone(), "feature".into(), None, None).unwrap();
         std::fs::write(worktree.join("uncommitted"), "keep me").unwrap();
         assert!(remove_worktree(&root, &path, None).is_err());
         assert!(worktree.join("uncommitted").exists());
@@ -1072,6 +1169,7 @@ mod tests {
             path.clone(),
             "based".into(),
             Some("develop".into()),
+            None,
         )
         .unwrap();
         let head = |reference: &str| {
@@ -1083,7 +1181,12 @@ mod tests {
         };
         assert_eq!(head("based"), head("develop"));
         let missing = repo.0.join("missing").to_string_lossy().into_owned();
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::new().build())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
         let added = tauri::async_runtime::block_on(git_worktree_add(
+            app.handle().clone(),
             root.clone(),
             missing,
             "other".into(),
@@ -1123,6 +1226,7 @@ mod tests {
                 path.into(),
                 "feature".into(),
                 None,
+                None,
             )
             .unwrap();
             assert!(worktree.join(".git").is_file());
@@ -1158,15 +1262,90 @@ mod tests {
         let exclude = repo.0.join(".git/info/exclude");
         let original = "# user rules\n/local-only\n/.vscode/tasks.json";
         std::fs::write(&exclude, original).unwrap();
-        worktree_add_blocking(path.into(), path.into(), "main".into(), None).unwrap();
+        worktree_add_blocking(path.into(), path.into(), "main".into(), None, None).unwrap();
         let contents = std::fs::read_to_string(&exclude).unwrap();
         assert!(contents.starts_with(&format!("{original}\n")));
         assert_eq!(contents.matches("/.vscode/tasks.json").count(), 1);
-        worktree_add_blocking(path.into(), path.into(), "main".into(), None).unwrap();
+        worktree_add_blocking(path.into(), path.into(), "main".into(), None, None).unwrap();
         assert_eq!(std::fs::read_to_string(&exclude).unwrap(), contents);
         std::fs::remove_dir_all(exclude.parent().unwrap()).unwrap();
         exclude_generated_files(path).unwrap();
         assert!(exclude.exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    fn add_through_checkout_cache(repo: &TestRepo, branch: &str) -> PathBuf {
+        let root = repo.0.to_string_lossy().into_owned();
+        let cache = repo.0.join("checkout-cache");
+        let add = |name: &str| {
+            let path = repo.0.join("worktrees").join(name);
+            worktree_add_blocking(
+                root.clone(),
+                path.to_string_lossy().into_owned(),
+                name.into(),
+                None,
+                Some(&cache),
+            )
+            .unwrap();
+            path
+        };
+        add("cached");
+        let entry = std::fs::read_dir(cache.read_dir().unwrap().next().unwrap().unwrap().path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        std::fs::write(entry.join("files/from-cache"), "marker").unwrap();
+        let worktree = add(branch);
+        assert!(worktree.join("from-cache").exists());
+        let tracked_changes = git_command()
+            .args([
+                "-C",
+                worktree.to_str().unwrap(),
+                "status",
+                "--porcelain",
+                "--untracked-files=no",
+            ])
+            .output()
+            .unwrap();
+        assert!(tracked_changes.status.success() && tracked_changes.stdout.is_empty());
+        worktree
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn creation_clones_new_branches_from_cached_checkouts() {
+        let repo = TestRepo::new();
+        let worktree = add_through_checkout_cache(&repo, "feature");
+        assert!(ref_resolves(repo.0.to_str().unwrap(), "refs/heads/feature"));
+        assert!(worktree.join(".git").is_file());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn creation_clones_existing_branches_from_cached_checkouts() {
+        let repo = TestRepo::new();
+        repo.git(&["branch", "existing"]);
+        add_through_checkout_cache(&repo, "existing");
+    }
+
+    #[test]
+    fn the_clone_checkouts_preference_turns_the_checkout_cache_off() {
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::new().build())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        assert_eq!(
+            checkout_cache_root(app.handle()),
+            default_checkout_cache_root()
+        );
+        app.store_builder(PREFERENCES_STORE)
+            .disable_auto_save()
+            .build()
+            .unwrap()
+            .set(CLONE_CHECKOUTS_KEY, false);
+        assert_eq!(checkout_cache_root(app.handle()), None);
     }
 
     #[test]

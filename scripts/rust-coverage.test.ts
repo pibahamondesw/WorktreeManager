@@ -164,6 +164,8 @@ describe("Rust coverage pipeline", () => {
         "cli_bridge::tests::",
         "commands::claude_config::tests::",
         "commands::git::tests::",
+        "commands::checkout_cache::tests::",
+        "commands::git_index::tests::",
         "commands::git_watch::tests::",
         "commands::validation::tests::",
         "commands::worktree_cleanup::tests::",

@@ -520,6 +520,55 @@ pub fn os_from_bytes(bytes: &[u8]) -> OsString {
     }
 }
 
+/// Copy-on-write clone of a file or directory tree through APFS `clonefile`, without following a
+/// symlink at `source`. `destination` must not exist yet.
+#[cfg(target_os = "macos")]
+pub fn clone_path(source: &Path, destination: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let source = std::ffi::CString::new(source.as_os_str().as_bytes())?;
+    let destination = std::ffi::CString::new(destination.as_os_str().as_bytes())?;
+    const CLONE_NOFOLLOW: u32 = 0x0001;
+    if unsafe { libc::clonefile(source.as_ptr(), destination.as_ptr(), CLONE_NOFOLLOW) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn same_volume(first: &Path, second: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(fs::metadata(first)?.dev() == fs::metadata(second)?.dev())
+}
+
+/// The `lstat` fields Git records for a path in its index, truncated to 32 bits as Git does.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndexStat {
+    pub ctime: (u32, u32),
+    pub mtime: (u32, u32),
+    pub dev: u32,
+    pub ino: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub size: u32,
+}
+
+#[cfg(target_os = "macos")]
+pub fn index_stat(path: &Path) -> io::Result<IndexStat> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::symlink_metadata(path)?;
+    Ok(IndexStat {
+        ctime: (metadata.ctime() as u32, metadata.ctime_nsec() as u32),
+        mtime: (metadata.mtime() as u32, metadata.mtime_nsec() as u32),
+        dev: metadata.dev() as u32,
+        ino: metadata.ino() as u32,
+        uid: metadata.uid(),
+        gid: metadata.gid(),
+        size: metadata.size() as u32,
+    })
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -570,5 +619,22 @@ mod tests {
     fn signalling_another_users_process_fails() {
         let root = unsafe { libc::geteuid() } == 0;
         assert!(root || signal_process(1, false).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cloning_onto_an_existing_path_fails_without_touching_it() {
+        let directory = std::env::temp_dir().join(format!("wm-clone-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&directory).unwrap();
+        let source = directory.join("source");
+        let destination = directory.join("destination");
+        fs::write(&source, "source").unwrap();
+        clone_path(&source, &destination).unwrap();
+        assert_eq!(fs::read_to_string(&destination).unwrap(), "source");
+        fs::write(&destination, "kept").unwrap();
+        assert!(clone_path(&source, &destination).is_err());
+        assert_eq!(fs::read_to_string(&destination).unwrap(), "kept");
+        assert!(same_volume(&source, &destination).unwrap());
+        fs::remove_dir_all(directory).unwrap();
     }
 }
