@@ -100,7 +100,7 @@ describe("taskForCwd", () => {
 });
 
 describe("activity lifecycle", () => {
-  it("keeps results unread until the task is seen, then drops a read done", () => {
+  it("keeps results unread until the task is seen, then keeps the agent as read idle", () => {
     let activities: AgentActivities = {};
     activities = applyAgentEvent(activities, "t1", event("working", 1), false);
     expect(activities.t1).toMatchObject({ state: "working", unread: false });
@@ -110,11 +110,23 @@ describe("activity lifecycle", () => {
     expect(pendingInputCount(activities)).toBe(1);
 
     activities = markTaskSeen(activities, "t1");
-    expect(activities.t1).toBeUndefined();
+    expect(activities.t1).toMatchObject({ state: "done", agent: "claude", unread: false });
+    expect(taskIndicator(activities.t1, undefined)).toBeNull();
+    expect(taskIndicator(activities.t1, { kind: "running" })).toBe("idle");
+    expect(awaitsYou(activities.t1, undefined)).toBe(false);
+    expect(markTaskSeen(activities, "t1")).toBe(activities);
     activities = markTaskSeen(activities, "t2");
     expect(activities.t2).toMatchObject({ state: "waiting", unread: false });
     expect(pendingInputCount(activities)).toBe(0);
     expect(markTaskSeen(activities, "t2")).toBe(activities);
+  });
+
+  it("clears a seen usage limit", () => {
+    const limited = applyAgentEvent({}, "t1", { ...event("done", 1), limited: true }, true);
+    expect(taskIndicator(limited.t1, undefined)).toBe("limited");
+    const seen = markTaskSeen(limited, "t1");
+    expect(seen.t1.limited).toBeUndefined();
+    expect(taskIndicator(seen.t1, undefined)).toBeNull();
   });
 
   it("counts mid-turn agents on embedded surfaces other than chats as a turn in progress", () => {
