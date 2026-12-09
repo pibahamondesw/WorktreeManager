@@ -19,6 +19,10 @@ pub struct GithubPrStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     head_sha: Option<String>,
     labels: Vec<GithubLabel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checks_total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checks_done: Option<u64>,
 }
 
 #[derive(serde::Serialize, Debug, PartialEq)]
@@ -113,11 +117,38 @@ fn batch_payload(repo_slug: &str, numbers: &[u32]) -> Result<Value, String> {
         return Err("Invalid pull request number".into());
     }
     let fields = numbers.iter().collect::<BTreeSet<_>>().into_iter().map(|number| format!(
-        "pr{number}: pullRequest(number: {number}) {{ state isDraft mergeable reviewDecision labels(first: 20) {{ nodes {{ name color }} }} commits(last: 1) {{ nodes {{ commit {{ oid statusCheckRollup {{ state }} }} }} }} }}"
+        "pr{number}: pullRequest(number: {number}) {{ state isDraft mergeable reviewDecision labels(first: 20) {{ nodes {{ name color }} }} commits(last: 1) {{ nodes {{ commit {{ oid statusCheckRollup {{ state contexts(first: 1) {{ totalCount checkRunCountsByState {{ state count }} statusContextCountsByState {{ state count }} }} }} }} }} }} }}"
     )).collect::<Vec<_>>().join(" ");
     Ok(
         json!({"query": format!("query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {fields} }} }}"), "variables": {"owner": owner, "name": name}}),
     )
+}
+
+const UNFINISHED_CHECK_STATES: [&str; 6] = [
+    "EXPECTED",
+    "IN_PROGRESS",
+    "PENDING",
+    "QUEUED",
+    "REQUESTED",
+    "WAITING",
+];
+
+fn unfinished_checks(counts: Option<&Value>) -> u64 {
+    counts
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|entry| UNFINISHED_CHECK_STATES.contains(&entry["state"].as_str().unwrap_or("")))
+        .filter_map(|entry| entry["count"].as_u64())
+        .sum()
+}
+
+fn checks_progress(pr: &Value) -> Option<(u64, u64)> {
+    let contexts = pr.pointer("/commits/nodes/0/commit/statusCheckRollup/contexts")?;
+    let total = contexts["totalCount"].as_u64()?;
+    let unfinished = unfinished_checks(contexts.get("checkRunCountsByState"))
+        + unfinished_checks(contexts.get("statusContextCountsByState"));
+    Some((total, total.saturating_sub(unfinished)))
 }
 
 fn parse_statuses(bytes: &[u8]) -> Result<HashMap<u32, GithubPrStatus>, String> {
@@ -155,6 +186,7 @@ fn parse_statuses(bytes: &[u8]) -> Result<HashMap<u32, GithubPrStatus>, String> 
             Some("CHANGES_REQUESTED") => "changes_requested",
             _ => "pending",
         };
+        let progress = checks_progress(pr);
         statuses.insert(
             number,
             GithubPrStatus {
@@ -179,6 +211,8 @@ fn parse_statuses(bytes: &[u8]) -> Result<HashMap<u32, GithubPrStatus>, String> 
                         })
                     })
                     .collect(),
+                checks_total: progress.map(|(total, _)| total),
+                checks_done: progress.map(|(_, done)| done),
             },
         );
     }
@@ -401,6 +435,15 @@ mod tests {
             run_process(&mut command, payload, Duration::from_secs(5), true).unwrap(),
             payload
         );
+    }
+
+    #[test]
+    fn counts_finished_checks_across_check_runs_and_status_contexts() {
+        let bytes = br#"{"data":{"repository":{"pr1":{"state":"OPEN","isDraft":false,"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"PENDING","contexts":{"totalCount":6,"checkRunCountsByState":[{"state":"SUCCESS","count":2},{"state":"IN_PROGRESS","count":1},{"state":"QUEUED","count":1}],"statusContextCountsByState":[{"state":"PENDING","count":1},{"state":"FAILURE","count":1}]}}}}]}}}}}"#;
+        let status = &parse_statuses(bytes).unwrap()[&1];
+        assert_eq!(status.ci, "running");
+        assert_eq!(status.checks_total, Some(6));
+        assert_eq!(status.checks_done, Some(3));
     }
 
     #[test]

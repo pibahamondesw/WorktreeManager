@@ -250,11 +250,11 @@ it("recedes until hovered or focused, unless selected", () => {
   expect(card).not.toHaveClass("opacity-60");
 });
 
-it("badges tasks created by an automation", () => {
+it("marks tasks created by an automation with an icon", () => {
   const { rerender } = render(
     <Card task={task} workspace={workspace} vault={vault} onDelete={vi.fn()} repoSlugs={{}} />
   );
-  expect(screen.queryByText("Automation")).not.toBeInTheDocument();
+  expect(screen.queryByRole("img", { name: /Created by automation/ })).not.toBeInTheDocument();
   rerender(
     <Card
       task={{ ...task, automationId: "pr-babysitter" }}
@@ -264,7 +264,10 @@ it("badges tasks created by an automation", () => {
       repoSlugs={{}}
     />
   );
-  expect(screen.getByTitle("Created by automation pr-babysitter")).toHaveTextContent("Automation");
+  expect(
+    screen.getByRole("img", { name: "Created by automation pr-babysitter" })
+  ).toBeInTheDocument();
+  expect(screen.queryByText("Automation")).not.toBeInTheDocument();
 });
 
 it("badges tasks whose automation step the owner took over", () => {

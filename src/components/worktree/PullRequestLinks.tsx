@@ -1,8 +1,13 @@
 import { prKey, useGithubPrStatuses } from "../../services/github";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Badge } from "../ui/Badge";
-import { PullRequestInfo } from "../../types";
-import { PullRequestDisplayState, PullRequestStateIcon } from "../ui/Icons";
+import { GithubPrStatus, PullRequestInfo } from "../../types";
+import {
+  CiDisplayState,
+  CiStateIcon,
+  PullRequestDisplayState,
+  PullRequestStateIcon,
+} from "../ui/Icons";
 import { PullRequestChecksPopover } from "./PullRequestChecksPopover";
 import { TaskTags } from "./TaskTags";
 
@@ -21,6 +26,20 @@ function prDisplayState(
   if (state === "merged" || state === "closed") return state;
   if (hasConflicts) return "conflicts";
   return draft ? "draft" : "open";
+}
+
+function ciDisplayState(ci: GithubPrStatus["ci"]): CiDisplayState {
+  return ci === "passing" || ci === "failing" || ci === "running" ? ci : "unknown";
+}
+
+function ciLabel(status: GithubPrStatus) {
+  const label = `CI ${status.ci}`;
+  if (status.ci !== "running" || !status.checksTotal) return label;
+  return `${label} (${status.checksDone ?? 0} of ${status.checksTotal} checks done)`;
+}
+
+function ciDoneFraction(status: GithubPrStatus) {
+  return status.checksTotal ? (status.checksDone ?? 0) / status.checksTotal : 0;
 }
 
 interface PullRequestLinksProps {
@@ -65,11 +84,10 @@ export function PullRequestLinks({
           } hover:text-accent-hover`}
         >
           <PullRequestStateIcon state={displayState} className="flex-shrink-0" />#{pr.number}
-          {showBadges && state !== "open" && (
+          {showBadges && state !== "open" && state !== "draft" && (
             <Badge variant={prBadgeVariants[state] ?? "default"}>{state}</Badge>
           )}
         </button>
-        {showBadges && draft && state !== "draft" && <Badge>draft</Badge>}
         {showBadges && status && state === "open" && draft && onReady && (
           <button
             type="button"
@@ -89,16 +107,11 @@ export function PullRequestLinks({
         {showBadges && status && state === "open" && (
           <>
             {status.ci !== "none" && (
-              <PullRequestChecksPopover pr={pr} onOpenError={onOpenError}>
-                <Badge
-                  variant={
-                    status.ci === "passing"
-                      ? "success"
-                      : status.ci === "failing"
-                        ? "danger"
-                        : "default"
-                  }
-                >{`CI ${status.ci}`}</Badge>
+              <PullRequestChecksPopover pr={pr} label={ciLabel(status)} onOpenError={onOpenError}>
+                <CiStateIcon
+                  state={ciDisplayState(status.ci)}
+                  doneFraction={ciDoneFraction(status)}
+                />
               </PullRequestChecksPopover>
             )}
             <Badge

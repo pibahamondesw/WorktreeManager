@@ -117,6 +117,8 @@ export class PrEventTracker {
     if (!previous) return;
     const eventStatus = { ...status };
     delete eventStatus.labels;
+    delete eventStatus.checksTotal;
+    delete eventStatus.checksDone;
     for (const action of prActions(previous, status))
       this.emit({
         type: `pr.${action}`,

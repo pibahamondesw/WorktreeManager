@@ -182,14 +182,13 @@ export function alertsFor(
   return unchanged && (current?.openQuestion || next.state === "done") ? null : next.state;
 }
 
-/** Opening a task reads it; a read "done" is just idle, so it is dropped. */
+/** Opening a task reads it and clears a usage limit; the agent stays known for its icon. */
 export function markTaskSeen(activities: AgentActivities, taskId: string): AgentActivities {
   const activity = activities[taskId];
-  if (!activity || (!activity.unread && activity.state !== "done")) return activities;
-  const next = { ...activities };
-  if (activity.state === "done") delete next[taskId];
-  else next[taskId] = { ...activity, unread: false };
-  return next;
+  if (!activity || (!activity.unread && !activity.limited)) return activities;
+  const seen = { ...activity, unread: false };
+  delete seen.limited;
+  return { ...activities, [taskId]: seen };
 }
 
 export function pruneActivities(activities: AgentActivities, tasks: Task[]): AgentActivities {

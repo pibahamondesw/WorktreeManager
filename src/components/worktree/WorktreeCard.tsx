@@ -12,6 +12,7 @@ import {
   PinIcon,
   GripIcon,
   AgentIcon,
+  AutomationIcon,
 } from "../ui/Icons";
 import {
   Task,
@@ -316,8 +317,13 @@ export const WorktreeCard = memo(function WorktreeCard({
             )}
             <TaskTags tags={linearInfo?.labels ?? []} source="linear" />
             {task.automationId && (
-              <span className="inline-flex" title={`Created by automation ${task.automationId}`}>
-                <Badge variant="accent">Automation</Badge>
+              <span
+                className="inline-flex text-accent"
+                role="img"
+                aria-label={`Created by automation ${task.automationId}`}
+                title={`Created by automation ${task.automationId}`}
+              >
+                <AutomationIcon size={12} />
               </span>
             )}
             {takenOver && (
