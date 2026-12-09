@@ -1336,11 +1336,12 @@ export class Operations {
     try {
       await run();
       return true;
-    } catch {
+    } catch (error) {
+      const cause = stage === "open" ? "" : optionalStepFailureCause(error);
       warnings.push({
         stage,
         ...(repoId ? { repoId } : {}),
-        message: `${stage} did not complete; retry this setup or cleanup step manually.`,
+        message: `${stage} did not complete${cause ? `: ${cause}` : ""}; retry this setup or cleanup step manually.`,
       });
       return false;
     }
@@ -1470,4 +1471,9 @@ export class Operations {
       return { data: { id }, warnings };
     });
   }
+}
+
+function optionalStepFailureCause(error: unknown) {
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return message.trim();
 }

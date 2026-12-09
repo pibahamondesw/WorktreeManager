@@ -634,6 +634,24 @@ describe("shared operations", () => {
     expect(operations.getState().tasks).toHaveLength(1);
   });
 
+  it("includes the copy error in the local configuration warning", async () => {
+    const { operations, lifecycle } = fixture();
+    lifecycle.fail("copyLocalConfigs", (path) => path === apiPath);
+    const result = await operations.createTask(input);
+    expect(result.warnings[0].message).toBe(
+      "config did not complete: fake copyLocalConfigs failure; retry this setup or cleanup step manually."
+    );
+  });
+
+  it("keeps the generic warning when an optional step fails without a message", async () => {
+    const { operations, lifecycle } = fixture();
+    vi.spyOn(lifecycle, "copyLocalConfigs").mockRejectedValue(undefined);
+    const result = await operations.createTask(input);
+    expect(result.warnings[0].message).toBe(
+      "config did not complete; retry this setup or cleanup step manually."
+    );
+  });
+
   it("reports created resources when persistence fails without publishing the task", async () => {
     const { operations, save, publish, lifecycle } = fixture();
     save.mockRejectedValueOnce(new Error("disk full"));
