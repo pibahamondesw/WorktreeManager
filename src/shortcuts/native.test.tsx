@@ -66,6 +66,7 @@ it("registers Cmd+K as native app search for embedded-editor focus and follows r
 it.each([
   ["app.history.back", "history-back", "ArrowLeft"],
   ["app.history.forward", "history-forward", "ArrowRight"],
+  ["app.history.recent", "history-recent", "y"],
 ])("routes %s through its native accelerator only", (id, action, key) => {
   const handler = vi.fn();
   renderHook(() => useShortcutActions({ [id]: { handler } }));

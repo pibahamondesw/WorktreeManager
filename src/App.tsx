@@ -4,6 +4,7 @@ import { SetupWizard } from "./components/setup/SetupWizard";
 import { WorkspaceList } from "./components/sidebar/WorkspaceList";
 import { WorktreeList, TaskActions, ListNavigation } from "./components/worktree/WorktreeList";
 import { QuickSearchModal } from "./components/search/QuickSearchModal";
+import { RecentlyViewedModal } from "./components/search/RecentlyViewedModal";
 import { SettingsModal, SettingsSection } from "./components/settings/SettingsModal";
 import { SpinnerIcon } from "./components/ui/Icons";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
@@ -134,6 +135,7 @@ function App() {
   const [newTaskRequested, setNewTaskRequested] = useState(false);
   const automations = useAutomations();
   const [automationsOpen, setAutomationsOpen] = useState(false);
+  const [recentlyViewedOpen, setRecentlyViewedOpen] = useState(false);
   const [selectedAutomationName, setSelectedAutomationName] = useState<string | null>(null);
   const [automationInboxSelected, setAutomationInboxSelected] = useState(true);
   const selectAutomation = useCallback((name: string) => {
@@ -204,6 +206,9 @@ function App() {
     recordWorkspaceVisit(state.selectedWorkspaceId);
   }, [loading, state.selectedWorkspaceId, recordWorkspaceVisit]);
 
+  const openRecentlyViewed = useCallback(() => setRecentlyViewedOpen(true), []);
+  const closeRecentlyViewed = useCallback(() => setRecentlyViewedOpen(false), []);
+
   const handleReveal = useCallback(
     (task: Task) => {
       showTask(task);
@@ -229,6 +234,13 @@ function App() {
     showTask,
   });
   const agentSessions = useAgentSessions(openedTask !== null);
+  const visitRecentTask = useCallback(
+    (task: Task) => {
+      restoreTask(task);
+      recordTaskVisit(task);
+    },
+    [restoreTask, recordTaskVisit]
+  );
 
   const taskActions = useMemo<TaskActions>(
     () => ({
@@ -253,6 +265,7 @@ function App() {
       canGoForward: history.canGoForward,
       goBack,
       goForward,
+      openRecentlyViewed,
       sidebarCollapsed,
       expandSidebar: toggleSidebarCollapsed,
       openSearch: () => openSearch(false),
@@ -262,6 +275,7 @@ function App() {
       history.canGoForward,
       goBack,
       goForward,
+      openRecentlyViewed,
       sidebarCollapsed,
       toggleSidebarCollapsed,
       openSearch,
@@ -360,11 +374,12 @@ function App() {
       if (payload === "search") openSearch(false);
       if (payload === "history-back") goBack();
       if (payload === "history-forward") goForward();
+      if (payload === "history-recent") openRecentlyViewed();
     });
     return () => {
       void unlisten.then((stop) => stop());
     };
-  }, [closeTask, openSearch, goBack, goForward]);
+  }, [closeTask, openSearch, goBack, goForward, openRecentlyViewed]);
 
   const handleSelectWorkspace = useCallback(
     (workspaceId: string) => {
@@ -484,6 +499,10 @@ function App() {
     "app.history.forward": {
       handler: goForward,
       enabled: state.setup.isComplete && !search.open && history.canGoForward,
+    },
+    "app.history.recent": {
+      handler: openRecentlyViewed,
+      enabled: state.setup.isComplete && !search.open,
     },
     ...Object.fromEntries(
       Array.from({ length: 10 }, (_, i) => [
@@ -664,6 +683,16 @@ function App() {
         onThemeChange={(id) => void updateThemeId(id)}
         onEditorChange={(editor) => void updateEditorApp(editor)}
         onNewTask={() => setNewTaskRequested(true)}
+      />
+      <RecentlyViewedModal
+        open={recentlyViewedOpen}
+        onClose={closeRecentlyViewed}
+        visits={history.visits}
+        tasks={state.tasks}
+        workspaces={state.workspaces}
+        selectedWorkspaceId={state.selectedWorkspaceId}
+        openedTaskId={openedTask?.taskId ?? null}
+        onSelect={visitRecentTask}
       />
       <SurfaceSwitchDialog
         prompt={surfaceSwitch}

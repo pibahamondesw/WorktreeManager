@@ -85,6 +85,7 @@ export interface ListNavigation {
   canGoForward: boolean;
   goBack: () => void;
   goForward: () => void;
+  openRecentlyViewed: () => void;
   sidebarCollapsed: boolean;
   expandSidebar: () => void;
   openSearch: () => void;
@@ -255,6 +256,7 @@ export function WorktreeList({
     canGoForward,
     goBack: onGoBack,
     goForward: onGoForward,
+    openRecentlyViewed: onOpenRecentlyViewed,
     sidebarCollapsed,
     expandSidebar: onExpandSidebar,
     openSearch: onOpenSearch,
@@ -687,6 +689,7 @@ export function WorktreeList({
             canGoForward={canGoForward}
             onGoBack={onGoBack}
             onGoForward={onGoForward}
+            onOpenRecentlyViewed={onOpenRecentlyViewed}
           />
 
           <div ref={listRef} className="flex-1 overflow-y-auto p-3">

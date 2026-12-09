@@ -15,7 +15,9 @@ const mocks = vi.hoisted(() => ({
   selectWorkspace: vi.fn(),
   historyBack: vi.fn(),
   historyForward: vi.fn(),
+  visits: [] as unknown[],
   recordWorkspaceVisit: vi.fn(),
+  recordTaskVisit: vi.fn(),
   historyParams: { onNavigate: (() => undefined) as (entry: unknown) => void },
   useStore:
     vi.fn<
@@ -58,12 +60,13 @@ vi.mock("./hooks/useNavigationHistory", () => ({
   useNavigationHistory: (params: { onNavigate: (entry: unknown) => void }) => ({
     ...(mocks.historyParams = params),
     entries: [],
+    visits: mocks.visits,
     canGoBack: true,
     canGoForward: true,
     back: mocks.historyBack,
     forward: mocks.historyForward,
     recordWorkspaceVisit: mocks.recordWorkspaceVisit,
-    recordTaskVisit: vi.fn(),
+    recordTaskVisit: mocks.recordTaskVisit,
   }),
 }));
 vi.mock("./hooks/useWindowDrag", () => ({ useWindowDrag: vi.fn() }));
@@ -152,6 +155,8 @@ beforeEach(() => {
   mocks.historyBack.mockClear();
   mocks.historyForward.mockClear();
   mocks.recordWorkspaceVisit.mockClear();
+  mocks.recordTaskVisit.mockClear();
+  mocks.visits = [];
   mocks.listen.mockReset().mockResolvedValue(mocks.unlisten);
   mocks.unlisten.mockReset();
   mocks.invoke
@@ -634,6 +639,44 @@ describe("doctor alerts", () => {
     fireEvent.click(view.getByRole("button", { name: "Dismiss" }));
     expect(view.queryByRole("status")).toBeNull();
     expect(view.getByRole("button", { name: "Settings" })).toBeTruthy();
+  });
+});
+
+describe("recently viewed", () => {
+  const task: Task = {
+    id: "recent",
+    workspaceId: "first",
+    branchName: "feature/recent",
+    linearIssueIdentifier: "ABC-1",
+    linearIssueTitle: "Recent work",
+    members: [],
+    createdAt: "2026-09-24T00:00:00Z",
+  };
+
+  beforeEach(() => {
+    const store = mocks.useStore();
+    mocks.useStore.mockReturnValue({ ...store, state: { ...store.state, tasks: [task] } });
+    mocks.visits = [{ kind: "task", taskId: task.id, workspaceId: "first", at: "" }];
+  });
+
+  it("opens with Cmd+Y and visits the chosen task in its workspace", async () => {
+    const view = render(<App />);
+    fireEvent.keyDown(window, { key: "y", metaKey: true });
+    const dialog = view.getByRole("dialog", { name: "Recently viewed" });
+    expect(dialog.textContent).toContain("Recent work");
+
+    fireEvent.keyDown(document.body, { key: "0" });
+
+    expect(view.queryByRole("dialog", { name: "Recently viewed" })).toBeNull();
+    expect(mocks.recordTaskVisit).toHaveBeenCalledExactlyOnceWith(task);
+    await waitFor(() => expect(mocks.selectWorkspace).toHaveBeenCalledWith("first"));
+  });
+
+  it("opens from the native menu event", async () => {
+    const view = render(<App />);
+    const notify = mocks.listen.mock.calls.find(([event]) => event === "editor-navigate")![1];
+    await act(async () => notify({ payload: "history-recent" }));
+    expect(view.getByRole("dialog", { name: "Recently viewed" })).toBeTruthy();
   });
 });
 

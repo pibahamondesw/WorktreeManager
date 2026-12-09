@@ -1,3 +1,5 @@
+import type { Task } from "../types";
+
 export type NavigationEntry =
   | { kind: "workspace"; workspaceId: string; at: string }
   | { kind: "task"; taskId: string; workspaceId: string; at: string };
@@ -89,6 +91,24 @@ export function lastTaskVisits(entries: NavigationEntry[]): Map<string, string> 
     if (entry.kind === "task") visits.set(entry.taskId, entry.at);
   }
   return visits;
+}
+
+export const RECENTLY_VIEWED_LIMIT = 10;
+
+/** Tasks from the most recently visited, once each, without the opened one or deleted ones. */
+export function recentlyViewedTasks(
+  visits: NavigationEntry[],
+  tasks: Task[],
+  openedTaskId: string | null
+): Task[] {
+  const tasksById = new Map(tasks.map((task) => [task.id, task]));
+  const recent = new Set<Task>();
+  for (let i = visits.length - 1; i >= 0 && recent.size < RECENTLY_VIEWED_LIMIT; i--) {
+    const visit = visits[i];
+    const task = visit.kind === "task" ? tasksById.get(visit.taskId) : undefined;
+    if (task && task.id !== openedTaskId) recent.add(task);
+  }
+  return [...recent];
 }
 
 export function isNavigationEntry(value: unknown): value is NavigationEntry {

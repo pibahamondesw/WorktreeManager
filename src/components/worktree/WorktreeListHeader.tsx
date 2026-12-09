@@ -9,6 +9,7 @@ import {
   SidebarIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  RecentIcon,
 } from "../ui/Icons";
 import { EditorApp } from "../../types";
 
@@ -29,6 +30,7 @@ interface WorktreeListHeaderProps {
   canGoForward: boolean;
   onGoBack: () => void;
   onGoForward: () => void;
+  onOpenRecentlyViewed: () => void;
 }
 
 export function WorktreeListHeader({
@@ -48,6 +50,7 @@ export function WorktreeListHeader({
   canGoForward,
   onGoBack,
   onGoForward,
+  onOpenRecentlyViewed,
 }: WorktreeListHeaderProps) {
   const shortcutLabel = useShortcutLabels();
   return (
@@ -88,6 +91,12 @@ export function WorktreeListHeader({
               onClick={onGoForward}
             >
               <ChevronRightIcon size={14} />
+            </HistoryButton>
+            <HistoryButton
+              title={`Recently viewed (${shortcutLabel("app.history.recent")})`}
+              onClick={onOpenRecentlyViewed}
+            >
+              <RecentIcon size={14} />
             </HistoryButton>
           </div>
           <h2 className="text-sm font-semibold text-text-primary">{workspaceName}</h2>
@@ -135,7 +144,7 @@ function HistoryButton({
   children,
 }: {
   title: string;
-  disabled: boolean;
+  disabled?: boolean;
   onClick: () => void;
   children: React.ReactNode;
 }) {

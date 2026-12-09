@@ -22,13 +22,14 @@ interface Params {
 /**
  * Browser-style back/forward over the places the user visited: workspaces selected and tasks
  * opened or revealed. The stack is per session, seeded with the last visit of the previous one.
- * Every visit is also appended to a persisted log (`navigationHistory`) meant to feed recency
- * into search.
+ * Every visit is also appended to a persisted log (`navigationHistory`), exposed as `visits`:
+ * the source of the recently viewed list, also meant to feed recency into search.
  */
 export function useNavigationHistory({ isNavigable, onNavigate }: Params) {
   const [history, setHistory] = useState<NavigationHistory>(EMPTY_HISTORY);
   const historyRef = useRef(history);
   const logRef = useRef<NavigationEntry[]>([]);
+  const [visits, setVisits] = useState<NavigationEntry[]>([]);
 
   const commit = useCallback((next: NavigationHistory) => {
     historyRef.current = next;
@@ -42,6 +43,7 @@ export function useNavigationHistory({ isNavigable, onNavigate }: Params) {
         if (cancelled) return;
         const recorded = historyRef.current.entries;
         logRef.current = recorded.reduce(appendVisit, loaded);
+        setVisits(logRef.current);
         commit(seedSession(loaded, recorded));
       })
       .catch(() => undefined);
@@ -54,6 +56,7 @@ export function useNavigationHistory({ isNavigable, onNavigate }: Params) {
     (entry: NavigationEntry) => {
       commit(pushEntry(historyRef.current, entry));
       logRef.current = appendVisit(logRef.current, entry);
+      setVisits(logRef.current);
       persist([["navigationHistory", logRef.current]]).catch(() => undefined);
     },
     [commit]
@@ -89,6 +92,7 @@ export function useNavigationHistory({ isNavigable, onNavigate }: Params) {
 
   return {
     entries: history.entries,
+    visits,
     canGoBack: nextNavigableIndex(history, -1, isNavigable) !== null,
     canGoForward: nextNavigableIndex(history, 1, isNavigable) !== null,
     back: useCallback(() => step(-1), [step]),

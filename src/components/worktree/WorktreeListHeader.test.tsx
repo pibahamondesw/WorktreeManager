@@ -14,6 +14,7 @@ function renderHeader(
   const onExpandSidebar = vi.fn();
   const onGoBack = vi.fn();
   const onGoForward = vi.fn();
+  const onOpenRecentlyViewed = vi.fn();
   render(
     <WorktreeListHeader
       workspaceName="Payments"
@@ -32,9 +33,10 @@ function renderHeader(
       canGoForward={history.canGoForward}
       onGoBack={onGoBack}
       onGoForward={onGoForward}
+      onOpenRecentlyViewed={onOpenRecentlyViewed}
     />
   );
-  return { onExpandSidebar, onGoBack, onGoForward };
+  return { onExpandSidebar, onGoBack, onGoForward, onOpenRecentlyViewed };
 }
 
 afterEach(cleanup);
@@ -83,5 +85,11 @@ describe("WorktreeListHeader history controls", () => {
     fireEvent.click(screen.getByTitle("Next location (⌘→)"));
     expect(onGoBack).toHaveBeenCalledOnce();
     expect(onGoForward).toHaveBeenCalledOnce();
+  });
+
+  it("opens recently viewed even when there is nowhere to go", () => {
+    const { onOpenRecentlyViewed } = renderHeader(false);
+    fireEvent.click(screen.getByRole("button", { name: "Recently viewed (⌘Y)" }));
+    expect(onOpenRecentlyViewed).toHaveBeenCalledOnce();
   });
 });

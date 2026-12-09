@@ -155,6 +155,7 @@ function fixture({
         canGoForward: false,
         goBack: vi.fn(),
         goForward: vi.fn(),
+        openRecentlyViewed: vi.fn(),
         sidebarCollapsed: false,
         expandSidebar: vi.fn(),
         openSearch: vi.fn(),

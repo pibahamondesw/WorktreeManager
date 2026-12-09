@@ -119,6 +119,23 @@ describe("useNavigationHistory", () => {
     expect(persisted.map((e) => e.workspaceId)).toEqual(["w1", "w2", "w3"]);
   });
 
+  it("exposes the persisted visits of earlier sessions followed by the new ones", async () => {
+    mocks.loadNavigationHistory.mockResolvedValue([
+      { kind: "task", taskId: "t1", workspaceId: "w1", at: "2026-09-05T00:00:00.000Z" },
+      { kind: "workspace", workspaceId: "w1", at: "2026-09-06T00:00:00.000Z" },
+    ]);
+    const { result } = setup();
+    await waitFor(() => expect(result.current.visits).toHaveLength(2));
+
+    act(() => result.current.recordTaskVisit(task("t2", "w1")));
+
+    expect(result.current.visits.map((e) => (e.kind === "task" ? e.taskId : e.kind))).toEqual([
+      "t1",
+      "workspace",
+      "t2",
+    ]);
+  });
+
   it("merges a visit recorded before the store loaded without duplicating the seed", async () => {
     let resolveLoad: (v: NavigationEntry[]) => void = () => undefined;
     mocks.loadNavigationHistory.mockReturnValue(new Promise((r) => (resolveLoad = r)));

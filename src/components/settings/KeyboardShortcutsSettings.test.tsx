@@ -75,7 +75,7 @@ it("blocks protected navigation and simultaneous letters", async () => {
 it("shows a failed save without closing the recorder or changing bindings", async () => {
   const operations = mount();
   operations.updateShortcut.mockRejectedValue(new Error("Disk unavailable"));
-  await record("y", { metaKey: true });
+  await record("u", { metaKey: true });
   await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Disk unavailable"));
   expect(screen.getByRole("group", { name: "Record shortcut" })).toBeInTheDocument();
 });
@@ -123,11 +123,11 @@ it("exposes replace and remove only after Change and preserves replacement seman
   fireEvent.click(screen.getByRole("button", { name: "Replace N" }));
   const recorder = screen.getByRole("group", { name: "Record shortcut" });
   await waitFor(() => expect(recorder).toHaveFocus());
-  fireEvent.keyDown(recorder, { key: "y", metaKey: true });
-  fireEvent.keyUp(recorder, { key: "y", metaKey: true });
+  fireEvent.keyDown(recorder, { key: "u", metaKey: true });
+  fireEvent.keyUp(recorder, { key: "u", metaKey: true });
   fireEvent.click(screen.getByRole("button", { name: "Save shortcut" }));
   await waitFor(() =>
-    expect(operations.updateShortcut).toHaveBeenCalledWith("list.new", [shortcut("y", "meta")])
+    expect(operations.updateShortcut).toHaveBeenCalledWith("list.new", [shortcut("u", "meta")])
   );
 });
 
