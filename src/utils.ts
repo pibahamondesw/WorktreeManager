@@ -338,6 +338,15 @@ export function startOfLocalDay(now: number, daysAhead = 0): Date {
   return new Date(day.getFullYear(), day.getMonth(), day.getDate() + daysAhead);
 }
 
+export type CollapsibleSection = "snoozed" | "finished";
+export type TaskSection = "active" | CollapsibleSection;
+
+/** The list section a task shows in, which follows the active ones in list order. */
+export function taskSection(task: Task, now: number): TaskSection {
+  if (isTaskSnoozed(task, now)) return "snoozed";
+  return task.shelvedAt === undefined ? "active" : "finished";
+}
+
 export function compareTaskPins(a: Task, b: Task): number {
   if (a.pinOrder === undefined) return b.pinOrder === undefined ? 0 : 1;
   if (b.pinOrder === undefined) return -1;

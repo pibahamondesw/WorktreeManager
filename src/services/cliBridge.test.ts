@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_STATE, AppState } from "../types";
 import { Operations } from "./operations";
 import { dispatchCliBridge } from "./cliBridge";
+import type { AttentionBridge } from "./attention";
 import { invokeWithAgentCatalog } from "./agents.fixture";
 import { LinearService } from "./linear";
 
@@ -201,6 +202,33 @@ it("routes issue linking through the shared operation and validates its paramete
     });
   }
   expect(link).toHaveBeenCalledOnce();
+});
+
+it("lists tasks needing attention and opens the next or previous one through the app", async () => {
+  const listed = [{ id: "t1", attention: "input" }];
+  const attention = {
+    list: vi.fn(() => listed),
+    open: vi.fn((direction: number) => (direction === 1 ? listed[0] : null)),
+  } as unknown as AttentionBridge;
+  const request = (params: Record<string, unknown>, bridge?: AttentionBridge) =>
+    dispatchCliBridge(
+      operations,
+      { id: "request1", version: 1, method: "task.attention", params },
+      undefined,
+      undefined,
+      false,
+      bridge
+    );
+
+  expect(await request({}, attention)).toMatchObject({ ok: true, data: listed });
+  expect(await request({ direction: "next" }, attention)).toMatchObject({ data: listed[0] });
+  expect(await request({ direction: "previous" }, attention)).toMatchObject({ data: null });
+  expect(attention.open).toHaveBeenCalledWith(-1);
+  expect(await request({ direction: "sideways" }, attention)).toMatchObject({
+    ok: false,
+    error: { code: "invalid_params" },
+  });
+  expect(await request({})).toMatchObject({ ok: false, error: { code: "app_not_ready" } });
 });
 
 it("forwards validated agent events to the app and reports the matched task", async () => {

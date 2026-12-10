@@ -130,7 +130,7 @@ function fixture({
   const onTaskAutoShelveChanged = vi.fn().mockResolvedValue(undefined);
   const onShelveTasks = vi.fn().mockResolvedValue(undefined);
   const onPinnedTasksReordered = vi.fn().mockResolvedValue(undefined);
-  const listProps = (tasks: Task[], workspaceId = "w1") => (
+  const listProps = (tasks: Task[], workspaceId = "w1", dialogDismissals = 0) => (
     <WorktreeList
       tasks={tasks}
       workspace={{ id: workspaceId, name: "Workspace", repos: [] }}
@@ -174,12 +174,14 @@ function fixture({
       autoDeleteFinished={autoDeleteFinished}
       agentActivities={agentActivities}
       agentSessions={agentSessions}
+      dialogDismissals={dialogDismissals}
     />
   );
   const view = render(listProps(tasks));
   const setTasks = (tasks: Task[]) => view.rerender(listProps(tasks));
   const switchWorkspace = (workspaceId: string, tasks: Task[]) =>
     view.rerender(listProps(tasks, workspaceId));
+  const dismissDialogs = () => view.rerender(listProps(tasks, "w1", 1));
   return {
     onTaskPinned,
     onTaskShelved,
@@ -188,6 +190,7 @@ function fixture({
     onPinnedTasksReordered,
     setTasks,
     switchWorkspace,
+    dismissDialogs,
   };
 }
 
@@ -744,4 +747,16 @@ it("deletes tasks long in Finished without forcing their worktrees", async () =>
   await waitFor(() =>
     expect(onTaskDeleted).toHaveBeenCalledWith("unpinned", { deleteWorktrees: true, force: false })
   );
+});
+
+it("closes its dialogs when a rotation opens another task over them", () => {
+  const { dismissDialogs } = fixture();
+  const shortcuts = () => vi.mocked(useWorktreeListKeyboardShortcuts).mock.lastCall![0];
+  act(() => {
+    shortcuts().setShowNew(true);
+    shortcuts().setDeleteRequested(true);
+  });
+  expect(shortcuts().showNew).toBe(true);
+  dismissDialogs();
+  expect(shortcuts().showNew).toBe(false);
 });

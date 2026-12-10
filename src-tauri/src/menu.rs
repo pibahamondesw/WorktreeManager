@@ -30,12 +30,14 @@ pub struct ShortcutMenuState {
     editing: bool,
 }
 
-const NATIVE_ACTIONS: [&str; 5] = [
+const NATIVE_ACTIONS: [&str; 7] = [
     "back",
     "search",
     "history-back",
     "history-forward",
     "history-recent",
+    "attention-next",
+    "attention-previous",
 ];
 
 fn accelerator(binding: &ShortcutBinding) -> Result<String, String> {
@@ -120,6 +122,8 @@ fn apply_menu(
         ("history-back", "Previous location"),
         ("history-forward", "Next location"),
         ("history-recent", "Recently viewed"),
+        ("attention-next", "Next task needing attention"),
+        ("attention-previous", "Previous task needing attention"),
     ] {
         let values: Vec<_> = bindings
             .iter()
@@ -302,6 +306,8 @@ mod tests {
             ("history-back", "ArrowLeft", "Super+Left"),
             ("history-forward", "ArrowRight", "Super+Right"),
             ("history-recent", "y", "Super+y"),
+            ("attention-next", ".", "Super+."),
+            ("attention-previous", ",", "Super+,"),
         ] {
             let binding = ShortcutBinding {
                 id: action.into(),

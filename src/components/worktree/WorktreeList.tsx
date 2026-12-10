@@ -1,7 +1,7 @@
 import { ProjectFilter } from "../ui/ProjectFilter";
 import { EmptyState } from "../ui/EmptyState";
 import { CollapsibleSectionHeader } from "../ui/CollapsibleSectionHeader";
-import { isTaskSnoozed } from "../../utils";
+import { CollapsibleSection, TaskSection, taskSection } from "../../utils";
 import { useNow } from "../../hooks/useNow";
 import { useAutoShelve } from "../../hooks/useAutoShelve";
 import { useAutoDeleteFinished } from "../../hooks/useAutoDeleteFinished";
@@ -121,6 +121,8 @@ interface WorktreeListProps {
   /** Palette asking this list to open the new-task modal. */
   requestNewTask?: boolean;
   onRequestNewTaskHandled?: () => void;
+  /** Changes when another task is opened over the list's dialogs, which then close. */
+  dialogDismissals?: number;
 }
 
 /** Collapse the per-member git statuses of a task into one summary for its card. */
@@ -183,20 +185,12 @@ function listedTasks(tasks: Task[], showAutomationTasks: boolean) {
   return showAutomationTasks ? tasks : tasks.filter((task) => !task.automationId);
 }
 
-type CollapsibleSection = "snoozed" | "finished";
-type TaskSection = "active" | CollapsibleSection;
-
 const COLLAPSIBLE_SECTIONS: { id: CollapsibleSection; label: string }[] = [
   { id: "snoozed", label: "Snoozed" },
   { id: "finished", label: "Finished" },
 ];
 
 const SNOOZE_REFRESH_MS = 60_000;
-
-function taskSection(task: Task, now: number): TaskSection {
-  if (isTaskSnoozed(task, now)) return "snoozed";
-  return task.shelvedAt === undefined ? "active" : "finished";
-}
 
 /** Tasks keyboard navigation walks: active ones, then those of each expanded section. */
 function navigableTasks(tasks: Task[], expanded: ReadonlySet<CollapsibleSection>, now: number) {
@@ -238,6 +232,7 @@ export function WorktreeList({
   onSwitchSurface,
   requestNewTask,
   onRequestNewTaskHandled,
+  dialogDismissals,
   autoShelve,
   autoDeleteFinished,
 }: WorktreeListProps) {
@@ -371,6 +366,14 @@ export function WorktreeList({
     setShowNew(true);
     onRequestNewTaskHandled?.();
   }, [requestNewTask, onRequestNewTaskHandled]);
+
+  useEffect(() => {
+    if (!dialogDismissals) return;
+    setShowNew(false);
+    setDeleteRequested(false);
+    setLinkTaskId(null);
+    setSnoozeTaskId(null);
+  }, [dialogDismissals]);
 
   useEffect(() => {
     setSelectedTaskId(null);

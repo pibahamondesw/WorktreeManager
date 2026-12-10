@@ -31,6 +31,7 @@ wtm task link-issue <id> --issue WOR-123
 wtm task chat <id> --agent claude --message @prompt.md [--name <n>] [--tab <tab>] [--with-template] [--wait] [--subagent]   # main tab if unused, else a new tab, or continue --tab (resumes its conversation, reopening it if closed)
 wtm task tabs <id>                       # open chat tabs: id, agent, conversation, launchedBy
 wtm task tab-close <id> <tab>            # close a tab; its conversation stays in Conversations
+wtm task attention [--next|--previous]  # tasks needing attention with their reason; --next/--previous opens one in the app
 wtm task delete <id> --keep-worktrees|--delete-worktrees [--force] [--skip-teardown]
 wtm automation list                      # automations with their definition, errors and warnings
 wtm automation get <name>

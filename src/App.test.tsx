@@ -8,6 +8,8 @@ import type { useStore } from "./hooks/useStore";
 import { useState } from "react";
 import type { InboxItem } from "./services/automationInbox";
 import { takeRequestedChatIntent } from "./embedded/chatIntents";
+import type { AgentActivities } from "./services/agentActivity";
+import type { TerminalStatus } from "./services/terminal";
 
 vi.mock("./hooks/useTaskProjects", () => ({ useTaskProjects: vi.fn() }));
 
@@ -21,6 +23,8 @@ const mocks = vi.hoisted(() => ({
   recordWorkspaceVisit: vi.fn(),
   recordTaskVisit: vi.fn(),
   historyParams: { onNavigate: (() => undefined) as (entry: unknown) => void },
+  activities: {} as AgentActivities,
+  sessions: {} as Record<string, TerminalStatus>,
   useStore:
     vi.fn<
       () => Partial<ReturnType<typeof useStore>> & Pick<ReturnType<typeof useStore>, "state">
@@ -75,10 +79,10 @@ vi.mock("./hooks/useNavigationHistory", () => ({
 }));
 vi.mock("./hooks/useWindowDrag", () => ({ useWindowDrag: vi.fn() }));
 vi.mock("./hooks/useLinearOrgKeyBackfill", () => ({ useLinearOrgKeyBackfill: vi.fn() }));
-vi.mock("./hooks/useAgentSessions", () => ({ useAgentSessions: () => ({}) }));
+vi.mock("./hooks/useAgentSessions", () => ({ useAgentSessions: () => mocks.sessions }));
 vi.mock("./hooks/useAgentActivity", () => ({
   useAgentActivity: () => ({
-    activities: {},
+    activities: mocks.activities,
     handleAgentEvent: vi.fn(),
     alerts: { sounds: {}, notifications: {} },
     updateAlerts: vi.fn(),
@@ -176,6 +180,8 @@ beforeEach(() => {
   mocks.historyJumpTo.mockClear();
   mocks.historyToward.mockReset().mockReturnValue([]);
   mocks.visits = [];
+  mocks.activities = {};
+  mocks.sessions = {};
   mocks.listen.mockReset().mockResolvedValue(mocks.unlisten);
   mocks.unlisten.mockReset();
   mocks.invoke
@@ -749,4 +755,78 @@ it.each([
   const notify = mocks.listen.mock.calls.find(([event]) => event === "editor-navigate")![1];
   act(() => notify({ payload }));
   expect(mocks[handler]).toHaveBeenCalledOnce();
+});
+
+const latestNavigate = () => {
+  const calls = mocks.listen.mock.calls.filter(([event]) => event === "editor-navigate");
+  return calls[calls.length - 1][1];
+};
+
+describe("tasks needing attention", () => {
+  const task: Task = {
+    id: "failing",
+    workspaceId: "first",
+    branchName: "feature/failing",
+    members: [],
+    createdAt: "2026-09-24T00:00:00Z",
+  };
+
+  beforeEach(() => {
+    const store = mocks.useStore();
+    mocks.useStore.mockReturnValue({ ...store, state: { ...store.state, tasks: [task] } });
+  });
+
+  it("visits a failed session from the native menu", () => {
+    mocks.sessions = { failing: { kind: "exited", code: 1 } };
+    render(<App />);
+    const notify = mocks.listen.mock.calls.find(([event]) => event === "editor-navigate")![1];
+    act(() => notify({ payload: "attention-next" }));
+    expect(mocks.recordTaskVisit).toHaveBeenCalledExactlyOnceWith(task);
+  });
+
+  it("opens the surface an agent waits on with Cmd+Shift+,", async () => {
+    mocks.activities = {
+      failing: { state: "waiting", agent: "claude", surface: "terminal", unread: true, at: 1 },
+    };
+    render(<App />);
+    fireEvent.keyDown(window, { key: ",", metaKey: true, shiftKey: true });
+    await waitFor(() => expect(mocks.recordTaskVisit).toHaveBeenCalledWith(task));
+  });
+
+  it("rotates again from the list after going back from the task it opened", async () => {
+    mocks.activities = {
+      failing: { state: "waiting", agent: "claude", surface: "external", unread: false, at: 1 },
+    };
+    const view = render(<App />);
+    const notify = latestNavigate();
+    await act(async () => notify({ payload: "attention-next" }));
+    await waitFor(() => expect(mocks.recordTaskVisit).toHaveBeenCalledTimes(1));
+    const back = latestNavigate();
+    await act(async () => back({ payload: "back" }));
+    const again = latestNavigate();
+    await act(async () => again({ payload: "attention-next" }));
+    await waitFor(() => expect(mocks.recordTaskVisit).toHaveBeenCalledTimes(2));
+    view.unmount();
+  });
+
+  it("closes the open dialog when it rotates from it", async () => {
+    mocks.sessions = { failing: { kind: "exited", code: 1 } };
+    const view = render(<App />);
+    const opener = document.createElement("button");
+    view.container.appendChild(opener);
+    opener.focus();
+    fireEvent.keyDown(window, { key: "s", metaKey: true });
+    const settings = view.getByRole("dialog", { name: "Settings" });
+    fireEvent.keyDown(settings, { key: "l", metaKey: true, altKey: true });
+    await waitFor(() => expect(view.queryByRole("dialog", { name: "Settings" })).toBeNull());
+    expect(mocks.recordTaskVisit).toHaveBeenCalledExactlyOnceWith(task);
+    await waitFor(() => expect(document.activeElement).toBe(document.body));
+  });
+
+  it("does nothing when no task needs attention", () => {
+    render(<App />);
+    const notify = mocks.listen.mock.calls.find(([event]) => event === "editor-navigate")![1];
+    act(() => notify({ payload: "attention-previous" }));
+    expect(mocks.recordTaskVisit).not.toHaveBeenCalled();
+  });
 });

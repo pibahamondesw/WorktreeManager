@@ -10,6 +10,8 @@ import {
   matches,
   overlaps,
   nativeKeySupported,
+  type Binding,
+  type Shortcut,
   type ShortcutContext,
   type ShortcutOverrides,
 } from "./catalog";
@@ -123,8 +125,7 @@ export function dispatchShortcut(event: KeyboardEvent, captureOnly = false) {
   const entry = choices.find((candidate) =>
     [...registrations.values()].some((actions) => actions[candidate.id])
   );
-  // The native menu runs these on macOS; Windows has no app menu, so the DOM runs them there.
-  if (!entry || (entry.native && isTauri() && !IS_WINDOWS)) return;
+  if (!entry || runsNatively(entry, event)) return;
   if (captureOnly && entry.category !== "Appearance" && !entry.id.startsWith("palette.jump."))
     return;
   if (event.repeat && !entry.repeat) return;
@@ -168,14 +169,22 @@ export function useShortcutActions(actions: Record<string, ShortcutAction>, enab
     };
   }, []);
 }
+const nativelyBindable = (value: Shortcut) =>
+  nativeKeySupported(value.key) && value.modifiers.some((m) => m !== "shift");
+/** The native menu runs these on macOS; Windows has no app menu, so the DOM runs them there. */
+const runsNatively = (entry: Binding, event: KeyboardEvent) =>
+  !!entry.native &&
+  isTauri() &&
+  !IS_WINDOWS &&
+  effectiveBindings(entry, overrides).some(
+    (value) => matches(event, value) && nativelyBindable(value)
+  );
 export function nativeBindings(values: ShortcutOverrides) {
   return bindings
     .filter((entry) => entry.native)
     .flatMap((entry) =>
       effectiveBindings(entry, values)
-        .filter(
-          (value) => nativeKeySupported(value.key) && value.modifiers.some((m) => m !== "shift")
-        )
+        .filter(nativelyBindable)
         .map((value, index) => ({
           id: `${entry.id}.${index}`,
           action: entry.native!,

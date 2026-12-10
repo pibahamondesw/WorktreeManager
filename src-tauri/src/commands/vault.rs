@@ -282,6 +282,10 @@ const RELEASED_SUPPORT_FILES: &[ReleasedSupportFile] = &[
         sha256: "3fdabdde7c543e5564c9fbd03fd08a30ce400ab7e21061dce029ae7c029dc9cc",
     },
     ReleasedSupportFile {
+        rel_path: "skills/wtm/SKILL.md",
+        sha256: "e6b338ce09e2783b0838181fb4414b1124fc5d6a4586033d159ff7dc71b8a389",
+    },
+    ReleasedSupportFile {
         rel_path: "skills/wtm-start-task/SKILL.md",
         sha256: "5383d48801a47bf203d60fd3b4de12a5052964482205191016a2a667864363cc",
     },
