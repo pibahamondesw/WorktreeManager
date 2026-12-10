@@ -43,10 +43,9 @@ it("shows no tags until a pattern is written", () => {
   expect(visibleTags(labels("Bug"), linear({ mode: "matching", pattern: "" }))).toEqual([]);
 });
 
-it("tints a tag with its label's hex color and ignores anything else", () => {
+it("tints a tag with its label's hex color, leaning its text toward the theme's, and ignores anything else", () => {
   expect(tagColorStyle("#d73a4a")).toEqual({
-    color: "#d73a4acc",
-    borderColor: "#d73a4acc",
+    color: "color-mix(in srgb, #d73a4a 65%, var(--color-text-primary))",
     backgroundColor: "#d73a4a26",
   });
   expect(tagColorStyle("#")).toBeUndefined();

@@ -12,6 +12,7 @@ import {
   CircleCheck,
   CircleDashed,
   CircleExclamationPoint,
+  Clock,
   Copy,
   Download,
   EllipsisVertical,
@@ -32,6 +33,7 @@ import {
   FileVideoCamera,
   Folder,
   GitBranch,
+  GitCompareArrows,
   GitMerge,
   GitPullRequest,
   GitPullRequestClosed,
@@ -40,6 +42,7 @@ import {
   GripVertical,
   History,
   Maximize2,
+  MessageSquare,
   Notebook,
   PanelLeft,
   Pencil,
@@ -194,55 +197,103 @@ export type CiDisplayState = "passing" | "failing" | "running" | "unknown";
 const CI_RING_RADIUS = 9;
 const CI_RING_CIRCUMFERENCE = 2 * Math.PI * CI_RING_RADIUS;
 
-function CiProgressRing({
+export interface CiChecksShare {
+  passed: number;
+  failed: number;
+}
+
+const arcLength = (fraction: number) => CI_RING_CIRCUMFERENCE * Math.min(Math.max(fraction, 0), 1);
+
+function CiRingArc({ start, length, tone }: { start: number; length: number; tone: string }) {
+  return (
+    <circle
+      cx="12"
+      cy="12"
+      r={CI_RING_RADIUS}
+      className={tone}
+      strokeDasharray={`${length} ${CI_RING_CIRCUMFERENCE}`}
+      strokeDashoffset={-start}
+      transform="rotate(-90 12 12)"
+    />
+  );
+}
+
+function CiChecksRing({
   size,
   className,
-  doneFraction,
-}: Required<IconProps> & { doneFraction: number }) {
-  const doneLength = CI_RING_CIRCUMFERENCE * Math.min(Math.max(doneFraction, 0), 1);
+  state,
+  share,
+}: Required<IconProps> & { state: CiDisplayState; share: CiChecksShare }) {
+  const passedLength = arcLength(share.passed);
+  const failedLength = arcLength(share.failed);
   return (
     <svg
       width={remSize(size)}
       height={remSize(size)}
       viewBox="0 0 24 24"
       fill="none"
-      strokeWidth="3"
+      strokeWidth="2.5"
       className={className}
       aria-hidden="true"
-      data-state="running"
+      data-state={state}
     >
       <circle cx="12" cy="12" r={CI_RING_RADIUS} className="stroke-warning" />
-      <circle
-        cx="12"
-        cy="12"
-        r={CI_RING_RADIUS}
-        className="stroke-success"
-        strokeDasharray={`${doneLength} ${CI_RING_CIRCUMFERENCE}`}
-        transform="rotate(-90 12 12)"
-      />
+      <CiRingArc start={0} length={passedLength} tone="stroke-success" />
+      <CiRingArc start={passedLength} length={failedLength} tone="stroke-danger" />
     </svg>
   );
 }
 
 export function CiStateIcon({
   state,
-  doneFraction = 0,
+  share = { passed: 0, failed: 0 },
   size = 14,
   className = "",
-}: IconProps & { state: CiDisplayState; doneFraction?: number }) {
-  if (state === "running")
-    return <CiProgressRing size={size} className={className} doneFraction={doneFraction} />;
-  const Glyph = state === "passing" ? Check : state === "failing" ? X : CircleDashed;
-  const tone =
-    state === "passing" ? "text-success" : state === "failing" ? "text-danger" : "text-text-muted";
+}: IconProps & { state: CiDisplayState; share?: CiChecksShare }) {
+  if (state === "unknown")
+    return (
+      <CircleDashed
+        size={remSize(size)}
+        strokeWidth={2}
+        className={`text-text-muted ${className}`}
+        aria-hidden="true"
+        data-state={state}
+      />
+    );
+  return <CiChecksRing size={size} className={className} state={state} share={share} />;
+}
+
+export type ReviewDisplayState = "approved" | "changes_requested" | "commented" | "pending";
+
+const REVIEW_PRESENTATION: Record<
+  ReviewDisplayState,
+  { glyph: LucideIcon; label: string; tone: string }
+> = {
+  approved: { glyph: Check, label: "Approved", tone: "text-success" },
+  changes_requested: { glyph: GitCompareArrows, label: "Changes requested", tone: "text-danger" },
+  commented: { glyph: MessageSquare, label: "Commented", tone: "text-text-muted" },
+  pending: { glyph: Clock, label: "Review pending", tone: "text-text-muted" },
+};
+
+export function ReviewStateIcon({
+  state,
+  byBot = false,
+  size = 14,
+  className = "",
+}: IconProps & { state: ReviewDisplayState; byBot?: boolean }) {
+  const { glyph: Glyph, label: stateLabel, tone } = REVIEW_PRESENTATION[state];
+  const label = byBot ? `${stateLabel} by a bot` : stateLabel;
   return (
-    <Glyph
-      size={remSize(size)}
-      strokeWidth={2.5}
-      className={`${tone} ${className}`}
-      aria-hidden="true"
+    <span
+      role="img"
+      aria-label={label}
+      title={label}
       data-state={state}
-    />
+      className={`inline-flex items-center ${tone} ${className}`}
+    >
+      {byBot && <Bot size={remSize(size)} aria-hidden="true" />}
+      <Glyph size={remSize(size)} aria-hidden="true" />
+    </span>
   );
 }
 

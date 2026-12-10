@@ -18,7 +18,16 @@ const MIN_HEIGHT_BELOW_PX = 160;
 function CheckStateIcon({ state }: { state: GithubPrCheck["state"] }) {
   if (state === "passing") return <CheckIcon size={12} className="text-success flex-shrink-0" />;
   if (state === "failing") return <CloseIcon size={12} className="text-danger flex-shrink-0" />;
-  if (state === "running") return <SpinnerIcon size={12} className="text-warning flex-shrink-0" />;
+  if (state === "running")
+    return (
+      <span
+        data-state="running"
+        className="w-3 flex-shrink-0 inline-flex items-center justify-center"
+        aria-hidden="true"
+      >
+        <span className="w-2 h-2 rounded-full bg-warning" />
+      </span>
+    );
   return <span className="w-3 flex-shrink-0 text-center text-text-muted">–</span>;
 }
 

@@ -3,10 +3,12 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { Badge } from "../ui/Badge";
 import { GithubPrStatus, PullRequestInfo } from "../../types";
 import {
+  CiChecksShare,
   CiDisplayState,
   CiStateIcon,
   PullRequestDisplayState,
   PullRequestStateIcon,
+  ReviewStateIcon,
 } from "../ui/Icons";
 import { PullRequestChecksPopover } from "./PullRequestChecksPopover";
 import { TaskTags } from "./TaskTags";
@@ -34,12 +36,20 @@ function ciDisplayState(ci: GithubPrStatus["ci"]): CiDisplayState {
 
 function ciLabel(status: GithubPrStatus) {
   const label = `CI ${status.ci}`;
-  if (status.ci !== "running" || !status.checksTotal) return label;
-  return `${label} (${status.checksDone ?? 0} of ${status.checksTotal} checks done)`;
+  if (!status.checksTotal) return label;
+  if (status.ci === "running")
+    return `${label} (${status.checksDone ?? 0} of ${status.checksTotal} checks done)`;
+  if (status.ci === "failing" && status.checksFailed)
+    return `${label} (${status.checksFailed} of ${status.checksTotal} checks failed)`;
+  return label;
 }
 
-function ciDoneFraction(status: GithubPrStatus) {
-  return status.checksTotal ? (status.checksDone ?? 0) / status.checksTotal : 0;
+function ciChecksShare(status: GithubPrStatus): CiChecksShare {
+  if (status.ci === "passing") return { passed: 1, failed: 0 };
+  if (!status.checksTotal) return { passed: 0, failed: status.ci === "failing" ? 1 : 0 };
+  const failed = status.checksFailed ?? 0;
+  const passed = (status.checksDone ?? 0) - failed;
+  return { passed: passed / status.checksTotal, failed: failed / status.checksTotal };
 }
 
 interface PullRequestLinksProps {
@@ -85,50 +95,37 @@ export function PullRequestLinks({
         >
           <PullRequestStateIcon state={displayState} className="flex-shrink-0" />#{pr.number}
           {showBadges && state !== "open" && state !== "draft" && (
-            <Badge variant={prBadgeVariants[state] ?? "default"}>{state}</Badge>
+            <Badge subtle variant={prBadgeVariants[state] ?? "default"}>
+              {state}
+            </Badge>
           )}
         </button>
-        {showBadges && status && state === "open" && draft && onReady && (
-          <button
-            type="button"
-            disabled={entry.pendingReady}
-            className="pointer-events-auto text-accent hover:text-accent-hover disabled:opacity-50 cursor-pointer"
-            onKeyDown={(event) => {
-              if (event.key === "Enter" || event.key === " ") event.stopPropagation();
-            }}
-            onClick={(event) => {
-              event.stopPropagation();
-              void onReady(pr).catch((error) => onOpenError?.(String(error)));
-            }}
-          >
-            {entry.pendingReady ? "Marking ready…" : "Mark as ready"}
-          </button>
-        )}
         {showBadges && status && state === "open" && (
           <>
             {status.ci !== "none" && (
               <PullRequestChecksPopover pr={pr} label={ciLabel(status)} onOpenError={onOpenError}>
-                <CiStateIcon
-                  state={ciDisplayState(status.ci)}
-                  doneFraction={ciDoneFraction(status)}
-                />
+                <CiStateIcon state={ciDisplayState(status.ci)} share={ciChecksShare(status)} />
               </PullRequestChecksPopover>
             )}
-            <Badge
-              variant={
-                status.review === "approved"
-                  ? "success"
-                  : status.review === "changes_requested"
-                    ? "danger"
-                    : "default"
-              }
-            >
-              {status.review === "approved"
-                ? "Approved"
-                : status.review === "changes_requested"
-                  ? "Changes requested"
-                  : "Review pending"}
-            </Badge>
+            {draft && onReady && (
+              <button
+                type="button"
+                disabled={entry.pendingReady}
+                className="pointer-events-auto text-accent hover:text-accent-hover disabled:opacity-50 cursor-pointer"
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+                }}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void onReady(pr).catch((error) => onOpenError?.(String(error)));
+                }}
+              >
+                {entry.pendingReady ? "Marking ready…" : "Mark as ready"}
+              </button>
+            )}
+            {!draft && (
+              <ReviewStateIcon state={status.review} byBot={status.reviewedBy === "bot"} />
+            )}
           </>
         )}
         {showBadges && <TaskTags tags={status?.labels ?? []} source="github" />}

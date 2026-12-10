@@ -129,12 +129,14 @@ export interface GithubPrStatus {
   state: "open" | "closed" | "merged";
   isDraft: boolean;
   ci: "passing" | "failing" | "running" | "none" | "unknown";
-  review: "approved" | "changes_requested" | "pending";
+  review: "approved" | "changes_requested" | "commented" | "pending";
   hasConflicts?: boolean;
   headSha?: string;
   labels?: TaskLabel[];
   checksTotal?: number;
   checksDone?: number;
+  checksFailed?: number;
+  reviewedBy?: "human" | "bot";
 }
 
 export interface GithubPrCheck {

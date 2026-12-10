@@ -23,6 +23,10 @@ pub struct GithubPrStatus {
     checks_total: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     checks_done: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checks_failed: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reviewed_by: Option<String>,
 }
 
 #[derive(serde::Serialize, Debug, PartialEq)]
@@ -117,7 +121,7 @@ fn batch_payload(repo_slug: &str, numbers: &[u32]) -> Result<Value, String> {
         return Err("Invalid pull request number".into());
     }
     let fields = numbers.iter().collect::<BTreeSet<_>>().into_iter().map(|number| format!(
-        "pr{number}: pullRequest(number: {number}) {{ state isDraft mergeable reviewDecision labels(first: 20) {{ nodes {{ name color }} }} commits(last: 1) {{ nodes {{ commit {{ oid statusCheckRollup {{ state contexts(first: 1) {{ totalCount checkRunCountsByState {{ state count }} statusContextCountsByState {{ state count }} }} }} }} }} }} }}"
+        "pr{number}: pullRequest(number: {number}) {{ state isDraft mergeable reviewDecision latestReviews(first: 20) {{ nodes {{ state author {{ __typename }} }} }} latestOpinionatedReviews(first: 20) {{ nodes {{ state author {{ __typename }} }} }} labels(first: 20) {{ nodes {{ name color }} }} commits(last: 1) {{ nodes {{ commit {{ oid statusCheckRollup {{ state contexts(first: 1) {{ totalCount checkRunCountsByState {{ state count }} statusContextCountsByState {{ state count }} }} }} }} }} }} }}"
     )).collect::<Vec<_>>().join(" ");
     Ok(
         json!({"query": format!("query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {fields} }} }}"), "variables": {"owner": owner, "name": name}}),
@@ -133,22 +137,76 @@ const UNFINISHED_CHECK_STATES: [&str; 6] = [
     "WAITING",
 ];
 
-fn unfinished_checks(counts: Option<&Value>) -> u64 {
-    counts
-        .and_then(Value::as_array)
-        .into_iter()
+const FAILED_CHECK_STATES: [&str; 6] = [
+    "ACTION_REQUIRED",
+    "CANCELLED",
+    "ERROR",
+    "FAILURE",
+    "STARTUP_FAILURE",
+    "TIMED_OUT",
+];
+
+fn count_checks_in(contexts: &Value, states: &[&str]) -> u64 {
+    ["checkRunCountsByState", "statusContextCountsByState"]
+        .iter()
+        .filter_map(|field| contexts[field].as_array())
         .flatten()
-        .filter(|entry| UNFINISHED_CHECK_STATES.contains(&entry["state"].as_str().unwrap_or("")))
+        .filter(|entry| states.contains(&entry["state"].as_str().unwrap_or("")))
         .filter_map(|entry| entry["count"].as_u64())
         .sum()
 }
 
-fn checks_progress(pr: &Value) -> Option<(u64, u64)> {
+struct ChecksProgress {
+    total: u64,
+    done: u64,
+    failed: u64,
+}
+
+fn checks_progress(pr: &Value) -> Option<ChecksProgress> {
     let contexts = pr.pointer("/commits/nodes/0/commit/statusCheckRollup/contexts")?;
     let total = contexts["totalCount"].as_u64()?;
-    let unfinished = unfinished_checks(contexts.get("checkRunCountsByState"))
-        + unfinished_checks(contexts.get("statusContextCountsByState"));
-    Some((total, total.saturating_sub(unfinished)))
+    let unfinished = count_checks_in(contexts, &UNFINISHED_CHECK_STATES);
+    Some(ChecksProgress {
+        total,
+        done: total.saturating_sub(unfinished),
+        failed: count_checks_in(contexts, &FAILED_CHECK_STATES),
+    })
+}
+
+fn reviews<'a>(pr: &'a Value, list: &str) -> impl Iterator<Item = &'a Value> {
+    pr.pointer(&format!("/{list}/nodes"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+}
+
+fn has_review_in(pr: &Value, list: &str, states: &[&str]) -> bool {
+    reviews(pr, list).any(|review| states.contains(&review["state"].as_str().unwrap_or("")))
+}
+
+fn has_comment_review_only(pr: &Value) -> bool {
+    has_review_in(pr, "latestReviews", &["COMMENTED"])
+        && !has_review_in(
+            pr,
+            "latestOpinionatedReviews",
+            &["APPROVED", "CHANGES_REQUESTED"],
+        )
+}
+
+fn reviewed_by(pr: &Value, list: &str, review_state: &str) -> &'static str {
+    let reviewer_types: Vec<_> = reviews(pr, list)
+        .filter(|review| review["state"].as_str() == Some(review_state))
+        .map(|review| review.pointer("/author/__typename").and_then(Value::as_str))
+        .collect();
+    let only_bots = !reviewer_types.is_empty()
+        && reviewer_types
+            .iter()
+            .all(|author_type| *author_type == Some("Bot"));
+    if only_bots {
+        "bot"
+    } else {
+        "human"
+    }
 }
 
 fn parse_statuses(bytes: &[u8]) -> Result<HashMap<u32, GithubPrStatus>, String> {
@@ -184,6 +242,7 @@ fn parse_statuses(bytes: &[u8]) -> Result<HashMap<u32, GithubPrStatus>, String> 
         let review = match pr["reviewDecision"].as_str() {
             Some("APPROVED") => "approved",
             Some("CHANGES_REQUESTED") => "changes_requested",
+            _ if has_comment_review_only(pr) => "commented",
             _ => "pending",
         };
         let progress = checks_progress(pr);
@@ -211,8 +270,16 @@ fn parse_statuses(bytes: &[u8]) -> Result<HashMap<u32, GithubPrStatus>, String> 
                         })
                     })
                     .collect(),
-                checks_total: progress.map(|(total, _)| total),
-                checks_done: progress.map(|(_, done)| done),
+                checks_total: progress.as_ref().map(|p| p.total),
+                checks_done: progress.as_ref().map(|p| p.done),
+                checks_failed: progress.as_ref().map(|p| p.failed),
+                reviewed_by: match review {
+                    "approved" => {
+                        Some(reviewed_by(pr, "latestOpinionatedReviews", "APPROVED").into())
+                    }
+                    "commented" => Some(reviewed_by(pr, "latestReviews", "COMMENTED").into()),
+                    _ => None,
+                },
             },
         );
     }
@@ -444,6 +511,106 @@ mod tests {
         assert_eq!(status.ci, "running");
         assert_eq!(status.checks_total, Some(6));
         assert_eq!(status.checks_done, Some(3));
+        assert_eq!(status.checks_failed, Some(1));
+    }
+
+    #[test]
+    fn counts_failed_checks_of_every_failing_conclusion() {
+        let bytes = br#"{"data":{"repository":{"pr1":{"state":"OPEN","isDraft":false,"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE","contexts":{"totalCount":8,"checkRunCountsByState":[{"state":"SUCCESS","count":2},{"state":"FAILURE","count":1},{"state":"TIMED_OUT","count":1},{"state":"CANCELLED","count":1},{"state":"ACTION_REQUIRED","count":1},{"state":"STARTUP_FAILURE","count":1}],"statusContextCountsByState":[{"state":"ERROR","count":1}]}}}}]}}}}}"#;
+        let status = &parse_statuses(bytes).unwrap()[&1];
+        assert_eq!(status.checks_done, Some(8));
+        assert_eq!(status.checks_failed, Some(6));
+    }
+
+    fn approval_author(reviews: Value) -> Option<String> {
+        let bytes = serde_json::to_vec(&json!({"data": {"repository": {"pr1": {
+            "state": "OPEN", "isDraft": false, "reviewDecision": "APPROVED",
+            "latestReviews": {"nodes": [{"state": "COMMENTED", "author": {"__typename": "User"}}]},
+            "latestOpinionatedReviews": {"nodes": reviews}, "commits": {"nodes": []}
+        }}}}))
+        .unwrap();
+        parse_statuses(&bytes)
+            .unwrap()
+            .remove(&1)
+            .unwrap()
+            .reviewed_by
+    }
+
+    #[test]
+    fn approval_only_from_bots_is_a_bot_approval() {
+        let reviews = json!([
+            {"state": "APPROVED", "author": {"__typename": "Bot"}},
+            {"state": "COMMENTED", "author": {"__typename": "User"}}
+        ]);
+        assert_eq!(approval_author(reviews).as_deref(), Some("bot"));
+    }
+
+    #[test]
+    fn approval_from_any_person_is_a_human_approval() {
+        let reviews = json!([
+            {"state": "APPROVED", "author": {"__typename": "Bot"}},
+            {"state": "APPROVED", "author": {"__typename": "User"}}
+        ]);
+        assert_eq!(approval_author(reviews).as_deref(), Some("human"));
+    }
+
+    #[test]
+    fn comment_reviews_without_a_decision_are_commented() {
+        let review_of = |decision: Value| {
+            let bytes = serde_json::to_vec(&json!({"data": {"repository": {"pr1": {
+                "state": "OPEN", "isDraft": false, "reviewDecision": decision,
+                "latestReviews": {"nodes": [{"state": "COMMENTED", "author": {"__typename": "User"}}]},
+                "commits": {"nodes": []}
+            }}}}))
+            .unwrap();
+            parse_statuses(&bytes).unwrap().remove(&1).unwrap().review
+        };
+        assert_eq!(review_of(json!(null)), "commented");
+        assert_eq!(review_of(json!("REVIEW_REQUIRED")), "commented");
+        assert_eq!(review_of(json!("CHANGES_REQUESTED")), "changes_requested");
+    }
+
+    #[test]
+    fn comments_next_to_an_approval_or_change_request_are_not_commented() {
+        for opinion in ["APPROVED", "CHANGES_REQUESTED"] {
+            let bytes = serde_json::to_vec(&json!({"data": {"repository": {"pr1": {
+                "state": "OPEN", "isDraft": false, "reviewDecision": null,
+                "latestReviews": {"nodes": [{"state": "COMMENTED", "author": {"__typename": "Bot"}}]},
+                "latestOpinionatedReviews": {"nodes": [{"state": opinion, "author": {"__typename": "User"}}]},
+                "commits": {"nodes": []}
+            }}}}))
+            .unwrap();
+            let status = parse_statuses(&bytes).unwrap().remove(&1).unwrap();
+            assert_eq!(status.review, "pending");
+            assert_eq!(status.reviewed_by, None);
+        }
+    }
+
+    #[test]
+    fn comments_only_from_bots_are_bot_comments() {
+        let bytes = |reviews: Value| {
+            serde_json::to_vec(&json!({"data": {"repository": {"pr1": {
+                "state": "OPEN", "isDraft": false, "reviewDecision": null,
+                "latestReviews": {"nodes": reviews}, "commits": {"nodes": []}
+            }}}}))
+            .unwrap()
+        };
+        let commenter = |reviews: Value| {
+            parse_statuses(&bytes(reviews))
+                .unwrap()
+                .remove(&1)
+                .unwrap()
+                .reviewed_by
+        };
+        let bot = json!({"state": "COMMENTED", "author": {"__typename": "Bot"}});
+        let person = json!({"state": "COMMENTED", "author": {"__typename": "User"}});
+        assert_eq!(commenter(json!([bot])).as_deref(), Some("bot"));
+        assert_eq!(commenter(json!([bot, person])).as_deref(), Some("human"));
+    }
+
+    #[test]
+    fn approval_without_visible_reviews_is_a_human_approval() {
+        assert_eq!(approval_author(json!([])).as_deref(), Some("human"));
     }
 
     #[test]
@@ -554,6 +721,7 @@ mod tests {
             let status = parse_statuses(&bytes).unwrap().remove(&1).unwrap();
             assert_eq!(status.ci, expected);
             assert_eq!(status.review, "pending");
+            assert_eq!(status.reviewed_by, None);
         }
         for (raw, expected) in [
             ("APPROVED", "approved"),

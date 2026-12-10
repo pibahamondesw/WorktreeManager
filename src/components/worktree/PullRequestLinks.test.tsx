@@ -31,7 +31,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it("shares verified CI, review and draft with both rendered views", async () => {
+it("shares verified CI and draft with both rendered views, without review while draft", async () => {
   vi.mocked(invoke).mockResolvedValue({ 1: status });
   const onReady = vi.fn().mockResolvedValue(undefined);
   const parentClick = vi.fn();
@@ -44,11 +44,15 @@ it("shares verified CI, review and draft with both rendered views", async () => 
   await act(() => refreshGithubPrs([pr]));
   expect(screen.getAllByRole("button", { name: "CI running" })).toHaveLength(2);
   expect(screen.queryByText("CI running")).not.toBeInTheDocument();
-  expect(screen.getAllByText("Changes requested")).toHaveLength(2);
+  expect(screen.queryByRole("img", { name: "Changes requested" })).not.toBeInTheDocument();
   expect(screen.queryByText("draft")).not.toBeInTheDocument();
   expect(document.querySelectorAll('[data-state="draft"]')).toHaveLength(2);
   expect(screen.queryByText("open")).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Mark as ready" }));
+  const ready = screen.getByRole("button", { name: "Mark as ready" });
+  expect(ready.previousElementSibling).toBe(
+    screen.getAllByRole("button", { name: "CI running" })[0]
+  );
+  fireEvent.click(ready);
   expect(onReady).toHaveBeenCalledWith(pr);
   expect(parentClick).not.toHaveBeenCalled();
   act(() => setPrReadyPending(pr, true));
@@ -76,7 +80,7 @@ it("omits CI when no checks exist and hides active chips for merged PRs", async 
   );
   await act(() => refreshGithubPrs([pr, { ...pr, number: 2 }]));
   expect(screen.queryByRole("button", { name: /^CI / })).not.toBeInTheDocument();
-  expect(screen.getAllByText("Changes requested")).toHaveLength(1);
+  expect(screen.getAllByRole("img", { name: "Changes requested" })).toHaveLength(1);
   expect(screen.getByText("merged")).toBeInTheDocument();
   expect(screen.queryByText("Mark as ready")).not.toBeInTheDocument();
 });
@@ -95,6 +99,8 @@ it("shows CI as an icon with the share of finished checks while running", async 
   expect(running).toHaveAttribute("title", "CI running (1 of 4 checks done)");
   const arcs = running.querySelectorAll("circle");
   expect(arcs[1].getAttribute("stroke-dasharray")).toMatch(/^14\.13\d* 56\.5/);
+  const passing = screen.getByRole("button", { name: "CI passing" }).querySelectorAll("circle");
+  expect(passing[1].getAttribute("stroke-dasharray")).toMatch(/^56\.5\d* 56\.5/);
   for (const [name, state] of [
     ["CI passing", "passing"],
     ["CI failing", "failing"],
@@ -103,6 +109,63 @@ it("shows CI as an icon with the share of finished checks while running", async 
     expect(
       screen.getByRole("button", { name }).querySelector(`[data-state="${state}"]`)
     ).toBeInTheDocument();
+});
+
+it("shows failed checks as a red share of the ring", async () => {
+  vi.mocked(invoke).mockResolvedValue({
+    1: { ...status, isDraft: false, ci: "failing", checksTotal: 4, checksDone: 4, checksFailed: 1 },
+    2: { ...status, isDraft: false, ci: "failing" },
+  });
+  const prs = [1, 2].map((number) => ({ ...pr, number, url: `${pr.url}${number}` }));
+  render(<PullRequestLinks prs={prs} />);
+  await act(() => refreshGithubPrs(prs));
+  const [, passed, failed] = screen
+    .getByRole("button", { name: "CI failing (1 of 4 checks failed)" })
+    .querySelectorAll("circle");
+  expect(passed.getAttribute("stroke-dasharray")).toMatch(/^42\.41\d* 56\.5/);
+  expect(failed.getAttribute("stroke-dasharray")).toMatch(/^14\.13\d* 56\.5/);
+  expect(failed.getAttribute("stroke-dashoffset")).toMatch(/^-42\.41/);
+  const unmeasured = screen.getByRole("button", { name: "CI failing" }).querySelectorAll("circle");
+  expect(unmeasured[2].getAttribute("stroke-dasharray")).toMatch(/^56\.5\d* 56\.5/);
+});
+
+it("shows each review state as its own icon", async () => {
+  const reviews = ["changes_requested", "commented", "pending"] as const;
+  vi.mocked(invoke).mockResolvedValue(
+    Object.fromEntries(reviews.map((review, i) => [i + 1, { ...status, isDraft: false, review }]))
+  );
+  const prs = reviews.map((_, i) => ({ ...pr, number: i + 1, url: `${pr.url}${i + 1}` }));
+  render(<PullRequestLinks prs={prs} />);
+  await act(() => refreshGithubPrs(prs));
+  for (const name of ["Changes requested", "Commented", "Review pending"])
+    expect(screen.getByRole("img", { name })).toHaveAttribute("title", name);
+  expect(screen.queryByText("Review pending")).not.toBeInTheDocument();
+});
+
+it("marks comments left only by bots with a bot", async () => {
+  vi.mocked(invoke).mockResolvedValue({
+    1: { ...status, isDraft: false, review: "commented", reviewedBy: "bot" },
+  });
+  render(<PullRequestLinks prs={[pr]} />);
+  await act(() => refreshGithubPrs([pr]));
+  expect(
+    screen.getByRole("img", { name: "Commented by a bot" }).querySelectorAll("svg")
+  ).toHaveLength(2);
+});
+
+it("shows approvals as a check, with a bot when only bots approved", async () => {
+  vi.mocked(invoke).mockResolvedValue({
+    1: { ...status, isDraft: false, review: "approved", reviewedBy: "human" },
+    2: { ...status, isDraft: false, review: "approved", reviewedBy: "bot" },
+  });
+  const prs = [1, 2].map((number) => ({ ...pr, number, url: `${pr.url}${number}` }));
+  render(<PullRequestLinks prs={prs} />);
+  await act(() => refreshGithubPrs(prs));
+  expect(screen.getByRole("img", { name: "Approved" })).toHaveAttribute("title", "Approved");
+  expect(
+    screen.getByRole("img", { name: "Approved by a bot" }).querySelectorAll("svg")
+  ).toHaveLength(2);
+  expect(screen.queryByText("Approved")).not.toBeInTheDocument();
 });
 
 it("reports a ready failure without losing the draft", async () => {
