@@ -458,9 +458,8 @@ impl ClaudeProvider {
                 out.controls(&self.controls);
             }
             Control::ContextUsage => {
-                if let (Some(used), Some(max)) =
-                    (body["totalTokens"].as_u64(), body["maxTokens"].as_u64())
-                {
+                let model_window = body["rawMaxTokens"].as_u64().or(body["maxTokens"].as_u64());
+                if let (Some(used), Some(max)) = (body["totalTokens"].as_u64(), model_window) {
                     self.controls.context = Some(ContextUsage { used, max });
                     out.controls(&self.controls);
                 }
@@ -4260,6 +4259,25 @@ mod tests {
             Some(ContextUsage {
                 used: 87134,
                 max: 200000
+            })
+        );
+    }
+
+    #[test]
+    fn context_usage_measures_against_the_model_window_not_the_compaction_window() {
+        let (mut provider, mut snapshot) = initialized();
+        feed(
+            &mut provider,
+            &mut snapshot,
+            json!({ "type": "control_response", "response": { "subtype": "success", "request_id": "wm-3", "response": {
+                "totalTokens": 87134, "maxTokens": 200000, "rawMaxTokens": 1000000,
+            } } }),
+        );
+        assert_eq!(
+            snapshot.controls.context,
+            Some(ContextUsage {
+                used: 87134,
+                max: 1000000
             })
         );
     }
