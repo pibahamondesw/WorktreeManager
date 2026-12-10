@@ -1,93 +1,95 @@
 #!/usr/bin/env node
 /**
- * Bump the app version in the three places that must stay in lockstep, then
- * (unless --no-tag) create the matching `vX.Y.Z` git tag. Pushing that tag is
- * what triggers the release workflow (.github/workflows/release.yml).
+ * Open the release PR for the next version and let it merge itself once CI
+ * passes. Merging it publishes the release (.github/workflows/release.yml).
  *
  * Usage:
- *   pnpm run release 0.2.0            # bump + commit + tag
- *   pnpm run release 0.2.0 --no-tag   # just rewrite the version files
+ *   pnpm run release            # next minor version
+ *   pnpm run release 0.2.0      # explicit version, e.g. 0.2.0 or 0.2.0-rc.1
  *
- * The three sources:
- *   - package.json                 ("version")
- *   - src-tauri/tauri.conf.json    ("version")  <- authoritative for the bundle
- *   - src-tauri/Cargo.toml         (version = "...")
+ * Version sources kept in lockstep: package.json, src-tauri/tauri.conf.json,
+ * src-tauri/Cargo.toml and src-tauri/Cargo.lock.
  */
 import { readFileSync, writeFileSync } from "node:fs";
-import { execSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const SEMVER = /^\d+\.\d+\.\d+(-[\w.]+)?$/;
 
-const args = process.argv.slice(2);
-const noTag = args.includes("--no-tag");
-const version = args.find((a) => !a.startsWith("--"));
+function run(command, args, options = {}) {
+  return execFileSync(command, args, { encoding: "utf8", ...options }).trim();
+}
 
-if (!version || !/^\d+\.\d+\.\d+(-[\w.]+)?$/.test(version)) {
-  console.error(
-    "Usage: pnpm run release <version> [--no-tag]\n" +
-      "  <version> must be semver, e.g. 0.2.0 or 0.2.0-rc.1"
-  );
+function git(...args) {
+  return run("git", args);
+}
+
+function fail(message) {
+  console.error(message);
   process.exit(1);
 }
 
-// package.json — "version": "x.y.z"
-const pkgPath = join(root, "package.json");
-const pkg = readFileSync(pkgPath, "utf8");
-writeFileSync(
-  pkgPath,
-  pkg.replace(/("version":\s*")[^"]+(")/, `$1${version}$2`)
-);
-
-// src-tauri/tauri.conf.json — "version": "x.y.z"
-const confPath = join(root, "src-tauri", "tauri.conf.json");
-const conf = readFileSync(confPath, "utf8");
-writeFileSync(
-  confPath,
-  conf.replace(/("version":\s*")[^"]+(")/, `$1${version}$2`)
-);
-
-// src-tauri/Cargo.toml — version = "x.y.z" (first occurrence, the [package] one)
-const cargoPath = join(root, "src-tauri", "Cargo.toml");
-const cargo = readFileSync(cargoPath, "utf8");
-writeFileSync(
-  cargoPath,
-  cargo.replace(/^(version\s*=\s*")[^"]+(")/m, `$1${version}$2`)
-);
-
-console.log(`Bumped version to ${version} in package.json, tauri.conf.json, Cargo.toml`);
-
-try {
-  execSync("pnpm install --lockfile-only", { cwd: root, stdio: "ignore" });
-} catch {
-  // Non-fatal: CI's lockfile check will catch a stale pnpm-lock.yaml.
+function nextMinorVersion(tag) {
+  const [major, minor] = tag.replace(/^v/, "").split(".").map(Number);
+  return `${major}.${minor + 1}.0`;
 }
 
-if (noTag) {
-  console.log("Skipped git commit/tag (--no-tag). Remember to update Cargo.lock via a build.");
-  process.exit(0);
+function rewriteVersion(path, pattern, version) {
+  const contents = readFileSync(path, "utf8");
+  writeFileSync(path, contents.replace(pattern, `$1${version}$2`));
 }
 
-// Keep Cargo.lock in sync so the tagged commit is buildable as-is.
-try {
-  execSync("cargo update -p worktree-manager --precise " + version, {
+function bumpVersionFiles(root, version) {
+  const jsonVersion = /("version":\s*")[^"]+(")/;
+  rewriteVersion(join(root, "package.json"), jsonVersion, version);
+  rewriteVersion(join(root, "src-tauri", "tauri.conf.json"), jsonVersion, version);
+  rewriteVersion(join(root, "src-tauri", "Cargo.toml"), /^(version\s*=\s*")[^"]+(")/m, version);
+  run("cargo", ["update", "--offline", "-p", "worktree-manager", "--precise", version], {
     cwd: join(root, "src-tauri"),
-    stdio: "ignore",
   });
-} catch {
-  // Non-fatal: the release build will regenerate Cargo.lock anyway.
 }
 
-execSync(
-  `git add package.json pnpm-lock.yaml src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock`,
-  { cwd: root, stdio: "inherit" }
-);
-execSync(`git commit -m "Release v${version}"`, { cwd: root, stdio: "inherit" });
-execSync(`git tag v${version}`, { cwd: root, stdio: "inherit" });
+function releasePrBody(version, lastTag, changes) {
+  const changeList = changes
+    .split("\n")
+    .map((subject) => `- ${subject}`)
+    .join("\n");
+  return [
+    `Publica la versión ${version} con los cambios desde ${lastTag}:`,
+    changeList,
+    `Sincroniza las versiones de frontend, Tauri y Cargo, incluido Cargo.lock. Al hacer merge, el workflow Release crea el tag v${version} sobre main y publica los artefactos firmados del actualizador.`,
+  ].join("\n\n");
+}
 
+const requestedVersion = process.argv[2];
+if (requestedVersion && !SEMVER.test(requestedVersion)) {
+  fail("Usage: pnpm run release [version]\n  <version> must be semver, e.g. 0.2.0 or 0.2.0-rc.1");
+}
+if (git("status", "--porcelain")) fail("Commit or stash your changes before releasing.");
+
+const root = git("rev-parse", "--show-toplevel");
+git("fetch", "--quiet", "--tags", "origin", "main");
+const lastTag = git("describe", "--tags", "--abbrev=0", "--match", "v*", "origin/main");
+const changes = git("log", "--format=%s", `${lastTag}..origin/main`);
+if (!changes) fail(`No changes on main since ${lastTag}.`);
+
+const version = requestedVersion ?? nextMinorVersion(lastTag);
+const tag = `v${version}`;
+if (git("tag", "--list", tag)) fail(`Tag ${tag} already exists.`);
+
+git("switch", "--quiet", "--no-track", "-c", `release/${tag}`, "origin/main");
+bumpVersionFiles(root, version);
+git("commit", "--quiet", "-am", `Release ${tag}`);
+git("push", "--quiet", "-u", "origin", "HEAD");
+const prUrl = run("gh", [
+  "pr",
+  "create",
+  "--title",
+  `Release ${tag}`,
+  "--body",
+  releasePrBody(version, lastTag, changes),
+]);
+run("gh", ["pr", "merge", prUrl, "--auto", "--squash"]);
 console.log(
-  `\nCreated commit + tag v${version}.\n` +
-    `Push it to trigger the release:\n\n` +
-    `  git push && git push origin v${version}\n`
+  `${prUrl}\nMerges itself when CI passes; the Release workflow then tags ${tag} and publishes it.`
 );

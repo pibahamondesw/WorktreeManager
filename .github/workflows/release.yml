@@ -1,18 +1,57 @@
 name: Release
 
-# Pushing a tag like `v0.2.0` (see `pnpm run release`) builds the macOS app,
-# publishes a GitHub Release with the DMG + updater artifacts + latest.json,
-# then bumps the Homebrew cask in pibahamondesw/homebrew-tap.
+# Merging a version bump into main (see `pnpm run release`), or pushing a tag
+# like `v0.2.0`, builds the macOS app, publishes a GitHub Release tagged
+# `v<version>` with the updater artifacts + latest.json, then bumps the
+# Homebrew cask in pibahamondesw/homebrew-tap. Tags pushed by workflows don't
+# trigger other workflows, so this one creates the tag itself.
 on:
   push:
+    branches: [main]
     tags:
       - "v*"
+    # Path filters don't apply to tag pushes.
+    paths:
+      - "src-tauri/tauri.conf.json"
 
 permissions: {}
 
 jobs:
+  version:
+    name: Resolve release tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      publish: ${{ steps.resolve.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve tag and whether it is new
+        id: resolve
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          TAG="v$(jq -r .version src-tauri/tauri.conf.json)"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
   release:
     name: Build & publish macOS release
+    needs: version
+    if: ${{ needs.version.outputs.publish == 'true' }}
     runs-on: macos-latest
     permissions:
       contents: write # create the GitHub Release and upload assets
@@ -23,7 +62,7 @@ jobs:
 
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
 
-      # Tags can only restore caches saved by trusted main builds, not by PRs.
+      # Releases can only restore caches saved by trusted main builds, not by PRs.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0 # zizmor: ignore[cache-poisoning]
         with:
           node-version: 24
@@ -66,19 +105,21 @@ jobs:
           #   APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
           #   APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "WorktreeManager ${{ github.ref_name }}"
+          tagName: ${{ needs.version.outputs.tag }}
+          releaseCommitish: ${{ github.sha }}
+          releaseName: "WorktreeManager ${{ needs.version.outputs.tag }}"
           releaseBody: "See the assets below to download and install. The app auto-updates after install."
           releaseDraft: false
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ contains(needs.version.outputs.tag, '-') }}
           args: --target universal-apple-darwin
 
   update-tap:
     name: Bump Homebrew cask
-    needs: release
+    needs: [version, release]
     runs-on: ubuntu-latest
     permissions: {}
     env:
+      TAG: ${{ needs.version.outputs.tag }}
       # Fine-grained PAT with contents:write on pibahamondesw/homebrew-tap.
       # If unset, this job no-ops (bump the cask by hand for now).
       TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
@@ -87,9 +128,9 @@ jobs:
         if: ${{ env.TAP_TOKEN != '' }}
         id: meta
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
+          VERSION="${TAG#v}"
           ASSET="WorktreeManager_universal.app.tar.gz"
-          URL="https://github.com/pibahamondesw/WorktreeManager/releases/download/${GITHUB_REF_NAME}/${ASSET}"
+          URL="https://github.com/pibahamondesw/WorktreeManager/releases/download/${TAG}/${ASSET}"
           curl -fsSL -o "$ASSET" "$URL"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "sha256=$(shasum -a 256 "$ASSET" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"

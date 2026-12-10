@@ -213,8 +213,7 @@ CI publishes the `rust-coverage-macos` artifact for seven days and fails when th
 ## Releasing
 
 ```bash
-pnpm run release <version>
-git push && git push origin v<version>
+pnpm run release [version]
 ```
 
-The release script bumps versions, commits, and tags. Pushing the tag triggers the [release workflow](.github/workflows/release.yml), which builds the universal macOS app, publishes updater artifacts, and updates the Homebrew cask. See the [Homebrew guide](homebrew/README.md) for tap setup.
+The release script opens a `Release v<version>` PR that bumps the version files, defaulting to the next minor version, and enables auto-merge. Once CI passes and it merges, the [release workflow](.github/workflows/release.yml) tags `v<version>` on main, builds the universal macOS app, publishes updater artifacts, and updates the Homebrew cask. Pushing a `v*` tag by hand also publishes it. See the [Homebrew guide](homebrew/README.md) for tap setup.
