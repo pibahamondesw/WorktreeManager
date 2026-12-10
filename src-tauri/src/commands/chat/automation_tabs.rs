@@ -163,9 +163,9 @@ impl ChatRegistry {
         slot: &str,
         cwd: &str,
     ) -> bool {
-        let live_conversation = match self.sessions.lock().unwrap().primary(task_id, slot) {
-            Some((_, session)) if session.status().is_live() && !unused(session) => return true,
-            Some((_, session)) if session.status().is_live() => session.conversation(),
+        let live_conversation = match self.primary_session(task_id, slot) {
+            Some(session) if session.status().is_live() && !unused(&session) => return true,
+            Some(session) if session.status().is_live() => session.conversation(),
             _ => None,
         };
         let Some(remembered) = conversations.entry(task_id, slot, cwd) else {
@@ -189,17 +189,18 @@ impl ChatRegistry {
         slot: &str,
         stoppable: fn(&ChatSession) -> bool,
     ) -> bool {
-        let stopped = {
-            let mut sessions = self.sessions.lock().unwrap();
-            match sessions.primary(task_id, slot) {
-                Some((_, session)) if session.status().is_live() && !stoppable(session) => {
-                    return false
-                }
-                Some((_, session)) if session.status().is_live() => {
-                    sessions.remove_primary(task_id, slot)
-                }
-                _ => None,
+        let stopped = match self.primary_session(task_id, slot) {
+            Some(session) if session.status().is_live() && !stoppable(&session) => return false,
+            Some(session) if session.status().is_live() => {
+                let mut sessions = self.sessions.lock().unwrap();
+                let still_primary = sessions.primary(task_id, slot).is_some_and(|(_, primary)| {
+                    std::sync::Arc::ptr_eq(&primary.shared, &session.shared)
+                });
+                still_primary
+                    .then(|| sessions.remove_primary(task_id, slot))
+                    .flatten()
             }
+            _ => None,
         };
         if let Some(session) = stopped {
             session.stop();

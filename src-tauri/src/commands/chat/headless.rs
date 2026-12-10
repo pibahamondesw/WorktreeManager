@@ -271,12 +271,14 @@ impl ChatRegistry {
         session_id: &str,
         action: impl FnOnce(&ChatSession) -> Result<T, String>,
     ) -> Result<T, String> {
-        let sessions = self.sessions.lock().unwrap();
-        action(
-            sessions
-                .get(session_id)
-                .ok_or("No chat session with this id")?,
-        )
+        let session = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .cloned()
+            .ok_or("No chat session with this id")?;
+        action(&session)
     }
 }
 

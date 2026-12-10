@@ -328,9 +328,12 @@ impl Shared {
             out.events.splice(0..0, unfinished_reasoning);
         }
         if out.starts_turn {
+            let before = self.activity();
             self.idle_since = None;
             self.idle_compacting = out.idle_compaction;
             self.snapshot.interrupted = false;
+            self.snapshot.status = ChatStatus::Busy;
+            self.notify_change(before, notify);
             self.turns.start_turn();
         }
         let mut write_failure = None;
@@ -544,11 +547,21 @@ fn flush_live_batches(shared: &Mutex<Shared>, wake: &Condvar) {
     }
 }
 
+#[derive(Clone)]
 pub struct ChatSession {
     shared: Arc<Mutex<Shared>>,
     process: Arc<Mutex<Option<OwnedProcess>>>,
     remember: Remember,
     notify: Notify,
+    /// The latest activity, readable while a slow action holds `shared`.
+    published: Arc<Mutex<ChatActivity>>,
+}
+
+fn publishing(published: Arc<Mutex<ChatActivity>>, notify: Notify) -> Notify {
+    Arc::new(move |activity: ChatActivity| {
+        *published.lock().unwrap() = activity.clone();
+        notify(activity);
+    })
 }
 
 struct SessionSetup {
@@ -630,13 +643,15 @@ impl ChatSession {
         shared.stdin = stdin;
         shared.pending_resolution = pending_resolution;
         shared.questions = questions;
+        let published = Arc::new(Mutex::new(shared.activity()));
         let shared = Arc::new(Mutex::new(shared));
         let process = Arc::new(Mutex::new(Some(process)));
         let session = Self {
             shared,
             process,
             remember,
-            notify,
+            notify: publishing(published.clone(), notify),
+            published,
         };
         session.with_provider(|provider, _, out| {
             if pending_resolution.is_some() {
@@ -854,11 +869,17 @@ impl ChatSession {
     }
 
     fn status(&self) -> ChatStatus {
-        self.shared.lock().unwrap().snapshot.status.clone()
+        self.activity().status
     }
 
+    /// Never waits for an action in progress: while one holds the session, its last published
+    /// activity stands.
     fn activity(&self) -> ChatActivity {
-        self.shared.lock().unwrap().activity()
+        let mut published = self.published.lock().unwrap();
+        if let Ok(state) = self.shared.try_lock() {
+            *published = state.activity();
+        }
+        published.clone()
     }
 
     fn conversation(&self) -> Option<String> {
@@ -942,7 +963,10 @@ struct RegisteredChat {
 struct Sessions(HashMap<String, RegisteredChat>);
 
 enum PrimaryClaim {
-    Attached(Box<OpenedChat>),
+    Live {
+        session_id: String,
+        session: ChatSession,
+    },
     Replace {
         session_id: String,
         stale: Option<ChatSession>,
@@ -990,20 +1014,14 @@ impl Sessions {
         replaced.or(same_id.map(|chat| chat.session))
     }
 
-    /// Attaches to the live primary when asked to; otherwise frees its slot and keeps its id.
-    fn claim_primary(
-        &mut self,
-        task_id: &str,
-        slot: &str,
-        mode: OpenMode,
-        on_event: &Channel<LiveBatch>,
-    ) -> PrimaryClaim {
+    /// Keeps the live primary to attach to when asked to; otherwise frees its slot and keeps its id.
+    fn claim_primary(&mut self, task_id: &str, slot: &str, mode: OpenMode) -> PrimaryClaim {
         match self.primary(task_id, slot) {
             Some((id, session)) if mode == OpenMode::Attach && session.status().is_live() => {
-                PrimaryClaim::Attached(Box::new(OpenedChat {
+                PrimaryClaim::Live {
                     session_id: id.clone(),
-                    snapshot: session.attach(on_event.clone()),
-                }))
+                    session: session.clone(),
+                }
             }
             Some((id, _)) => {
                 let session_id = id.clone();
@@ -1019,33 +1037,27 @@ impl Sessions {
         }
     }
 
-    /// Attaches to a session of the task agent by id, whoever started it.
-    fn attach(
+    /// A session of the task agent by id, whoever started it.
+    fn of_task(
         &self,
         session_id: &str,
         task_id: &str,
         agent: &str,
-        sink: Channel<LiveBatch>,
-    ) -> Result<OpenedChat, String> {
-        let chat = self
-            .0
+    ) -> Result<ChatSession, &'static str> {
+        self.0
             .get(session_id)
             .filter(|chat| chat.owner.task_id == task_id && chat.owner.agent == agent)
-            .ok_or("No chat session with this id for this task")?;
-        Ok(OpenedChat {
-            session_id: session_id.to_string(),
-            snapshot: chat.session.attach(sink),
-        })
+            .map(|chat| chat.session.clone())
+            .ok_or("No chat session with this id for this task")
     }
 
-    fn detach(&self, task_id: &str, slot: &str, generation: u64, session_id: Option<&str>) {
-        let session = match session_id {
+    /// The session a pane is attached to: the given one, or the slot's primary.
+    fn attached(&self, task_id: &str, slot: &str, session_id: Option<&str>) -> Option<ChatSession> {
+        match session_id {
             Some(id) => self.get(id),
             None => self.primary(task_id, slot).map(|(_, session)| session),
-        };
-        if let Some(session) = session {
-            session.detach(generation);
         }
+        .cloned()
     }
 
     fn remove_primary(&mut self, task_id: &str, slot: &str) -> Option<ChatSession> {
@@ -1112,13 +1124,17 @@ impl ChatRegistry {
     }
 
     fn live_conversations(&self) -> Vec<interrupted::InterruptedSession> {
-        self.sessions
+        let users: Vec<_> = self
+            .sessions
             .lock()
             .unwrap()
             .sessions()
-            .filter(|(owner, session)| {
-                owner.origin == ChatOrigin::User && !owner.is_side() && session.status().is_live()
-            })
+            .filter(|(owner, _)| owner.origin == ChatOrigin::User && !owner.is_side())
+            .map(|(owner, session)| (owner.clone(), session.clone()))
+            .collect();
+        users
+            .into_iter()
+            .filter(|(_, session)| session.status().is_live())
             .filter_map(|(owner, session)| {
                 Some(interrupted::InterruptedSession {
                     task_id: owner.task_id.clone(),
@@ -1157,11 +1173,17 @@ impl ChatRegistry {
         slot: &str,
         action: impl FnOnce(&ChatSession) -> Result<T, String>,
     ) -> Result<T, String> {
-        let sessions = self.sessions.lock().unwrap();
-        let (_, session) = sessions
-            .primary(task_id, slot)
+        let session = self
+            .primary_session(task_id, slot)
             .ok_or("No chat session for this task")?;
-        action(session)
+        action(&session)
+    }
+
+    fn primary_session(&self, task_id: &str, slot: &str) -> Option<ChatSession> {
+        let sessions = self.sessions.lock().unwrap();
+        sessions
+            .primary(task_id, slot)
+            .map(|(_, session)| session.clone())
     }
 }
 
@@ -1404,11 +1426,15 @@ pub async fn chat_open<R: Runtime>(
     aside_of: Option<String>,
 ) -> Result<OpenedChat, String> {
     if let Some(session_id) = session_id {
-        return registry
+        let session = registry
             .sessions
             .lock()
             .unwrap()
-            .attach(&session_id, &task_id, &agent, on_event);
+            .of_task(&session_id, &task_id, &agent)?;
+        return Ok(OpenedChat {
+            snapshot: session.attach(on_event),
+            session_id,
+        });
     }
     let agents = Agents::of(&app);
     let adapter = agents.get(&agent)?;
@@ -1435,9 +1461,17 @@ pub async fn chat_open<R: Runtime>(
         .sessions
         .lock()
         .unwrap()
-        .claim_primary(&task_id, &slot, mode, &on_event);
+        .claim_primary(&task_id, &slot, mode);
     let (session_id, stale) = match claim {
-        PrimaryClaim::Attached(opened) => return Ok(*opened),
+        PrimaryClaim::Live {
+            session_id,
+            session,
+        } => {
+            return Ok(OpenedChat {
+                snapshot: session.attach(on_event),
+                session_id,
+            })
+        }
         PrimaryClaim::Replace { stale, .. } if reopening_side => {
             if let Some(stale) = stale {
                 tauri::async_runtime::spawn_blocking(move || stale.terminate());
@@ -1775,7 +1809,8 @@ pub fn chat_expand_detail(
     item_id: String,
     view: Option<DetailView>,
 ) {
-    if let Some(session) = registry.sessions.lock().unwrap().get(&session_id) {
+    let session = registry.sessions.lock().unwrap().get(&session_id).cloned();
+    if let Some(session) = session {
         session.expand(generation, &item_id, view);
     }
 }
@@ -1783,7 +1818,8 @@ pub fn chat_expand_detail(
 /// Sends the pane the page of history before the oldest item it holds.
 #[tauri::command(async)]
 pub fn chat_load_earlier(registry: State<'_, ChatRegistry>, session_id: String, generation: u64) {
-    if let Some(session) = registry.sessions.lock().unwrap().get(&session_id) {
+    let session = registry.sessions.lock().unwrap().get(&session_id).cloned();
+    if let Some(session) = session {
         session.load_earlier(generation);
     }
 }
@@ -1798,11 +1834,15 @@ pub fn chat_detach(
     tab: Option<String>,
 ) {
     let slot = tabs::slot(&agent, tab.as_deref());
-    registry
-        .sessions
-        .lock()
-        .unwrap()
-        .detach(&task_id, &slot, generation, session_id.as_deref());
+    let session =
+        registry
+            .sessions
+            .lock()
+            .unwrap()
+            .attached(&task_id, &slot, session_id.as_deref());
+    if let Some(session) = session {
+        session.detach(generation);
+    }
 }
 
 fn primary_folder(folders: &[String]) -> Result<String, String> {
@@ -3542,10 +3582,10 @@ pub(crate) mod tests {
 
     impl PrimaryClaim {
         fn into_replacement(self) -> Option<(String, Option<ChatSession>)> {
-            match self {
-                PrimaryClaim::Attached(_) => None,
-                PrimaryClaim::Replace { session_id, stale } => Some((session_id, stale)),
-            }
+            let PrimaryClaim::Replace { session_id, stale } = self else {
+                return None;
+            };
+            Some((session_id, stale))
         }
     }
 
@@ -3578,13 +3618,12 @@ pub(crate) mod tests {
     #[test]
     fn opening_attaches_to_the_live_primary_or_replaces_it_keeping_its_id() {
         let registry = ChatRegistry::default();
-        let sink = Channel::new(|_| Ok(()));
         let claim = |mode| {
             registry
                 .sessions
                 .lock()
                 .unwrap()
-                .claim_primary("t1", "codex", mode, &sink)
+                .claim_primary("t1", "codex", mode)
         };
         let (session_id, stale) = claim(OpenMode::Attach).into_replacement().unwrap();
         assert!(uuid::Uuid::parse_str(&session_id).is_ok());
@@ -3596,15 +3635,80 @@ pub(crate) mod tests {
             "run",
             owner("t1", "codex", ChatOrigin::Automation),
         );
+        assert!(matches!(
+            claim(OpenMode::Attach),
+            PrimaryClaim::Live { session_id, .. } if session_id == "pane"
+        ));
         assert!(claim(OpenMode::Attach).into_replacement().is_none());
-        assert!(sink_attached(&registry, "pane"));
-        assert!(!sink_attached(&registry, "run"));
 
         let (session_id, stale) = claim(OpenMode::Restart).into_replacement().unwrap();
         assert_eq!(session_id, "pane");
         stale.unwrap().terminate();
         assert!(registry.sessions.lock().unwrap().get("pane").is_none());
         assert!(live(&registry, "run"));
+        registry.shutdown_all();
+    }
+
+    fn start_turn(registry: &ChatRegistry, task_id: &str) {
+        registry
+            .with_session(task_id, "codex", |session| {
+                session.with_provider(|_, _, out| {
+                    out.starts_turn = true;
+                    Ok(())
+                })
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_starting_turn_reads_busy_while_its_checkpoint_is_captured() {
+        let registry = ChatRegistry::default();
+        insert_live_session(&registry, "t1", "codex", None);
+        start_turn(&registry, "t1");
+        let session = registry.primary_session("t1", "codex").unwrap();
+        let _capturing = session.shared.lock().unwrap();
+
+        assert_eq!(session.status(), ChatStatus::Busy);
+        assert!(registry.has_turn_in_progress());
+    }
+
+    #[test]
+    fn a_session_held_by_a_slow_action_blocks_no_other_task() {
+        let registry = Arc::new(ChatRegistry::default());
+        insert_live_session(&registry, "busy", "codex", None);
+        insert_live_session(&registry, "other", "codex", None);
+        start_turn(&registry, "busy");
+        let busy = registry
+            .with_session("busy", "codex", |session| Ok(session.shared.clone()))
+            .unwrap();
+        let capturing = busy.lock().unwrap();
+
+        let (done, finished) = std::sync::mpsc::channel();
+        let other_tasks = registry.clone();
+        thread::spawn(move || {
+            let chats = other_tasks.sessions.lock().unwrap().list();
+            let generation = other_tasks
+                .with_session("other", "codex", |session| {
+                    let opened = session.attach(Channel::new(|_| Ok(())));
+                    session.detach(opened.generation);
+                    Ok(opened.generation)
+                })
+                .unwrap();
+            let in_progress = other_tasks.has_turn_in_progress();
+            done.send((chats, generation, in_progress)).unwrap();
+        });
+        let (chats, generation, in_progress) = finished
+            .recv_timeout(Duration::from_secs(30))
+            .expect("other tasks waited for the busy session");
+        drop(capturing);
+
+        let busy_status = chats
+            .iter()
+            .find(|chat| chat.owner.task_id == "busy")
+            .map(|chat| chat.activity.status.clone());
+        assert_eq!(busy_status, Some(ChatStatus::Busy));
+        assert_eq!(generation, 7);
+        assert!(in_progress);
         registry.shutdown_all();
     }
 
@@ -3628,12 +3732,15 @@ pub(crate) mod tests {
                 .unwrap()
                 .attach(Channel::new(|_| Ok(())));
         }
-        let detach = |generation, session_id| {
-            registry
+        let detach = |generation, session_id: Option<&str>| {
+            let session = registry
                 .sessions
                 .lock()
                 .unwrap()
-                .detach("t1", "codex", generation, session_id)
+                .attached("t1", "codex", session_id);
+            if let Some(session) = session {
+                session.detach(generation);
+            }
         };
 
         detach(generation(&registry, "run"), Some("run"));
