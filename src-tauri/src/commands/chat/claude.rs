@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use super::mcp;
 use super::model::*;
 use super::preferences::ModelSelection;
 use crate::commands::agents::permission::PendingDefault;
@@ -35,6 +36,9 @@ enum Control {
     ContextUsage,
     Usage,
     SessionCost,
+    McpStatus,
+    McpChange,
+    McpSignIn(String),
     Interrupt,
     Ignore,
 }
@@ -343,6 +347,17 @@ impl ClaudeProvider {
                 }
                 self.publish_usage(out);
             }
+            if matches!(
+                call,
+                Control::McpStatus | Control::McpChange | Control::McpSignIn(_)
+            ) {
+                let error = response["error"]
+                    .as_str()
+                    .unwrap_or("The MCP request failed");
+                mcp::failed(&mut self.controls.mcp, error.to_string());
+                out.controls(&self.controls);
+                return;
+            }
             let fallback = match call {
                 Control::Mode(_) => Some("Could not change permission mode"),
                 Control::Rename => Some("Could not rename the conversation"),
@@ -468,8 +483,53 @@ impl ClaudeProvider {
                 self.select_mode(&mode);
                 out.controls(&self.controls);
             }
+            Control::McpStatus => {
+                mcp::listed(&mut self.controls.mcp, mcp::claude_servers(body));
+                out.controls(&self.controls);
+            }
+            Control::McpChange => self.refresh_mcp(out),
+            Control::McpSignIn(server) => match body["authUrl"].as_str() {
+                Some(url) if body["requiresUserAction"] != false => {
+                    let mcp = self.controls.mcp.get_or_insert_with(Default::default);
+                    mcp.loading = false;
+                    mcp.sign_in = Some(McpSignIn {
+                        server,
+                        url: url.to_string(),
+                    });
+                    out.controls(&self.controls);
+                }
+                _ => self.refresh_mcp(out),
+            },
             Control::Rename | Control::Interrupt | Control::Ignore => {}
         }
+    }
+
+    fn refresh_mcp(&mut self, out: &mut ProviderOutput) {
+        mcp::loading(&mut self.controls.mcp, false);
+        out.controls(&self.controls);
+        self.control(out, Control::McpStatus, json!({ "subtype": "mcp_status" }));
+    }
+
+    fn change_mcp_server(&mut self, setting: &McpSetting, out: &mut ProviderOutput) {
+        let server = setting.server.clone();
+        let (call, request) = match setting.action {
+            McpAction::Reconnect => (
+                Control::McpChange,
+                json!({ "subtype": "mcp_reconnect", "serverName": server }),
+            ),
+            McpAction::Enable | McpAction::Disable => (
+                Control::McpChange,
+                json!({ "subtype": "mcp_toggle", "serverName": server, "enabled": setting.action == McpAction::Enable }),
+            ),
+            McpAction::SignIn => (
+                Control::McpSignIn(server.clone()),
+                json!({ "subtype": "mcp_authenticate", "serverName": server }),
+            ),
+        };
+        let mcp = mcp::loading(&mut self.controls.mcp, false);
+        mcp.sign_in = None;
+        out.controls(&self.controls);
+        self.control(out, call, request);
     }
 
     /// Settings report the configured alias or the resolved id; the picker lists aliases.
@@ -1053,6 +1113,19 @@ impl ChatProvider for ClaudeProvider {
             ChatSetting::Hooks | ChatSetting::Hook(_) => {
                 return Err("Hook management is only available for Codex".into());
             }
+            ChatSetting::Mcp => {
+                if !self.controls.mcp.as_ref().is_some_and(|mcp| mcp.loading) {
+                    self.refresh_mcp(out);
+                }
+                return Ok(());
+            }
+            ChatSetting::McpServer(setting) => {
+                self.change_mcp_server(setting, out);
+                return Ok(());
+            }
+            ChatSetting::McpReconnectAll => {
+                return Err("Claude reconnects MCP servers one at a time".into());
+            }
             ChatSetting::Model(model) => {
                 self.control(
                     out,
@@ -1296,6 +1369,7 @@ fn commands(list: &Value, terminal_only: &Value) -> Vec<CommandOption> {
             "compact" => CommandAction::Compact,
             "clear" => CommandAction::Clear,
             "usage" | "status" => CommandAction::Status,
+            "mcp" => CommandAction::Mcp,
             _ => CommandAction::Insert {
                 text: format!("/{name} "),
             },
@@ -1307,7 +1381,7 @@ fn commands(list: &Value, terminal_only: &Value) -> Vec<CommandOption> {
         );
         option.argument_hint = command["argumentHint"]
             .as_str()
-            .filter(|hint| !hint.is_empty())
+            .filter(|hint| !hint.is_empty() && option.action != CommandAction::Mcp)
             .map(String::from);
         commands.push(option);
     }
@@ -4779,5 +4853,156 @@ mod tests {
             json!({ "type": "rate_limit_event" }),
         );
         assert!(out.writes.is_empty());
+    }
+
+    fn reply(
+        provider: &mut ClaudeProvider,
+        snapshot: &mut ChatSnapshot,
+        out: &ProviderOutput,
+        subtype: &str,
+        reply: Value,
+    ) -> ProviderOutput {
+        let request = written(out)
+            .into_iter()
+            .find(|w| w["request"]["subtype"] == subtype)
+            .unwrap_or_else(|| panic!("no {subtype} in {:?}", out.writes));
+        let mut response = reply;
+        response["request_id"] = request["request_id"].clone();
+        feed(
+            provider,
+            snapshot,
+            json!({ "type": "control_response", "response": response }),
+        )
+    }
+
+    fn configure_mcp(provider: &mut ClaudeProvider, setting: ChatSetting) -> ProviderOutput {
+        let mut out = ProviderOutput::default();
+        provider.configure(&setting, &mut out).unwrap();
+        out
+    }
+
+    fn mcp_server(server: &str, action: McpAction) -> ChatSetting {
+        ChatSetting::McpServer(McpSetting {
+            server: server.into(),
+            action,
+        })
+    }
+
+    #[test]
+    fn mcp_command_opens_the_dialog_and_lists_servers() {
+        let (mut provider, mut snapshot) = started();
+        feed(
+            &mut provider,
+            &mut snapshot,
+            json!({ "type": "control_response", "response": { "subtype": "success", "request_id": "wm-1", "response": {
+                "commands": [{ "name": "mcp", "description": "Manage MCP servers", "argumentHint": "[enable|disable <server>]" }],
+            } } }),
+        );
+        assert!(snapshot
+            .controls
+            .commands
+            .iter()
+            .any(|command| command.name == "mcp"
+                && command.action == CommandAction::Mcp
+                && command.argument_hint.is_none()));
+        let out = configure_mcp(&mut provider, ChatSetting::Mcp);
+        assert!(configure_mcp(&mut provider, ChatSetting::Mcp)
+            .writes
+            .is_empty());
+        reply(
+            &mut provider,
+            &mut snapshot,
+            &out,
+            "mcp_status",
+            json!({ "subtype": "success", "response": { "mcpServers": [
+                { "name": "linear", "status": "connected", "scope": "user", "tools": [{ "name": "search" }] },
+                { "name": "docs", "status": "needs-auth", "scope": "claudeai" },
+            ] } }),
+        );
+        let mcp = snapshot.controls.mcp.as_ref().unwrap();
+        assert!(!mcp.loading && !mcp.reconnects_all);
+        assert_eq!(mcp.servers.len(), 2);
+        assert!(!out.starts_turn);
+        assert!(provider
+            .configure(
+                &ChatSetting::McpReconnectAll,
+                &mut ProviderOutput::default()
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn mcp_changes_refresh_the_list_and_show_errors() {
+        let (mut provider, mut snapshot) = initialized();
+        for (action, subtype, enabled) in [
+            (McpAction::Reconnect, "mcp_reconnect", Value::Null),
+            (McpAction::Disable, "mcp_toggle", json!(false)),
+            (McpAction::Enable, "mcp_toggle", json!(true)),
+        ] {
+            let out = configure_mcp(&mut provider, mcp_server("linear", action));
+            let request = &written(&out)[0]["request"];
+            assert_eq!(request["subtype"], subtype);
+            assert_eq!(request["serverName"], "linear");
+            assert_eq!(request["enabled"], enabled);
+            let changed = reply(
+                &mut provider,
+                &mut snapshot,
+                &out,
+                subtype,
+                json!({ "subtype": "success", "response": {} }),
+            );
+            assert_eq!(written(&changed)[0]["request"]["subtype"], "mcp_status");
+        }
+        let out = configure_mcp(&mut provider, mcp_server("local", McpAction::Reconnect));
+        reply(
+            &mut provider,
+            &mut snapshot,
+            &out,
+            "mcp_reconnect",
+            json!({ "subtype": "error", "error": "ECONNREFUSED" }),
+        );
+        let mcp = snapshot.controls.mcp.as_ref().unwrap();
+        assert_eq!(mcp.error.as_deref(), Some("ECONNREFUSED"));
+        assert!(!mcp.loading);
+        assert_eq!(snapshot.status, ChatStatus::Idle);
+    }
+
+    #[test]
+    fn mcp_sign_in_shows_the_page_the_cli_returns() {
+        let (mut provider, mut snapshot) = initialized();
+        let out = configure_mcp(&mut provider, mcp_server("docs", McpAction::SignIn));
+        assert_eq!(written(&out)[0]["request"]["serverName"], "docs");
+        reply(
+            &mut provider,
+            &mut snapshot,
+            &out,
+            "mcp_authenticate",
+            json!({ "subtype": "success", "response": { "authUrl": "https://auth.example/start", "requiresUserAction": true } }),
+        );
+        let mcp = snapshot.controls.mcp.as_ref().unwrap();
+        assert_eq!(
+            mcp.sign_in,
+            Some(McpSignIn {
+                server: "docs".into(),
+                url: "https://auth.example/start".into()
+            })
+        );
+        assert!(!mcp.loading);
+        let out = configure_mcp(&mut provider, mcp_server("docs", McpAction::SignIn));
+        assert!(snapshot_sign_in_cleared(&out));
+        let done = reply(
+            &mut provider,
+            &mut snapshot,
+            &out,
+            "mcp_authenticate",
+            json!({ "subtype": "success", "response": { "requiresUserAction": false } }),
+        );
+        assert_eq!(written(&done)[0]["request"]["subtype"], "mcp_status");
+    }
+
+    fn snapshot_sign_in_cleared(out: &ProviderOutput) -> bool {
+        out.events.iter().any(|event| {
+            matches!(event, ChatEvent::Controls { controls } if controls.mcp.as_ref().is_some_and(|mcp| mcp.sign_in.is_none() && mcp.loading))
+        })
     }
 }

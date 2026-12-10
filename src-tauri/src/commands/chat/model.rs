@@ -376,6 +376,7 @@ pub enum CommandAction {
     Clear,
     Status,
     Hooks,
+    Mcp,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -450,6 +451,63 @@ pub struct ChatControls {
     pub usage: Option<PlanUsage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hooks: Option<Box<HookControls>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<Box<McpControls>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpControls {
+    pub servers: Vec<McpServer>,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub sign_in: Option<McpSignIn>,
+    /// The agent reconnects every server at once instead of one by one.
+    pub reconnects_all: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServer {
+    pub name: String,
+    pub status: McpServerStatus,
+    pub error: Option<String>,
+    pub source: Option<String>,
+    pub tools: usize,
+    pub toggleable: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum McpServerStatus {
+    Connected,
+    Pending,
+    NeedsAuth,
+    Failed,
+    Disabled,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpSignIn {
+    pub server: String,
+    pub url: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum McpAction {
+    Reconnect,
+    Enable,
+    Disable,
+    SignIn,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpSetting {
+    pub server: String,
+    pub action: McpAction,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -513,6 +571,9 @@ pub enum ChatSetting {
     Mode(String),
     Hooks,
     Hook(HookSetting),
+    Mcp,
+    McpServer(McpSetting),
+    McpReconnectAll,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]

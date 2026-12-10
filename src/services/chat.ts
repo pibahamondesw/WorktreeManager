@@ -129,6 +129,7 @@ type CommandAction =
   | { kind: "review" }
   | { kind: "clear" }
   | { kind: "hooks" }
+  | { kind: "mcp" }
   | { kind: "status" }
   | { kind: "aside" };
 
@@ -155,7 +156,29 @@ export interface ChatControls {
   context: { used: number; max: number } | null;
   usage: PlanUsage | null;
   hooks?: HookControls;
+  mcp?: McpControls;
 }
+
+export type McpServerStatus = "connected" | "pending" | "needsAuth" | "failed" | "disabled";
+
+export interface McpServer {
+  name: string;
+  status: McpServerStatus;
+  error: string | null;
+  source: string | null;
+  tools: number;
+  toggleable: boolean;
+}
+
+export interface McpControls {
+  servers: McpServer[];
+  loading: boolean;
+  error: string | null;
+  signIn: { server: string; url: string } | null;
+  reconnectsAll: boolean;
+}
+
+export type McpAction = "reconnect" | "enable" | "disable" | "signIn";
 
 export interface HookOption {
   key: string;
@@ -184,7 +207,10 @@ export type ChatSetting =
   | { kind: "effort"; value: string }
   | { kind: "mode"; value: string }
   | { kind: "hooks" }
-  | { kind: "hook"; value: { key: string; hash: string; enabled?: boolean; trust?: boolean } };
+  | { kind: "hook"; value: { key: string; hash: string; enabled?: boolean; trust?: boolean } }
+  | { kind: "mcp" }
+  | { kind: "mcpServer"; value: { server: string; action: McpAction } }
+  | { kind: "mcpReconnectAll" };
 
 export interface FileMatch {
   path: string;

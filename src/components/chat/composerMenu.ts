@@ -82,6 +82,7 @@ export type LocalCommand =
   | { kind: "reviewPicker" }
   | { kind: "clear" }
   | { kind: "hooks" }
+  | { kind: "mcp" }
   | { kind: "status" }
   | { kind: "aside"; question: string };
 
@@ -163,6 +164,8 @@ export function localCommand(text: string, controls: ChatControls): LocalCommand
       return { kind: "status" };
     case "hooks":
       return { kind: "hooks" };
+    case "mcp":
+      return { kind: "mcp" };
     case "insert":
     case "aside":
     case "compact":

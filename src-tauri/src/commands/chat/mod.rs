@@ -31,6 +31,7 @@ mod images;
 pub mod interrupted;
 mod live;
 mod markdown;
+mod mcp;
 mod model;
 mod preferences;
 mod questions;

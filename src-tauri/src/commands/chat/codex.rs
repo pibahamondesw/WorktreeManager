@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use super::codex_elicitation::{self, McpElicitation};
 use super::codex_hooks;
 use super::files;
+use super::mcp;
 use super::model::*;
 use crate::commands::agents::permission::PendingDefault;
 
@@ -51,6 +52,7 @@ fn base_commands() -> Vec<CommandOption> {
             "Review and manage Codex hooks",
             CommandAction::Hooks,
         ),
+        CommandOption::new("mcp", "Manage MCP servers", CommandAction::Mcp),
     ]
 }
 
@@ -70,6 +72,11 @@ enum Call {
     RateLimits,
     Hooks,
     HookWrite,
+    McpConfig,
+    McpStatus { config: Value, servers: Vec<Value> },
+    McpWrite,
+    McpReload,
+    McpSignIn,
     Ignore,
 }
 
@@ -791,7 +798,135 @@ impl CodexProvider {
                 }
                 self.publish_usage(out);
             }
+            Call::McpConfig
+            | Call::McpStatus { .. }
+            | Call::McpWrite
+            | Call::McpReload
+            | Call::McpSignIn => self.handle_mcp_response(call, message, out),
             Call::Models | Call::Config | Call::Skills | Call::Ignore => {}
+        }
+    }
+
+    fn handle_mcp_response(&mut self, call: Call, message: &Value, out: &mut ProviderOutput) {
+        if let Some(error) = message["error"]["message"].as_str() {
+            let error = if message["error"]["code"] == UNSUPPORTED {
+                "This Codex version does not support /mcp; update codex-cli"
+            } else {
+                error
+            };
+            mcp::failed(&mut self.controls.mcp, error.to_string());
+            out.controls(&self.controls);
+            return;
+        }
+        let result = &message["result"];
+        match call {
+            Call::McpConfig => self.list_mcp_servers(result.clone(), Vec::new(), None, out),
+            Call::McpStatus {
+                config,
+                mut servers,
+            } => {
+                servers.extend(result["data"].as_array().into_iter().flatten().cloned());
+                if let Some(cursor) = result["nextCursor"].as_str() {
+                    self.list_mcp_servers(config, servers, Some(cursor), out);
+                    return;
+                }
+                mcp::listed(
+                    &mut self.controls.mcp,
+                    mcp::codex_servers(&servers, &config),
+                );
+                out.controls(&self.controls);
+            }
+            Call::McpWrite => self.reload_mcp_servers(out),
+            Call::McpReload => self.refresh_mcp(out),
+            _ => match result["authorizationUrl"].as_str() {
+                Some(url) => {
+                    let mcp = self.controls.mcp.get_or_insert_with(Default::default);
+                    mcp.loading = false;
+                    if let Some(sign_in) = &mut mcp.sign_in {
+                        sign_in.url = url.to_string();
+                    }
+                    out.controls(&self.controls);
+                }
+                None => self.refresh_mcp(out),
+            },
+        }
+    }
+
+    fn refresh_mcp(&mut self, out: &mut ProviderOutput) {
+        mcp::loading(&mut self.controls.mcp, true);
+        out.controls(&self.controls);
+        let params = json!({ "cwd": self.cwd, "includeLayers": true });
+        self.call(out, Call::McpConfig, "config/read", params);
+    }
+
+    fn list_mcp_servers(
+        &mut self,
+        config: Value,
+        servers: Vec<Value>,
+        cursor: Option<&str>,
+        out: &mut ProviderOutput,
+    ) {
+        let params = json!({
+            "threadId": self.thread_id,
+            "detail": "toolsAndAuthOnly",
+            "cursor": cursor,
+        });
+        let call = Call::McpStatus { config, servers };
+        self.call(out, call, "mcpServerStatus/list", params);
+    }
+
+    fn reload_mcp_servers(&mut self, out: &mut ProviderOutput) {
+        mcp::loading(&mut self.controls.mcp, true);
+        out.controls(&self.controls);
+        self.call(out, Call::McpReload, "config/mcpServer/reload", Value::Null);
+    }
+
+    fn change_mcp_server(&mut self, setting: &McpSetting, out: &mut ProviderOutput) {
+        let mcp = mcp::loading(&mut self.controls.mcp, true);
+        mcp.sign_in = None;
+        match setting.action {
+            McpAction::Reconnect => {
+                out.controls(&self.controls);
+                self.call(out, Call::McpReload, "config/mcpServer/reload", Value::Null);
+            }
+            McpAction::Enable | McpAction::Disable => {
+                out.controls(&self.controls);
+                let enabled = setting.action == McpAction::Enable;
+                let params = mcp::codex_toggle_params(&setting.server, enabled);
+                self.call(out, Call::McpWrite, "config/batchWrite", params);
+            }
+            McpAction::SignIn => {
+                mcp.sign_in = Some(McpSignIn {
+                    server: setting.server.clone(),
+                    url: String::new(),
+                });
+                out.controls(&self.controls);
+                let params = json!({ "name": setting.server, "threadId": self.thread_id });
+                self.call(out, Call::McpSignIn, "mcpServer/oauth/login", params);
+            }
+        }
+    }
+
+    fn handle_mcp_notification(&mut self, method: &str, params: &Value, out: &mut ProviderOutput) {
+        let Some(mcp) = self.controls.mcp.as_mut() else {
+            return;
+        };
+        if method == "mcpServer/startupStatus/updated" {
+            if mcp::codex_startup_status(mcp, params) {
+                out.controls(&self.controls);
+            }
+            return;
+        }
+        if mcp.sign_in.as_ref().map(|sign_in| sign_in.server.as_str()) != params["name"].as_str() {
+            return;
+        }
+        mcp.sign_in = None;
+        if params["success"] == true {
+            self.reload_mcp_servers(out);
+        } else {
+            let error = params["error"].as_str().unwrap_or("Sign-in did not finish");
+            mcp::failed(&mut self.controls.mcp, error.to_string());
+            out.controls(&self.controls);
         }
     }
 
@@ -848,6 +983,13 @@ impl CodexProvider {
             return;
         }
         self.end_retry_on_response(method, out);
+        if matches!(
+            method,
+            "mcpServer/startupStatus/updated" | "mcpServer/oauthLogin/completed"
+        ) {
+            self.handle_mcp_notification(method, params, out);
+            return;
+        }
         match method {
             "turn/started" => {
                 self.turn_id = params["turn"]["id"].as_str().map(String::from);
@@ -1403,6 +1545,20 @@ impl ChatProvider for CodexProvider {
                 {
                     self.refresh_hooks(out);
                 }
+                return Ok(());
+            }
+            ChatSetting::Mcp => {
+                if !self.controls.mcp.as_ref().is_some_and(|mcp| mcp.loading) {
+                    self.refresh_mcp(out);
+                }
+                return Ok(());
+            }
+            ChatSetting::McpServer(setting) => {
+                self.change_mcp_server(setting, out);
+                return Ok(());
+            }
+            ChatSetting::McpReconnectAll => {
+                self.reload_mcp_servers(out);
                 return Ok(());
             }
             ChatSetting::Hook(setting) => {
@@ -4012,6 +4168,224 @@ mod tests {
             .unwrap()
             .contains("did not return hooks"));
         assert_eq!(snapshot.status, ChatStatus::Idle);
+    }
+
+    fn mcp_listed(provider: &mut CodexProvider, snapshot: &mut ChatSnapshot, out: &ProviderOutput) {
+        let config = request(out, "config/read");
+        assert_eq!(
+            config["params"],
+            json!({ "cwd": "/wt/a", "includeLayers": true })
+        );
+        let read = feed(
+            provider,
+            snapshot,
+            json!({ "id": config["id"], "result": {
+                "config": { "mcp_servers": { "linear": { "enabled": true } } },
+                "layers": [{ "name": { "type": "user" }, "config": { "mcp_servers": { "linear": {} } } }]
+            }}),
+        );
+        let first = request(&read, "mcpServerStatus/list");
+        assert_eq!(first["params"]["threadId"], "th1");
+        let page = feed(
+            provider,
+            snapshot,
+            json!({ "id": first["id"], "result": {
+                "data": [{ "name": "linear", "runtimeStatus": "starting", "authStatus": "unsupported", "tools": {} }],
+                "nextCursor": "next"
+            }}),
+        );
+        let second = request(&page, "mcpServerStatus/list");
+        assert_eq!(second["params"]["cursor"], "next");
+        feed(
+            provider,
+            snapshot,
+            json!({ "id": second["id"], "result": {
+                "data": [{ "name": "remote", "runtimeStatus": "authenticationRequired", "authStatus": "notLoggedIn", "tools": {} }],
+                "nextCursor": null
+            }}),
+        );
+    }
+
+    #[test]
+    fn mcp_servers_are_listed_toggled_and_reloaded_without_a_model_turn() {
+        let (mut provider, mut snapshot) = resumed();
+        assert!(provider
+            .controls
+            .commands
+            .iter()
+            .any(|command| command.name == "mcp" && command.action == CommandAction::Mcp));
+        let mut out = ProviderOutput::default();
+        provider.configure(&ChatSetting::Mcp, &mut out).unwrap();
+        assert!(provider.controls.mcp.as_ref().unwrap().loading);
+        let mut again = ProviderOutput::default();
+        provider.configure(&ChatSetting::Mcp, &mut again).unwrap();
+        assert!(again.writes.is_empty());
+        mcp_listed(&mut provider, &mut snapshot, &out);
+        let mcp = snapshot.controls.mcp.as_ref().unwrap();
+        assert!(!mcp.loading && mcp.reconnects_all);
+        let names: Vec<_> = mcp.servers.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["linear", "remote"]);
+
+        feed(
+            &mut provider,
+            &mut snapshot,
+            json!({ "method": "mcpServer/startupStatus/updated", "params": { "threadId": "th1", "name": "linear", "status": "ready" } }),
+        );
+        let mcp = snapshot.controls.mcp.as_ref().unwrap();
+        assert_eq!(mcp.servers[0].status, McpServerStatus::Connected);
+        let ignored = feed(
+            &mut provider,
+            &mut snapshot,
+            json!({ "method": "mcpServer/startupStatus/updated", "params": { "threadId": "th1", "name": "unknown", "status": "ready" } }),
+        );
+        assert!(ignored.events.is_empty());
+
+        let mut out = ProviderOutput::default();
+        provider
+            .configure(
+                &ChatSetting::McpServer(McpSetting {
+                    server: "linear".into(),
+                    action: McpAction::Disable,
+                }),
+                &mut out,
+            )
+            .unwrap();
+        let write = request(&out, "config/batchWrite");
+        assert_eq!(write["params"], mcp::codex_toggle_params("linear", false));
+        let written = feed(
+            &mut provider,
+            &mut snapshot,
+            json!({ "id": write["id"], "result": {} }),
+        );
+        let reload = request(&written, "config/mcpServer/reload");
+        let reloaded = feed(
+            &mut provider,
+            &mut snapshot,
+            json!({ "id": reload["id"], "result": {} }),
+        );
+        request(&reloaded, "config/read");
+        assert!(!out.starts_turn && !written.starts_turn && !reloaded.starts_turn);
+        assert_eq!(snapshot.status, ChatStatus::Idle);
+
+        for setting in [
+            ChatSetting::McpReconnectAll,
+            ChatSetting::McpServer(McpSetting {
+                server: "linear".into(),
+                action: McpAction::Reconnect,
+            }),
+        ] {
+            let mut out = ProviderOutput::default();
+            provider.configure(&setting, &mut out).unwrap();
+            request(&out, "config/mcpServer/reload");
+        }
+    }
+
+    #[test]
+    fn mcp_sign_in_shows_the_page_and_reloads_when_it_finishes() {
+        let (mut provider, mut snapshot) = resumed();
+        let sign_in = |provider: &mut CodexProvider| {
+            let mut out = ProviderOutput::default();
+            provider
+                .configure(
+                    &ChatSetting::McpServer(McpSetting {
+                        server: "remote".into(),
+                        action: McpAction::SignIn,
+                    }),
+                    &mut out,
+                )
+                .unwrap();
+            request(&out, "mcpServer/oauth/login")
+        };
+        let login = sign_in(&mut provider);
+        assert_eq!(
+            login["params"],
+            json!({ "name": "remote", "threadId": "th1" })
+        );
+        feed(
+            &mut provider,
+            &mut snapshot,
+            json!({ "id": login["id"], "result": { "authorizationUrl": "https://auth.example/start" } }),
+        );
+        let mcp = snapshot.controls.mcp.as_ref().unwrap();
+        assert_eq!(
+            mcp.sign_in,
+            Some(McpSignIn {
+                server: "remote".into(),
+                url: "https://auth.example/start".into()
+            })
+        );
+        let other = feed(
+            &mut provider,
+            &mut snapshot,
+            json!({ "method": "mcpServer/oauthLogin/completed", "params": { "name": "other", "success": true } }),
+        );
+        assert!(other.writes.is_empty());
+        let done = feed(
+            &mut provider,
+            &mut snapshot,
+            json!({ "method": "mcpServer/oauthLogin/completed", "params": { "name": "remote", "success": true } }),
+        );
+        request(&done, "config/mcpServer/reload");
+        assert!(snapshot.controls.mcp.as_ref().unwrap().sign_in.is_none());
+
+        let login = sign_in(&mut provider);
+        feed(
+            &mut provider,
+            &mut snapshot,
+            json!({ "id": login["id"], "result": { "authorizationUrl": "https://auth.example/start" } }),
+        );
+        feed(
+            &mut provider,
+            &mut snapshot,
+            json!({ "method": "mcpServer/oauthLogin/completed", "params": { "name": "remote", "success": false, "error": "denied" } }),
+        );
+        let mcp = snapshot.controls.mcp.as_ref().unwrap();
+        assert_eq!(mcp.error.as_deref(), Some("denied"));
+        assert!(mcp.sign_in.is_none());
+
+        let login = sign_in(&mut provider);
+        feed(
+            &mut provider,
+            &mut snapshot,
+            json!({ "id": login["id"], "error": { "code": -32000, "message": "no OAuth" } }),
+        );
+        assert!(snapshot.controls.mcp.as_ref().unwrap().sign_in.is_none());
+
+        let login = sign_in(&mut provider);
+        let refreshed = feed(
+            &mut provider,
+            &mut snapshot,
+            json!({ "id": login["id"], "result": {} }),
+        );
+        request(&refreshed, "config/read");
+    }
+
+    #[test]
+    fn mcp_errors_are_visible_without_changing_conversation_status() {
+        let (mut provider, mut snapshot) = resumed();
+        for (code, message) in [(-32601, "unknown method"), (-32000, "Config is read-only")] {
+            let mut out = ProviderOutput::default();
+            provider.configure(&ChatSetting::Mcp, &mut out).unwrap();
+            feed(
+                &mut provider,
+                &mut snapshot,
+                json!({ "id": request(&out, "config/read")["id"], "error": { "code": code, "message": message } }),
+            );
+            let mcp = snapshot.controls.mcp.as_ref().unwrap();
+            assert!(!mcp.loading);
+            assert!(mcp.error.as_deref().unwrap().contains(if code == -32601 {
+                "update codex-cli"
+            } else {
+                message
+            }));
+            assert_eq!(snapshot.status, ChatStatus::Idle);
+        }
+        let quiet = feed(
+            &mut CodexProvider::new("/wt/a".into(), Vec::new(), None),
+            &mut snapshot,
+            json!({ "method": "mcpServer/startupStatus/updated", "params": { "name": "linear", "status": "ready" } }),
+        );
+        assert!(quiet.events.is_empty());
     }
 
     #[test]
