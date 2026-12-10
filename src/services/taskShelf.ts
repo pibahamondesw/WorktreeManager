@@ -1,4 +1,4 @@
-import { GitStatus, IssueLinearInfo, Task } from "../types";
+import { CLOSED_LINEAR_STATE_TYPES, GitStatus, IssueLinearInfo, Task } from "../types";
 import { isTaskSnoozed } from "../utils";
 import { groupTaskPrs } from "./taskLinear";
 import { githubPrStatus } from "./github";
@@ -37,7 +37,7 @@ export function autoShelveReason(
   settings: AutoShelveSettings
 ): AutoShelveReason | null {
   if (!canAutoShelve(task, now)) return null;
-  if (signals.linearStateType === "completed" || signals.linearStateType === "canceled")
+  if (signals.linearStateType && CLOSED_LINEAR_STATE_TYPES.includes(signals.linearStateType))
     return "linear";
   if (
     signals.prStates?.length &&

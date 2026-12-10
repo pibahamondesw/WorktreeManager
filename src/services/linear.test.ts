@@ -297,7 +297,7 @@ describe("Linear issue suggestions", () => {
         index + 1,
         expect.stringContaining("query IssueSuggestions"),
         {
-          filter: { ...filter, state: { type: { nin: ["completed", "canceled"] } } },
+          filter: { ...filter, state: { type: { nin: ["completed", "canceled", "duplicate"] } } },
           first: 50,
           after: null,
         }
@@ -355,7 +355,7 @@ describe("Linear issue suggestions", () => {
     expect(request).toHaveBeenLastCalledWith(expect.any(String), {
       filter: {
         team: { id: { in: ["team-a", "team-b"] } },
-        state: { type: { nin: ["completed", "canceled"] } },
+        state: { type: { nin: ["completed", "canceled", "duplicate"] } },
       },
       first: 50,
       after: null,
