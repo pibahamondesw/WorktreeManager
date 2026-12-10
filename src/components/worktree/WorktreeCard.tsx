@@ -312,7 +312,9 @@ export const WorktreeCard = memo(function WorktreeCard({
             )}
             {status && (
               <span data-task-part="status" className="inline-flex">
-                <Badge variant={stateVariant[status.type] ?? "default"}>{status.name}</Badge>
+                <Badge subtle variant={stateVariant[status.type] ?? "default"}>
+                  {status.name}
+                </Badge>
               </span>
             )}
             <TaskTags tags={linearInfo?.labels ?? []} source="linear" />
@@ -331,7 +333,9 @@ export const WorktreeCard = memo(function WorktreeCard({
                 className="inline-flex"
                 title="You took over its automation step; hand it back from the Automations Pipeline tab or the CLI"
               >
-                <Badge variant="warning">Taken over</Badge>
+                <Badge subtle variant="warning">
+                  Taken over
+                </Badge>
               </span>
             )}
             {indicator && <TaskIndicatorDot indicator={indicator} />}
@@ -343,9 +347,13 @@ export const WorktreeCard = memo(function WorktreeCard({
                 />
               </span>
             )}
-            {attentionBadge && <Badge variant="warning">{attentionBadge}</Badge>}
+            {attentionBadge && (
+              <Badge subtle variant="warning">
+                {attentionBadge}
+              </Badge>
+            )}
             {snoozed && task.snoozedUntil && (
-              <Badge>{`Snoozed until ${snoozeDateLabel(task.snoozedUntil)}`}</Badge>
+              <Badge subtle>{`Snoozed until ${snoozeDateLabel(task.snoozedUntil)}`}</Badge>
             )}
             <div className="flex justify-end min-w-0 flex-1">
               <div data-task-part="branch" className="flex items-center gap-1.5 min-w-0">

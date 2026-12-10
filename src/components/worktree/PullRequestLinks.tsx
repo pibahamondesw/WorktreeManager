@@ -95,7 +95,7 @@ export function PullRequestLinks({
         >
           <PullRequestStateIcon state={displayState} className="flex-shrink-0" />#{pr.number}
           {showBadges && state !== "open" && state !== "draft" && (
-            <Badge variant={prBadgeVariants[state] ?? "default"}>
+            <Badge subtle variant={prBadgeVariants[state] ?? "default"}>
               {state}
             </Badge>
           )}

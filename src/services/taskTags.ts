@@ -86,5 +86,8 @@ const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 
 export function tagColorStyle(color: string | undefined): CSSProperties | undefined {
   if (!color || !HEX_COLOR.test(color)) return undefined;
-  return { color: `${color}cc`, borderColor: `${color}cc`, backgroundColor: `${color}26` };
+  return {
+    color: `color-mix(in srgb, ${color} 65%, var(--color-text-primary))`,
+    backgroundColor: `${color}26`,
+  };
 }

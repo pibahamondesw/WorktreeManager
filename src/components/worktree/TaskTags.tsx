@@ -15,7 +15,7 @@ export function TaskTags({ tags, source }: { tags: TaskLabel[]; source: keyof Ta
         <span
           key={tag.name}
           style={tagColorStyle(tag.color)}
-          className="inline-flex flex-shrink-0 items-center rounded-full border border-border px-1.5 py-px text-[0.625rem] text-text-secondary select-text"
+          className="inline-flex flex-shrink-0 items-center rounded-full bg-bg-hover px-1.5 py-px text-[0.625rem] text-text-secondary select-text"
         >
           {tag.name}
         </span>
