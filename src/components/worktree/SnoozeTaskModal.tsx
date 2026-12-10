@@ -1,18 +1,41 @@
 import { FormEvent, useState } from "react";
 import { Modal } from "../ui/Modal";
 import { Button } from "../ui/Button";
-import { Input } from "../ui/Input";
+import { Calendar } from "../ui/Calendar";
 import { startOfLocalDay } from "../../utils";
 
-function dateInputValue(date: Date) {
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${date.getFullYear()}-${month}-${day}`;
+const summaryLabel = new Intl.DateTimeFormat("en-US", {
+  weekday: "long",
+  month: "long",
+  day: "numeric",
+});
+
+function nextMonday(tomorrow: Date) {
+  const daysUntilMonday = (8 - tomorrow.getDay()) % 7 || 7;
+  return addDays(tomorrow, daysUntilMonday);
 }
 
-function startOfPickedDay(value: string) {
-  const [year, month, day] = value.split("-").map(Number);
-  return new Date(year, month - 1, day);
+function addDays(date: Date, days: number) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
+}
+
+function sameDayNextMonth(today: Date) {
+  const lastDayOfNextMonth = new Date(today.getFullYear(), today.getMonth() + 2, 0).getDate();
+  return new Date(
+    today.getFullYear(),
+    today.getMonth() + 1,
+    Math.min(today.getDate(), lastDayOfNextMonth)
+  );
+}
+
+function snoozePresets(tomorrow: Date) {
+  const today = addDays(tomorrow, -1);
+  return [
+    { label: "Tomorrow", date: tomorrow },
+    { label: "Next week", date: addDays(today, 7) },
+    { label: "Next Monday", date: nextMonday(tomorrow) },
+    { label: "Next month", date: sameDayNextMonth(today) },
+  ];
 }
 
 export function SnoozeTaskModal({
@@ -22,8 +45,8 @@ export function SnoozeTaskModal({
   onSnooze: (until: string) => Promise<void>;
   onClose: () => void;
 }) {
-  const [earliest] = useState(() => dateInputValue(startOfLocalDay(Date.now(), 1)));
-  const [value, setValue] = useState(earliest);
+  const [earliest] = useState(() => startOfLocalDay(Date.now(), 1));
+  const [until, setUntil] = useState(earliest);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -33,8 +56,7 @@ export function SnoozeTaskModal({
 
   const snooze = async (event: FormEvent) => {
     event.preventDefault();
-    const until = startOfPickedDay(value);
-    if (saving || !value || until.getTime() <= Date.now()) return;
+    if (saving || until.getTime() <= Date.now()) return;
     setSaving(true);
     setError(null);
     try {
@@ -48,23 +70,49 @@ export function SnoozeTaskModal({
 
   return (
     <Modal open onClose={close} title="Snooze task">
-      <form onSubmit={(event) => void snooze(event)} className="flex flex-col gap-4">
-        <Input
-          type="date"
-          label="Snooze until"
-          min={earliest}
-          value={value}
-          onChange={(event) => setValue(event.target.value)}
-          error={error ?? undefined}
-          autoFocus
-        />
-        <div className="flex justify-end gap-3">
-          <Button variant="ghost" type="button" onClick={close} disabled={saving}>
-            Cancel
-          </Button>
-          <Button type="submit" disabled={saving || !value || value < earliest}>
-            Snooze
-          </Button>
+      <form onSubmit={(event) => void snooze(event)}>
+        <div className="flex flex-col gap-5 px-6 py-5">
+          <div className="grid grid-cols-4 gap-2">
+            {snoozePresets(earliest).map((preset) => {
+              const selected = preset.date.getTime() === until.getTime();
+              return (
+                <button
+                  key={preset.label}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => setUntil(preset.date)}
+                  className={`rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                    selected
+                      ? "border-accent bg-accent/15 text-accent"
+                      : "border-border text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+          <Calendar
+            label="Snooze until"
+            value={until}
+            min={earliest}
+            onChange={setUntil}
+            autoFocus
+          />
+          {error && <p className="text-xs text-danger select-text">{error}</p>}
+        </div>
+        <div className="flex items-center justify-between gap-3 border-t border-border px-6 py-4">
+          <p className="text-sm text-text-secondary">
+            Until <span className="text-text-primary">{summaryLabel.format(until)}</span>
+          </p>
+          <div className="flex gap-2">
+            <Button variant="ghost" type="button" onClick={close} disabled={saving}>
+              Cancel
+            </Button>
+            <Button type="submit" loading={saving}>
+              Snooze
+            </Button>
+          </div>
         </div>
       </form>
     </Modal>

@@ -5,6 +5,7 @@ import "@testing-library/jest-dom/vitest";
 import { WorktreeList, TaskActions } from "./WorktreeList";
 import type { ReactNode } from "react";
 import { Task } from "../../types";
+import { startOfLocalDay } from "../../utils";
 import type { TaskCardActions } from "./WorktreeCard";
 import { useWorktreeListKeyboardShortcuts } from "../../hooks/useWorktreeListKeyboardShortcuts";
 import type { OpenedTask } from "../../hooks/useOpenTask";
@@ -671,10 +672,13 @@ it("shows persistence errors from snoozing a task", async () => {
 it("snoozes a task until the date picked in the dialog", async () => {
   const { onTaskSnoozed } = fixture();
   fireEvent.click(screen.getByText("pick snooze first"));
-  fireEvent.change(screen.getByLabelText("Snooze until"), { target: { value: "2099-03-04" } });
+  fireEvent.click(screen.getByRole("button", { name: "Next week" }));
   fireEvent.click(screen.getByRole("button", { name: "Snooze" }));
   await waitFor(() =>
-    expect(onTaskSnoozed).toHaveBeenCalledWith("first", new Date(2099, 2, 4).toISOString())
+    expect(onTaskSnoozed).toHaveBeenCalledWith(
+      "first",
+      startOfLocalDay(Date.now(), 7).toISOString()
+    )
   );
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 });
