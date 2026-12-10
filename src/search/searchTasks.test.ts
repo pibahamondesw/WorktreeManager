@@ -128,6 +128,25 @@ describe("searchTasks", () => {
     ]);
   });
 
+  it("puts an unread finished agent before sessions that merely run", () => {
+    const seen = task({ id: "seen", createdAt: "2026-05-01T00:00:00.000Z" });
+    const unread = task({ id: "unread", workspaceId: "ws-api" });
+    const done = { state: "done", agent: "claude", surface: "chat", at: 1 } as const;
+    const results = searchTasks({
+      tasks: [seen, unread],
+      workspaces,
+      selectedWorkspaceId: "ws-web",
+      query: "",
+      agentSessions: { seen: { kind: "running" }, unread: { kind: "running" } },
+      agentActivities: {
+        seen: { ...done, unread: false },
+        unread: { ...done, unread: true },
+      },
+    });
+    expect(results.map((result) => result.task.id)).toEqual(["unread", "seen"]);
+    expect(results.map((result) => result.needsAction)).toEqual([true, false]);
+  });
+
   it("filters tasks to active sessions", () => {
     const results = searchTasks({
       tasks: [quickSearch, apiFix],
