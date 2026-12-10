@@ -29,6 +29,7 @@ import { TodoPanel } from "./TodoPanel";
 import { UsageDialog } from "./UsageDialog";
 import { UsageLimitBanner } from "./UsageLimitBanner";
 import { HooksDialog } from "./HooksDialog";
+import { McpDialog } from "./McpDialog";
 import { HistoryDialog } from "./HistoryDialog";
 import { HandoffChoice, HandoffDialog } from "./HandoffDialog";
 import { ChangeSummaryCard, ChangesPanel, ChangesScope, LineCounts } from "./ChangesPanel";
@@ -186,6 +187,7 @@ export function ChatPane({
   const [actionError, setActionError] = useState<string | null>(null);
   const [usageOpen, setUsageOpen] = useState(false);
   const [hooksSession, setHooksSession] = useState<string | null>(null);
+  const [mcpSession, setMcpSession] = useState<string | null>(null);
   const [handoffTarget, setHandoffTarget] = useState<AgentId | null>(null);
   const sessionKey = `${chatKey}:${snapshot.generation}`;
   const [historyPending, setHistoryPending] = useState<string | null>(null);
@@ -698,6 +700,7 @@ export function ChatPane({
                 startFresh: session.startFresh,
                 showUsage: () => setUsageOpen(true),
                 showHooks: () => setHooksSession(sessionKey),
+                showMcp: () => setMcpSession(sessionKey),
                 switchAgent: onSwitchAgent ? requestAgent : undefined,
                 askAside: onAskAside,
               }}
@@ -777,6 +780,15 @@ export function ChatPane({
             hooks={controls.hooks}
             onConfigure={session.configure}
             onClose={() => setHooksSession(null)}
+          />
+        )}
+        {mcpSession === sessionKey && (
+          <McpDialog
+            key={sessionKey}
+            agentLabel={agentLabel}
+            mcp={controls.mcp}
+            onConfigure={session.configure}
+            onClose={() => setMcpSession(null)}
           />
         )}
         {handoffTarget && (

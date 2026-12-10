@@ -122,6 +122,7 @@ const snapshot = (overrides = {}) => ({
       },
       { name: "status", description: "Show plan usage", action: { kind: "status" } },
       { name: "hooks", description: "Review hooks", action: { kind: "hooks" } },
+      { name: "mcp", description: "Manage MCP servers", action: { kind: "mcp" } },
     ],
     todos: [
       { text: "Read the code", status: "completed" },
@@ -1273,6 +1274,26 @@ describe("ChatPane", () => {
       expect(mocks.invoke.mock.calls.filter(([command]) => command === "chat_open")).toHaveLength(2)
     );
     expect(screen.queryByRole("dialog", { name: "Codex hooks" })).not.toBeInTheDocument();
+  });
+
+  it("opens /mcp locally instead of sending it to the agent", async () => {
+    render(<ChatPane taskId="mcp-task" agent="claude" folders={["/wt/a"]} />);
+    await screen.findByText("Fix the bug");
+    const box = screen.getByRole("textbox", { name: "Message Claude Code" });
+    typeInto(box, "/mcp");
+    fireEvent.keyDown(box, { key: "Escape" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByRole("dialog", { name: "Claude Code MCP servers" })).toBeVisible();
+    expect(mocks.invoke).toHaveBeenCalledWith("chat_configure", {
+      taskId: "mcp-task",
+      agent: "claude",
+      setting: { kind: "mcp" },
+    });
+    expect(mocks.invoke.mock.calls.some(([command]) => command === "chat_send")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Close Claude Code MCP servers" }));
+    typeInto(box, "/mcp");
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByRole("dialog", { name: "Claude Code MCP servers" })).toBeVisible();
   });
 
   it("opens plan usage from /status and the context ring, updating with new limits", async () => {

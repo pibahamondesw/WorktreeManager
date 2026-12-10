@@ -70,6 +70,7 @@ interface ComposerActions {
   startFresh: () => Promise<void>;
   showUsage: () => void;
   showHooks: () => void;
+  showMcp: () => void;
   switchAgent?: (agent: AgentId) => void;
   askAside?: (question: string) => void;
 }
@@ -298,6 +299,7 @@ export function Composer({
     else if (action.kind === "review") openPicker("review");
     else if (action.kind === "status") actions.showUsage();
     else if (action.kind === "hooks") actions.showHooks();
+    else if (action.kind === "mcp") actions.showMcp();
     else void run(actions.startFresh);
   };
 
@@ -420,6 +422,7 @@ export function Composer({
       else if (local.kind === "review") void run(() => actions.review(local.target));
       else if (local.kind === "status") actions.showUsage();
       else if (local.kind === "hooks") actions.showHooks();
+      else if (local.kind === "mcp") actions.showMcp();
       else if (local.kind === "aside") actions.askAside?.(local.question);
       else void run(actions.startFresh);
       return;
