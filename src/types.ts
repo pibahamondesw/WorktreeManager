@@ -107,6 +107,8 @@ export interface LinearIssue {
   updatedAt: string;
 }
 
+export const CLOSED_LINEAR_STATE_TYPES = ["completed", "canceled", "duplicate"];
+
 export interface LinearTeam {
   id: string;
   key: string;

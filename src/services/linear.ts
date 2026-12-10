@@ -1,5 +1,11 @@
 import { LinearClient, LinearGraphQLClient } from "@linear/sdk";
-import { IssueLinearInfo, LinearIssue, LinearTeam, PullRequestInfo } from "../types";
+import {
+  CLOSED_LINEAR_STATE_TYPES,
+  IssueLinearInfo,
+  LinearIssue,
+  LinearTeam,
+  PullRequestInfo,
+} from "../types";
 
 // ---- Standalone: does not require an initialized client ----
 
@@ -432,7 +438,7 @@ export class LinearService {
         {
           filter: {
             ...filter,
-            state: { type: { nin: ["completed", "canceled"] } },
+            state: { type: { nin: CLOSED_LINEAR_STATE_TYPES } },
           },
           first: 50,
           after,

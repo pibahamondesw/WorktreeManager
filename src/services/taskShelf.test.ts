@@ -37,7 +37,7 @@ function reason(signals: AutoShelveSignals, task: Partial<Task> = {}, settings =
 afterEach(() => vi.mocked(githubPrStatus).mockReset());
 
 describe("autoShelveReason", () => {
-  it.each(["completed", "canceled"])("moves a task whose Linear issue is %s", (type) => {
+  it.each(["completed", "canceled", "duplicate"])("moves a task whose Linear issue is %s", (type) => {
     expect(reason({ linearStateType: type, lastCommitAt: RECENT })).toBe("linear");
   });
 

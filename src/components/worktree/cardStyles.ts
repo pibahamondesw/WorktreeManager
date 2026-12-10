@@ -4,6 +4,7 @@ export const stateVariant: Record<string, "success" | "warning" | "accent" | "da
     unstarted: "default",
     completed: "success",
     canceled: "danger",
+    duplicate: "danger",
     backlog: "default",
     triage: "warning",
   };
