@@ -4,6 +4,7 @@ import { TerminalStatus } from "../services/terminal";
 import {
   AgentActivities,
   INDICATOR_RANK,
+  needsAction,
   TaskIndicator,
   taskIndicator,
 } from "../services/agentActivity";
@@ -16,6 +17,7 @@ export interface TaskSearchResult {
   inCurrentWorkspace: boolean;
   activeSession: boolean;
   indicator: TaskIndicator | null;
+  needsAction: boolean;
 }
 
 interface SearchArgs {
@@ -46,6 +48,8 @@ const SCORES = {
 const CURRENT_WORKSPACE_BOOST = 1_000_000;
 /** Per indicator rank: needs input, then idle sessions waiting on you, then working agents. */
 const AGENT_BOOST = 2_000_000;
+/** Outranks every indicator, so what needs you comes before sessions that merely run. */
+const ACTION_BOOST = 10 * AGENT_BOOST;
 
 interface TaskFields {
   identifier: string;
@@ -142,8 +146,8 @@ function scoreTask(f: TaskFields, parsed: ParsedQuery): number | null {
 }
 
 /**
- * Rank every task against the palette query. Agents needing input come first, then idle live
- * sessions, then working agents, followed by tasks in the current workspace, then by pinned order, text score
+ * Rank every task against the palette query. Tasks needing action come first, ordered by their
+ * indicator, then idle live sessions, then working agents, followed by tasks in the current workspace, then by pinned order, text score
  * and most recent visit.
  */
 export function searchTasks({
@@ -176,10 +180,12 @@ export function searchTasks({
       inCurrentWorkspace: task.workspaceId === selectedWorkspaceId,
       activeSession,
       indicator: taskIndicator(agentActivities[task.id], agentSessions[task.id]),
+      needsAction: needsAction(agentActivities[task.id], agentSessions[task.id]),
     });
   }
 
   const rank = (result: TaskSearchResult) =>
+    (result.needsAction ? ACTION_BOOST : 0) +
     (result.inCurrentWorkspace ? CURRENT_WORKSPACE_BOOST : 0) +
     (result.indicator ? INDICATOR_RANK[result.indicator] * AGENT_BOOST : 0);
   return results.sort((a, b) => {

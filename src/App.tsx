@@ -36,6 +36,7 @@ import { useCliBridge } from "./hooks/useCliBridge";
 import { editorPresentation } from "./services/codeEditor";
 import { useAgentSessions } from "./hooks/useAgentSessions";
 import { useAgentActivity } from "./hooks/useAgentActivity";
+import { useAttentionRotation } from "./hooks/useAttentionRotation";
 import { SurfaceSwitchDialog } from "./components/task/SurfaceSwitchDialog";
 import { NotificationTarget, embeddedSurface } from "./services/agentActivity";
 import { loadAgentCatalog } from "./services/agents";
@@ -56,6 +57,11 @@ import {
   taskConversations,
   TaskConversationsContext,
 } from "./components/chat/taskConversationContext";
+
+/** Closing Settings or Automations hands focus back to their opener; the opened task takes it. */
+function releaseRestoredFocus() {
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+}
 
 function App() {
   const {
@@ -143,6 +149,7 @@ function App() {
   const automations = useAutomations();
   const [automationsOpen, setAutomationsOpen] = useState(false);
   const [recentlyViewedOpen, setRecentlyViewedOpen] = useState(false);
+  const [dialogDismissals, setDialogDismissals] = useState(0);
   const [selectedAutomationName, setSelectedAutomationName] = useState<string | null>(null);
   const [automationInboxSelected, setAutomationInboxSelected] = useState(true);
   const selectAutomation = useCallback((name: string) => {
@@ -388,7 +395,42 @@ function App() {
     agentActivities: agentActivity.activities,
     record: recordTaskActivity,
   });
-  useCliBridge(operations, !loading, agentActivity.handleAgentEvent);
+  const openForAttention = useCallback(
+    (task: Task) => {
+      if (settingsSection !== null || automationsOpen) requestAnimationFrame(releaseRestoredFocus);
+      setShowAddWorkspace(false);
+      setSearch((current) => ({ ...current, open: false }));
+      setSettingsSection(null);
+      setWorkspaceAction(null);
+      setAutomationsOpen(false);
+      setRecentlyViewedOpen(false);
+      setDialogDismissals((count) => count + 1);
+      const activity = agentActivity.activities[task.id];
+      if (!activity) return visitRecentTask(task);
+      openNotificationTarget(task, {
+        taskId: task.id,
+        surface: activity.surface,
+        agent: activity.agent,
+      });
+    },
+    [
+      agentActivity.activities,
+      openNotificationTarget,
+      visitRecentTask,
+      settingsSection,
+      automationsOpen,
+    ]
+  );
+  const attentionRotation = useAttentionRotation({
+    tasks: state.tasks,
+    workspaces: state.workspaces,
+    activities: agentActivity.activities,
+    sessions: agentSessions,
+    currentTaskId: openedTask?.taskId ?? null,
+    open: openForAttention,
+  });
+  useCliBridge(operations, !loading, agentActivity.handleAgentEvent, attentionRotation.bridge);
+  const { next: nextNeedingAttention, previous: previousNeedingAttention } = attentionRotation;
 
   useEffect(() => {
     const unlisten = listen<string>("editor-navigate", ({ payload }) => {
@@ -398,11 +440,21 @@ function App() {
       if (payload === "history-back") goBack();
       if (payload === "history-forward") goForward();
       if (payload === "history-recent") openRecentlyViewed();
+      if (payload === "attention-next") nextNeedingAttention();
+      if (payload === "attention-previous") previousNeedingAttention();
     });
     return () => {
       void unlisten.then((stop) => stop());
     };
-  }, [closeTask, openSearch, goBack, goForward, openRecentlyViewed]);
+  }, [
+    closeTask,
+    openSearch,
+    goBack,
+    goForward,
+    openRecentlyViewed,
+    nextNeedingAttention,
+    previousNeedingAttention,
+  ]);
 
   const handleSelectWorkspace = useCallback(
     (workspaceId: string) => {
@@ -526,6 +578,16 @@ function App() {
     "app.history.recent": {
       handler: openRecentlyViewed,
       enabled: state.setup.isComplete && !search.open,
+    },
+    "app.attention.next": {
+      handler: nextNeedingAttention,
+      enabled: state.setup.isComplete,
+      inTextFields: true,
+    },
+    "app.attention.previous": {
+      handler: previousNeedingAttention,
+      enabled: state.setup.isComplete,
+      inTextFields: true,
     },
     ...Object.fromEntries(
       Array.from({ length: 10 }, (_, i) => [
@@ -678,6 +740,7 @@ function App() {
                   onSwitchSurface={switchTaskSurface}
                   requestNewTask={newTaskRequested}
                   onRequestNewTaskHandled={clearNewTaskRequest}
+                  dialogDismissals={dialogDismissals}
                   autoShelve={autoShelve}
                   autoDeleteFinished={autoDeleteFinished}
                 />

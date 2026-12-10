@@ -39,7 +39,8 @@ describe("frontend cli bridge", () => {
       vi.fn(),
       () => "cursor"
     );
-    const view = renderHook(({ ready }) => useCliBridge(operations, ready), {
+    const attention = { list: vi.fn(), open: vi.fn() };
+    const view = renderHook(({ ready }) => useCliBridge(operations, ready, undefined, attention), {
       initialProps: { ready: false },
     });
     expect(invoke).not.toHaveBeenCalled();
@@ -55,7 +56,8 @@ describe("frontend cli bridge", () => {
       request,
       expect.any(Function),
       undefined,
-      false
+      false,
+      attention
     );
     await act(async () => channels[0].onmessage({ token: "token2", request, engine: true }));
     expect(dispatch).toHaveBeenLastCalledWith(
@@ -63,7 +65,8 @@ describe("frontend cli bridge", () => {
       request,
       expect.any(Function),
       undefined,
-      true
+      true,
+      attention
     );
     expect(invoke).toHaveBeenCalledWith("cli_bridge_complete", {
       session: registration.session,

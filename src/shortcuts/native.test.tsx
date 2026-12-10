@@ -81,6 +81,34 @@ it.each([
   expect(nativeBindings({ [id]: [] }).some((binding) => binding.action === action)).toBe(false);
 });
 
+it.each([
+  ["app.attention.next", "attention-next", ".", "l", ["meta", "alt"]],
+  ["app.attention.previous", "attention-previous", ",", "l", ["meta", "alt", "shift"]],
+])(
+  "routes %s natively, also from text fields",
+  (id, action, key, alternativeKey, alternativeModifiers) => {
+    const values = nativeBindings({}).filter((binding) => binding.action === action);
+    expect(values).toContainEqual(
+      expect.objectContaining({ key, modifiers: ["meta", "shift"], inText: true })
+    );
+    expect(values).toContainEqual(
+      expect.objectContaining({ key: alternativeKey, modifiers: alternativeModifiers })
+    );
+    expect(values.every((binding) => binding.id.startsWith(id))).toBe(true);
+  }
+);
+
+it.each([
+  ["app.attention.next", ">"],
+  ["app.attention.previous", "<"],
+])("handles %s on the web for the %s key, which native menus cannot bind", (id, key) => {
+  const handler = vi.fn();
+  renderHook(() => useShortcutActions({ [id]: { handler } }));
+  expect(nativeBindings({}).some((binding) => binding.key === key)).toBe(false);
+  fireEvent.keyDown(window, { key, metaKey: true, shiftKey: key === ">" });
+  expect(handler).toHaveBeenCalledOnce();
+});
+
 it("updates native editing state when entering and leaving a text field", async () => {
   renderHook(() => useShortcutActions({}));
   const input = document.createElement("input");

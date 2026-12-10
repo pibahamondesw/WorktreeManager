@@ -55,6 +55,11 @@ task chat <id> --agent <id> --message <text|@file> [--model <m>] [--effort <e>]
 task tabs <id>                       The task's open chat tabs, in order: id, agent,
                                      conversation, the chat that launched it and the
                                      subagents it launched.
+task attention [--next|--previous]   Tasks needing attention, in list order, each with
+                                     the reason: error, limited, approval, input or
+                                     unread. --next or --previous opens the one after
+                                     or before the open task in the app and prints it,
+                                     or null when no other task needs attention.
 task tab-close <id> <tab>            Closes the chat tab and stops its agent; the
                                      conversation stays in the task's Conversations.
 task delete <id> <--keep-worktrees|--delete-worktrees> [--force] [--skip-teardown]
@@ -308,6 +313,9 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
             "--skip-teardown" if !params.contains_key("skipTeardown") => {
                 params.insert("skipTeardown".into(), json!(true));
             }
+            "--next" | "--previous" if !params.contains_key("direction") => {
+                params.insert("direction".into(), json!(arg.trim_start_matches("--")));
+            }
             "--keep-worktrees" | "--delete-worktrees"
                 if !params.contains_key("deleteWorktrees") =>
             {
@@ -354,6 +362,7 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
             ],
         ),
         "task.tabs" => (&["id"], false, &[]),
+        "task.attention" => (&[], false, &["direction"]),
         "task.tab-close" => (&["id", "tab"], false, &[]),
         "agent.event" => (&["state"], false, &["agent"]),
         "automation.get" => (&["name"], false, &[]),
@@ -1785,5 +1794,22 @@ mod tests {
         );
         assert!(parse(&args("task tab-close t1")).is_err());
         assert!(parse(&args("task tabs t1 --tab a1")).is_err());
+    }
+
+    #[test]
+    fn parses_task_attention_listing_and_rotation() {
+        let list = parse(&args("task attention")).unwrap();
+        assert_eq!(list.method, "task.attention");
+        assert_eq!(Value::Object(list.params), json!({}));
+        for (flag, direction) in [("--next", "next"), ("--previous", "previous")] {
+            let rotate = parse(&args(&format!("task attention {flag}"))).unwrap();
+            assert_eq!(
+                Value::Object(rotate.params),
+                json!({ "direction": direction })
+            );
+        }
+        assert!(parse(&args("task attention --next --previous")).is_err());
+        assert!(parse(&args("task attention t1")).is_err());
+        assert!(parse(&args("task get t1 --next")).is_err());
     }
 }

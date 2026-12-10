@@ -4,6 +4,7 @@ import { v4 as uuid } from "uuid";
 import { joinPath } from "../platform";
 import { Workspace, WorkspaceRepo, GitStatus } from "../types";
 import { normalizeRepoScripts } from "../utils";
+import { AttentionBridge } from "./attention";
 import { isCatalogAgent } from "./agents";
 import { MarkedIssueInput } from "./linear";
 import {
@@ -382,12 +383,22 @@ function deleteOptions(params: Record<string, unknown>): DeleteOptions | undefin
   };
 }
 
+function taskAttention(attention: AttentionBridge | undefined, direction: unknown) {
+  if (!attention)
+    throw new OperationError("app_not_ready", "Tasks needing attention are not known yet.");
+  if (direction === undefined) return attention.list();
+  if (direction !== "next" && direction !== "previous")
+    throw new OperationError("invalid_params", "direction must be next or previous.");
+  return attention.open(direction === "next" ? 1 : -1);
+}
+
 export async function dispatchCliBridge(
   operations: Operations,
   request: CliBridgeRequest,
   progress?: (message: string) => void,
   onAgentEvent?: (event: AgentEvent) => { taskId: string | null },
-  engine = false
+  engine = false,
+  attention?: AttentionBridge
 ) {
   try {
     if (request.version !== 1)
@@ -418,6 +429,7 @@ export async function dispatchCliBridge(
         "parent",
       ],
       "task.tabs": ["id"],
+      "task.attention": ["direction"],
       "task.tab-close": ["id", "tab"],
       "task.delete": ["id", "deleteWorktrees", "force", "skipTeardown"],
       "agent.event": [
@@ -543,6 +555,9 @@ export async function dispatchCliBridge(
         break;
       case "task.tabs":
         result = await operations.listTaskChatTabs(text(params.id));
+        break;
+      case "task.attention":
+        result = taskAttention(attention, params.direction);
         break;
       case "task.tab-close":
         result = await operations.closeTaskChatTab(text(params.id), text(params.tab));
