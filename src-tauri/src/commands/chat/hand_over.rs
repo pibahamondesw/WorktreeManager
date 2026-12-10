@@ -112,11 +112,7 @@ impl ChatRegistry {
     fn parent_chat(&self, parent: ParentTab) -> Option<ParentChat> {
         let slot = tabs::slot(&parent.agent, Some(&parent.tab));
         let conversation_id = self
-            .sessions
-            .lock()
-            .unwrap()
-            .primary(&parent.task_id, &slot)?
-            .1
+            .primary_session(&parent.task_id, &slot)?
             .conversation()?;
         Some(ParentChat {
             task_id: parent.task_id,

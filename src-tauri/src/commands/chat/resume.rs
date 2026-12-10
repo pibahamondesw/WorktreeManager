@@ -251,11 +251,8 @@ pub fn chat_resume_schedule<R: Runtime>(
     let tab = tabs::extra_tab(tab.as_deref()).map(String::from);
     tabs::owner_writes(tabs::tab_store(&app), &task_id, tab.as_deref());
     let conversation_id = registry
-        .sessions
-        .lock()
-        .unwrap()
-        .primary(&task_id, &tabs::slot(&agent, tab.as_deref()))
-        .and_then(|(_, session)| session.conversation())
+        .primary_session(&task_id, &tabs::slot(&agent, tab.as_deref()))
+        .and_then(|session| session.conversation())
         .ok_or("This chat has no conversation to continue yet")?;
     let scheduled = ScheduledResume {
         task_id,
