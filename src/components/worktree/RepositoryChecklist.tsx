@@ -1,4 +1,5 @@
 import { Workspace } from "../../types";
+import { sortByName } from "../../utils";
 
 interface RepositoryChecklistProps {
   repos: Workspace["repos"];
@@ -37,7 +38,7 @@ export function RepositoryChecklist({
         </span>
       </label>
       <div className="rounded-lg border border-border bg-bg-tertiary divide-y divide-border/50">
-        {repos.map((repo) => {
+        {sortByName(repos, (repo) => repo.name).map((repo) => {
           const included = selection[repo.id]?.included ?? false;
           return (
             <label key={repo.id} className="flex items-center gap-2 px-3 py-2 cursor-pointer">

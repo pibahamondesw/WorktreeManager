@@ -6,6 +6,7 @@ import { CloseIcon } from "../ui/Icons";
 import { useFileDrop } from "../../hooks/useFileDrop";
 import { joinPath } from "../../platform";
 import { WorkspaceRepo } from "../../types";
+import { sortByName } from "../../utils";
 import { RepoScriptsEditor } from "./RepoScriptsEditor";
 
 interface WorkspaceRepoEditorProps {
@@ -29,10 +30,27 @@ function normalizePath(path: string): string {
   return path.replace(/[\\/]+$/, "");
 }
 
+/** Alphabetical display order, recomputed only when repos are added or removed so renaming doesn't move the row being edited. */
+function useAlphabeticalOrder(repos: WorkspaceRepo[]): WorkspaceRepo[] {
+  const membership = repos
+    .map((r) => r.id)
+    .sort()
+    .join("\n");
+  const [order, setOrder] = useState({ membership, ids: alphabeticalIds(repos) });
+  if (order.membership !== membership) setOrder({ membership, ids: alphabeticalIds(repos) });
+  const byId = new Map(repos.map((r) => [r.id, r]));
+  return order.ids.flatMap((id) => byId.get(id) ?? []);
+}
+
+function alphabeticalIds(repos: WorkspaceRepo[]): string[] {
+  return sortByName(repos, (r) => r.name).map((r) => r.id);
+}
+
 /** Editor for a workspace's peer member repos (add via Browse or drop, name, worktree base). */
 export function WorkspaceRepoEditor({ repos, onChange, home }: WorkspaceRepoEditorProps) {
   const [duplicateWarning, setDuplicateWarning] = useState<string | null>(null);
   const dropRef = useRef<HTMLDivElement>(null);
+  const displayedRepos = useAlphabeticalOrder(repos);
 
   /** Adds each folder not already in the workspace; whether it is a repo is checked on save. */
   const addPaths = (selected: string[]) => {
@@ -97,7 +115,7 @@ export function WorkspaceRepoEditor({ repos, onChange, home }: WorkspaceRepoEdit
         </p>
       )}
       <div className="flex flex-col gap-3">
-        {repos.map((r) => (
+        {displayedRepos.map((r) => (
           <div key={r.id} className="rounded-lg border border-border bg-bg-tertiary p-3 space-y-2">
             <div className="flex items-center gap-2">
               <input

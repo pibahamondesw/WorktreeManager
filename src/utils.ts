@@ -352,3 +352,9 @@ export function compareTaskPins(a: Task, b: Task): number {
   if (b.pinOrder === undefined) return -1;
   return a.pinOrder - b.pinOrder;
 }
+
+export function sortByName<T>(items: readonly T[], nameOf: (item: T) => string): T[] {
+  return [...items].sort((a, b) =>
+    nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true, sensitivity: "base" })
+  );
+}

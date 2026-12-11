@@ -15,6 +15,7 @@ import {
   normalizeTasks,
   redactLegacyBackup,
   setupWithSecret,
+  sortByName,
   setupWithoutSecret,
   workspacesWithSecrets,
   workspacesWithoutSecrets,
@@ -548,5 +549,19 @@ describe("task sections", () => {
     expect(startOfLocalDay(local.getTime(), 1)).toEqual(new Date(2026, 1, 2));
     expect(startOfLocalDay(local.getTime(), 7)).toEqual(new Date(2026, 1, 8));
     expect(startOfLocalDay(new Date(2026, 0, 31, 23).getTime(), 1)).toEqual(new Date(2026, 1, 1));
+  });
+});
+
+describe("sortByName", () => {
+  it("sorts case-insensitively with numeric segments in natural order, without mutating", () => {
+    const names = ["web", "API", "service10", "service2", "Billing"];
+    expect(sortByName(names, (name) => name)).toEqual([
+      "API",
+      "Billing",
+      "service2",
+      "service10",
+      "web",
+    ]);
+    expect(names[0]).toBe("web");
   });
 });
