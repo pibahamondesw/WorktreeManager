@@ -12,6 +12,7 @@ import { SCRIPT_SOURCE_LABELS, scriptSession } from "../../services/repoScripts"
 import type { SetupRetry } from "../../services/operations";
 import { CheckIcon, CloseIcon } from "../ui/Icons";
 import { ScriptOutput } from "./ScriptOutput";
+import { ChatQuote, scriptQuote } from "../chat/chatQuotes";
 
 const AUTO_DISMISS_MS = 5000;
 
@@ -25,9 +26,12 @@ const isScriptStage = (step: SetupStep) => step.stage === "script" || step.stage
 export function TaskSetupProgress({
   taskId,
   controls,
+  onQuote,
 }: {
   taskId: string;
   controls?: SetupControls;
+  /** Absent when no conversation's composer can take a quote of a script's output. */
+  onQuote?: (quote: ChatQuote) => void;
 }) {
   const setup = useSyncExternalStore(subscribeTaskSetup, () => getTaskSetup(taskId));
   const steps = setup?.repos.flatMap((repo) => repo.steps) ?? [];
@@ -88,6 +92,7 @@ export function TaskSetupProgress({
                     repo={repo}
                     step={step}
                     controls={controls}
+                    onQuote={onQuote}
                   />
                 ) : (
                   <li
@@ -150,11 +155,13 @@ function ScriptStep({
   repo,
   step,
   controls,
+  onQuote,
 }: {
   taskId: string;
   repo: RepoSetupState;
   step: SetupStep;
   controls?: SetupControls;
+  onQuote?: (quote: ChatQuote) => void;
 }) {
   const [showOutput, setShowOutput] = useState(step.status === "running");
   const [actionError, setActionError] = useState<string | null>(null);
@@ -198,7 +205,17 @@ function ScriptStep({
       {actionError && <p className="text-danger">{actionError}</p>}
       {showOutput && step.run !== undefined && (
         <div className="mt-1">
-          <ScriptOutput taskId={taskId} session={session} running={running} generation={step.run} />
+          <ScriptOutput
+            taskId={taskId}
+            session={session}
+            running={running}
+            generation={step.run}
+            onQuote={
+              onQuote &&
+              ((text) =>
+                onQuote(scriptQuote(text, `${repo.repoName} ${isSetup ? "setup" : "teardown"}`)))
+            }
+          />
         </div>
       )}
     </li>

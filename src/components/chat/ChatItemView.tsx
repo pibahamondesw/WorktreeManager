@@ -323,6 +323,11 @@ function SubagentLaunchCard({ item, launch }: { item: ChatItem; launch: Subagent
   );
 }
 
+const quotableCommand = (command: string) => ({
+  "data-quote-source": "command",
+  "data-quote-command": command,
+});
+
 function Activity({ item }: { item: ChatItem }) {
   const [open, setOpen] = useState(false);
   const [full, setFull] = useState(false);
@@ -331,7 +336,10 @@ function Activity({ item }: { item: ChatItem }) {
   const hasDetail =
     !!item.detail || item.detailLength !== undefined || (!!item.title && !!item.text);
   return (
-    <div className="rounded-lg border border-border bg-bg-secondary/40 text-xs">
+    <div
+      {...(item.kind === "command" && quotableCommand(label))}
+      className="rounded-lg border border-border bg-bg-secondary/40 text-xs"
+    >
       <button
         type="button"
         onClick={() => {
@@ -402,6 +410,7 @@ function ShellRow({ item, onStop }: { item: ChatItem; onStop?: (itemId: string) 
   const hasOutput = !!item.detail || item.detailLength !== undefined;
   return (
     <section
+      {...quotableCommand(item.text)}
       aria-label={`Command you ran: ${item.text}`}
       className="self-end w-[85%] rounded-lg border border-border bg-bg-tertiary/60 text-xs"
     >

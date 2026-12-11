@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChatQuote } from "./chatQuotes";
+import { QuoteLocation } from "./chatQuotes";
 import { textRanges } from "./chatFind";
 import { scrollTopShowing, Timeline } from "./useChatFind";
 import { RowSpan } from "../../hooks/useVirtualRows";
@@ -12,7 +12,7 @@ const highlightRegistry = () => (typeof CSS === "undefined" ? undefined : CSS.hi
 /** Where the quote's text renders in `row`, falling back to its first line when the whole text spans blocks. */
 export function quoteRange(row: Element, text: string) {
   const firstLine = text.split("\n")[0].trim();
-  const roots = [...row.querySelectorAll("[data-find-text]")];
+  const roots = [...row.querySelectorAll("[data-find-text], [data-quote-source]")];
   for (const candidate of [text, firstLine]) {
     for (const root of roots) {
       const [range] = textRanges(root, candidate);
@@ -27,17 +27,18 @@ export function useQuoteNavigation(
   timeline: Pick<Timeline, "scrollRef" | "scrollTo"> &
     RowSpan & { scrollToRow: (key: string) => void }
 ) {
-  const [target, setTarget] = useState<ChatQuote | null>(null);
+  const [target, setTarget] = useState<QuoteLocation | null>(null);
   const highlightTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const { scrollRef, scrollTo, scrollToRow, start, end } = timeline;
 
   useLayoutEffect(() => {
     if (!target) return;
+    const { rowKey } = target;
     const scroller = scrollRef.current!;
     const row = [...scroller.querySelectorAll<HTMLElement>("[data-row-key]")].find(
-      (element) => element.dataset.rowKey === target.itemId
+      (element) => element.dataset.rowKey === rowKey
     );
-    if (!row) return scrollToRow(target.itemId);
+    if (!row) return scrollToRow(rowKey);
     const range = quoteRange(row, target.text);
     const top = scrollTopShowing(scroller, range ?? row);
     if (top !== null) scrollTo(top);

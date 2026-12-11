@@ -87,6 +87,7 @@ function useXterm(
 ) {
   const [status, setStatus] = useState<SessionStatus>({ kind: "connecting" });
   const [error, setError] = useState<string | null>(null);
+  const [selection, setSelection] = useState("");
   const termRef = useRef<Terminal | null>(null);
   const attachRef = useRef<() => Promise<void>>(async () => undefined);
 
@@ -151,6 +152,7 @@ function useXterm(
     void attach();
 
     const input = term.onData((data) => void terminalWrite(taskId, session, data));
+    const selecting = term.onSelectionChange(() => setSelection(term.getSelection()));
     const followTheme = () => {
       term.options.theme = xtermThemeFromCss();
     };
@@ -172,6 +174,8 @@ function useXterm(
       window.removeEventListener(THEME_CHANGE_EVENT, followTheme);
       window.removeEventListener(TYPOGRAPHY_CHANGE_EVENT, followTypography);
       input.dispose();
+      selecting.dispose();
+      setSelection("");
       if (attachment !== null) void terminalDetach(taskId, session, attachment);
       term.dispose();
       termRef.current = null;
@@ -190,5 +194,7 @@ function useXterm(
     termRef.current?.focus();
   }, []);
 
-  return { status, error, restart, focus, paste };
+  const clearSelection = useCallback(() => termRef.current?.clearSelection(), []);
+
+  return { status, error, restart, focus, paste, selection, clearSelection };
 }

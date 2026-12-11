@@ -1,6 +1,7 @@
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef } from "react";
 import { useScriptSession } from "../../hooks/useTerminalSession";
+import { Button } from "../ui/Button";
 
 const ATTACH_RETRY_MS = 300;
 
@@ -13,14 +14,23 @@ export function ScriptOutput({
   session,
   running,
   generation,
+  onQuote,
 }: {
   taskId: string;
   session: string;
   running: boolean;
   generation: number;
+  /** Absent when no conversation's composer can take the quote. */
+  onQuote?: (text: string) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const { error, restart } = useScriptSession(containerRef, taskId, session, generation);
+  const { error, restart, selection, clearSelection } = useScriptSession(
+    containerRef,
+    taskId,
+    session,
+    generation
+  );
+  const quotable = selection.trim();
 
   useEffect(() => {
     if (!error || !running) return;
@@ -37,6 +47,19 @@ export function ScriptOutput({
       />
       {error && !running && (
         <p className="absolute inset-0 flex items-center justify-center text-text-muted">{error}</p>
+      )}
+      {onQuote && quotable && (
+        <Button
+          variant="secondary"
+          className="absolute top-2 right-2 h-7 px-2 text-xs shadow-lg"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            onQuote(quotable);
+            clearSelection();
+          }}
+        >
+          Quote in composer
+        </Button>
       )}
     </div>
   );
