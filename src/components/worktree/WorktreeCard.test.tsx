@@ -510,6 +510,25 @@ it("offers removing from the app when disk deletion fails", async () => {
   );
 });
 
+it("lists member repos alphabetically", () => {
+  const members = [
+    { ...task.members[0], repoId: "r2", repoName: "web", localPath: "/web", path: "/wt-web" },
+    ...task.members,
+  ];
+  render(
+    <Card
+      task={{ ...task, members }}
+      workspace={workspace}
+      vault={vault}
+      onDelete={vi.fn()}
+      repoSlugs={{}}
+    />
+  );
+  const api = screen.getByTitle("/wt");
+  const web = screen.getByTitle("/wt-web");
+  expect(api.compareDocumentPosition(web) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
 it.each([false, true])(
   "offers a native PR button without opening the task for multiRepo=%s",
   async (multiRepo) => {

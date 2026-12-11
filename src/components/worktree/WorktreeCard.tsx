@@ -27,7 +27,7 @@ import { TaskTags } from "./TaskTags";
 import { runTaskAction, TaskActionId } from "../../services/taskActions";
 import { groupTaskPrs } from "../../services/taskLinear";
 import { openCreatePr } from "../../services/pullRequest";
-import { startOfLocalDay, timeAgo } from "../../utils";
+import { sortByName, startOfLocalDay, timeAgo } from "../../utils";
 import { TerminalStatus } from "../../services/terminal";
 import {
   AgentActivity,
@@ -423,7 +423,7 @@ export const WorktreeCard = memo(function WorktreeCard({
               data-task-part={prs?.length ? "prs" : undefined}
               className="mt-2 flex flex-col gap-1 text-left pointer-events-none"
             >
-              {task.members.map((m) => {
+              {sortByName(task.members, (m) => m.repoName).map((m) => {
                 const memberPrs = byMember[m.repoId] ?? [];
                 return (
                   <div key={m.repoId} className="flex flex-wrap items-center gap-1.5 text-xs">

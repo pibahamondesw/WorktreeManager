@@ -297,6 +297,16 @@ it("toggles all repositories from the checklist header", async () => {
   expect(toggleAll).toBeChecked();
 });
 
+it("lists the checklist repositories alphabetically", async () => {
+  await renderNewIssueForm(vi.fn(), [
+    { id: "web", name: "web", localPath: "/web", worktreeBasePath: "/webtrees" },
+    ...workspace.repos,
+  ]);
+  const api = screen.getByLabelText("API");
+  const web = screen.getByLabelText("web");
+  expect(api.compareDocumentPosition(web) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
 it("prevents duplicate submissions and mode changes while issue creation is pending", async () => {
   const onCreated = vi.fn().mockResolvedValue({ data: task, warnings: [] });
   const service = await renderNewIssueForm(onCreated);
