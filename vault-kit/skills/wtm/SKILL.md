@@ -30,6 +30,7 @@ wtm task create --input task.json        # or --input - for stdin
 wtm task link-issue <id> --issue WOR-123
 wtm task chat <id> --agent claude --message @prompt.md [--name <n>] [--tab <tab>] [--with-template] [--wait] [--subagent]   # main tab if unused, else a new tab, or continue --tab (resumes its conversation, reopening it if closed)
 wtm task tabs <id>                       # open chat tabs: id, agent, conversation, launchedBy
+wtm task chat <id> --shell <cmd> [--tab <tab>]   # run a command in the tab's open chat (main by default) as !<cmd> in its composer; its agent reads the output with the next message
 wtm task tab-close <id> <tab>            # close a tab; its conversation stays in Conversations
 wtm task attention [--next|--previous]  # tasks needing attention with their reason; --next/--previous opens one in the app
 wtm task delete <id> --keep-worktrees|--delete-worktrees [--force] [--skip-teardown]

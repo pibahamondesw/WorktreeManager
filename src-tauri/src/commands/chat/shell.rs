@@ -29,7 +29,7 @@ const STOPPED: &str = "stopped";
 const STOPPED_RESULT: &str = "stopped by the user";
 const NO_EXIT_CODE_RESULT: &str = "ended without an exit code";
 
-/// A command's row as `wtm task shell` prints it.
+/// A command's row as `wtm task chat --shell` prints it.
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShellRun {

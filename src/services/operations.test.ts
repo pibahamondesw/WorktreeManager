@@ -1316,6 +1316,47 @@ describe("chat tabs", () => {
   });
 });
 
+describe("runTaskChatShell", () => {
+  const tabs = [
+    { id: "main", agent: "claude", conversationId: "c1" },
+    { id: "a1", agent: "codex", conversationId: null },
+  ];
+
+  it("runs the command in an open tab's chat and answers once it ends", async () => {
+    const { operations } = fixture([task]);
+    const run = { id: "s1", command: "ls", status: "completed", exitCode: 0, output: "a" };
+    vi.mocked(invoke).mockResolvedValueOnce(tabs).mockResolvedValueOnce(run);
+    expect(await operations.runTaskChatShell("t1", "ls", "a1")).toEqual({
+      taskId: "t1",
+      tab: "a1",
+      ...run,
+    });
+    expect(invoke).toHaveBeenLastCalledWith("chat_shell", {
+      taskId: "t1",
+      agent: "codex",
+      command: "ls",
+      tab: "a1",
+      wait: true,
+    });
+    vi.mocked(invoke).mockResolvedValueOnce(tabs).mockResolvedValueOnce(run);
+    await operations.runTaskChatShell("t1", "ls");
+    expect(invoke).toHaveBeenLastCalledWith("chat_shell", expect.objectContaining({ tab: "main" }));
+  });
+
+  it("refuses a tab that is not open and reports a chat that cannot run it", async () => {
+    const { operations } = fixture([task]);
+    vi.mocked(invoke).mockResolvedValueOnce(tabs);
+    await expect(operations.runTaskChatShell("t1", "ls", "b2")).rejects.toMatchObject({
+      code: "not_found",
+    });
+    vi.mocked(invoke).mockResolvedValueOnce(tabs).mockRejectedValueOnce("No chat session");
+    await expect(operations.runTaskChatShell("t1", "ls")).rejects.toMatchObject({
+      code: "chat_failed",
+      message: "No chat session",
+    });
+  });
+});
+
 describe("linkTaskIssue", () => {
   beforeEach(() => {
     vi.spyOn(LinearService.prototype, "getIssue").mockResolvedValue({

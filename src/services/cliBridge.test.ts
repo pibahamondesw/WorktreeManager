@@ -415,6 +415,21 @@ it("sends a task chat message as typed and rejects invalid chat requests", async
     data: { tab: "a1", closed: true },
   });
   expect(await call("task.tabs", { id: "t1", tab: "a1" })).toMatchObject({ ok: false });
+  invokeCommand
+    .mockResolvedValueOnce([{ id: "main", agent: "claude", conversationId: "c1" }])
+    .mockResolvedValueOnce({ id: "s1", command: "ls", status: "completed", exitCode: 0 });
+  expect(await call("task.chat", { id: "t1", shell: "ls" })).toMatchObject({
+    ok: true,
+    data: { tab: "main", command: "ls", exitCode: 0 },
+  });
+  invokeCommand
+    .mockResolvedValueOnce([{ id: "a1", agent: "codex", conversationId: "c1" }])
+    .mockResolvedValueOnce({ id: "s2", command: "pwd", status: "completed", exitCode: 0 });
+  expect(await call("task.chat", { id: "t1", shell: "pwd", tab: "a1" })).toMatchObject({
+    ok: true,
+    data: { tab: "a1" },
+  });
+  expect(await call("task.chat", { id: "t1", shell: " " })).toMatchObject({ ok: false });
   for (const params of [
     { id: "t1", agent: "cursor", message: "Hi" },
     { id: "t1", agent: "claude" },
