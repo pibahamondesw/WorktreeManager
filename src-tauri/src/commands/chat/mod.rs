@@ -16,6 +16,7 @@ mod codex_hooks;
 mod elicitation_tests;
 
 pub use codex::purge_stale_chat_images;
+pub use pastes::purge_stale_chat_pastes;
 mod conversations;
 mod detail;
 mod file_preview;
@@ -33,6 +34,7 @@ mod live;
 mod markdown;
 mod mcp;
 mod model;
+pub mod pastes;
 mod preferences;
 mod questions;
 mod reasoning;
@@ -1343,6 +1345,7 @@ fn prepare_launch<R: Runtime>(
     mut request: ChatRequest,
     handoff_from: Option<String>,
 ) -> Result<(Launch, Option<Handoff>), String> {
+    pastes::add_task_pastes_dir(app, &owner.task_id, &mut request.extra_dirs);
     if owner.origin != ChatOrigin::User {
         return Ok((adapter.chat_launch(request)?, None));
     }
@@ -1972,6 +1975,7 @@ pub async fn chat_close<R: Runtime>(
         subagents::forget_task(subagents::subagent_store(&app), &task_id);
         interrupted::forget_task(&app, &task_id);
         resume::forget_task(&app, &task_id);
+        pastes::forget_task(&app, &task_id);
     })
     .await
     .map_err(|e| format!("Task failed: {e}"))

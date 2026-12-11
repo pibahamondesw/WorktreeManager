@@ -896,6 +896,18 @@ fn turn_checkpoints_are_copied_to_the_new_claude_conversation() {
     fixture
         .apply("claude", "u2", HistoryAction::Conversation, None)
         .unwrap();
+    let pastes = fixture
+        .app
+        .path()
+        .app_data_dir()
+        .unwrap()
+        .join("chat-pastes/task");
+    let fork_argv = fixture.logged("argv.jsonl").pop().unwrap();
+    assert!(fork_argv
+        .as_array()
+        .unwrap()
+        .windows(2)
+        .any(|pair| pair == [json!("--add-dir"), json!(pastes)]));
     let fork = conversation_store(fixture.app.handle())
         .unwrap()
         .get("task", "claude", &fixture.repositories.folders[0])
