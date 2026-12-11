@@ -69,6 +69,7 @@ const dropFiles = async (paths: string[], position = { x: 0, y: 0 }) => {
 import { ChatPane } from "./ChatPane";
 import { FirstPromptContext } from "./firstPromptContext";
 import { describeAgent, loadAgentCatalog } from "../../services/agents";
+import { QuoteTarget, scriptQuote } from "./chatQuotes";
 import { AGENT_CATALOG } from "../../services/agents.fixture";
 import { resize } from "../../test/fakeObserveResize";
 import { layOutScroller, placeAt, positionOf } from "../../test/fakeLayout";
@@ -3159,7 +3160,81 @@ describe("Quotes", () => {
     expect(fireEvent.mouseDown(show)).toBe(false);
     emit(3, { type: "remove", id: "a" });
     expect(show).toBeDisabled();
-    expect(show.title).toBe("The quoted reply is no longer in the conversation");
+    expect(show.title).toBe("The quoted text is no longer in the conversation");
+  });
+
+  function serveItems(chatItems: unknown[]) {
+    mocks.invoke.mockImplementation((command: string) =>
+      Promise.resolve(command === "chat_open" ? snapshot({ items: chatItems }) : undefined)
+    );
+  }
+
+  it("quotes the output of a command the user ran, naming the command", async () => {
+    serveItems([{ id: "s", kind: "shell", text: "make test", detail: "error: boom", exitCode: 1 }]);
+    render(<ChatPane taskId="quote-10" agent="claude" folders={["/wt/a"]} />);
+    const box = await readyComposer();
+    await quoteFrom("error: boom", 0, 11);
+    expect(screen.getByRole("list", { name: "Quotes" })).toHaveTextContent(
+      "make test · error: boom"
+    );
+    expect(
+      screen.getByRole("button", { name: "Show “error: boom” in the conversation" })
+    ).toBeEnabled();
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() =>
+      expect(sentText()).toBe("From the output of `make test`:\n```\nerror: boom\n```")
+    );
+  });
+
+  it("quotes the output of the agent's command from its work group", async () => {
+    saveToolVisibility("all");
+    serveItems([
+      { id: "u", kind: "user", text: "Run the tests" },
+      {
+        id: "c",
+        kind: "command",
+        text: "",
+        title: "cargo test",
+        detail: "test result: FAILED",
+        status: "failed",
+      },
+    ]);
+    render(<ChatPane taskId="quote-11" agent="claude" folders={["/wt/a"]} />);
+    const box = await readyComposer();
+    fireEvent.click(screen.getByRole("button", { name: /Ran 1 command/ }));
+    fireEvent.click(screen.getByRole("button", { name: /cargo test/ }));
+    await quoteFrom("test result: FAILED", 13, 19);
+    expect(screen.getByRole("button", { name: "Show “FAILED” in the conversation" })).toBeEnabled();
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() =>
+      expect(sentText()).toBe("From the output of `cargo test`:\n```\nFAILED\n```")
+    );
+  });
+
+  it("offers its composer to quotes from outside the conversation while it is open", async () => {
+    let take: QuoteTarget | null = null;
+    const onQuoteTarget = vi.fn((target: QuoteTarget | null) => {
+      take = target;
+    });
+    const view = render(
+      <ChatPane
+        taskId="quote-12"
+        agent="claude"
+        folders={["/wt/a"]}
+        onQuoteTarget={onQuoteTarget}
+      />
+    );
+    const box = await readyComposer();
+    act(() => take!(scriptQuote("missing token", "api setup")));
+    const chips = screen.getByRole("list", { name: "Quotes" });
+    expect(chips).toHaveTextContent("api setup · missing token");
+    expect(within(chips).queryByRole("button", { name: /^Show/ })).not.toBeInTheDocument();
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() =>
+      expect(sentText()).toBe("From the output of the api setup script:\n```\nmissing token\n```")
+    );
+    view.unmount();
+    expect(take).toBeNull();
   });
 });
 

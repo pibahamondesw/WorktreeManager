@@ -2,9 +2,14 @@ import { RefObject, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "../ui/Button";
 
-interface QuotableSelection {
-  itemId: string;
+/** Text selected in a quotable part of a timeline row; `command` names the command whose output it is. */
+export interface TimelineSelection {
+  rowKey: string;
   text: string;
+  command?: string;
+}
+
+interface QuotableSelection extends TimelineSelection {
   top: number;
   left: number;
 }
@@ -21,21 +26,23 @@ function quotableSelection(
   const common = range.commonAncestorContainer;
   const element = common instanceof Element ? common : common.parentElement;
   const source = element?.closest<HTMLElement>("[data-quote-source]");
+  const rowKey = source?.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey;
   const text = selection.toString().trim();
-  if (!source || !section.contains(source) || !text) return null;
+  if (!source || !rowKey || !section.contains(source) || !text) return null;
   const rect = range.getBoundingClientRect();
   const view = scroller.getBoundingClientRect();
   if (rect.bottom < view.top || rect.top > view.bottom) return null;
   const above = rect.top - BUTTON_HEIGHT_PX;
   return {
-    itemId: source.dataset.quoteSource!,
+    rowKey,
     text,
+    command: source.dataset.quoteCommand,
     top: above >= 0 ? above : rect.bottom,
     left: rect.left + rect.width / 2,
   };
 }
 
-/** Offers to quote the text selected in one of the agent's replies. */
+/** Offers to quote the text selected in one of the agent's replies or a command's output. */
 export function QuoteSelectionButton({
   sectionRef,
   scrollRef,
@@ -43,7 +50,7 @@ export function QuoteSelectionButton({
 }: {
   sectionRef: RefObject<HTMLElement | null>;
   scrollRef: RefObject<HTMLElement | null>;
-  onQuote: (itemId: string, text: string) => void;
+  onQuote: (selection: TimelineSelection) => void;
 }) {
   const [selection, setSelection] = useState<QuotableSelection | null>(null);
 
@@ -66,7 +73,8 @@ export function QuoteSelectionButton({
       className="fixed z-50 h-7 -translate-x-1/2 px-2 text-xs shadow-lg"
       onMouseDown={(event) => event.preventDefault()}
       onClick={() => {
-        onQuote(selection.itemId, selection.text);
+        const { rowKey, text, command } = selection;
+        onQuote({ rowKey, text, command });
         document.getSelection()?.removeAllRanges();
         setSelection(null);
       }}

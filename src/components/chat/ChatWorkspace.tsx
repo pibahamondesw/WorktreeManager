@@ -6,6 +6,7 @@ import { AgentUpdateGate } from "./AgentUpdateGate";
 import { ComposerSeed } from "./Composer";
 import { SideChatPanel } from "./SideChatPanel";
 import { quotedReply } from "./sideChat";
+import { QuoteTarget } from "./chatQuotes";
 import { ChatTabBar, ChatTabView } from "./ChatTabBar";
 import { LaunchedByBar } from "./LaunchedByBar";
 import { SessionList } from "./SessionList";
@@ -42,6 +43,8 @@ interface ChatWorkspaceProps {
   /** The active tab runs another agent, so the task's chat agent follows it. */
   onAgentChange?: (agent: AgentId) => void;
   onSnooze?: (until: string) => Promise<void>;
+  /** Offers the active conversation's composer to quotes from outside it; null when none can take them. */
+  onQuoteTarget?: (take: QuoteTarget | null) => void;
 }
 
 /** The tab each task showed last, so coming back to a task shows it again. */
@@ -177,6 +180,7 @@ export function ChatWorkspace({
   onStatusChange,
   onAgentChange,
   onSnooze,
+  onQuoteTarget,
 }: ChatWorkspaceProps) {
   const { tabs, setTabs, error, titleOf, canRename, indicatorOf, reload, runningIn } = useChatTabs(
     taskId,
@@ -548,6 +552,7 @@ export function ChatWorkspace({
                 onAskAside={(question) => askAside(active, question)}
                 insertion={side?.source === active.id ? insertion : null}
                 onInserted={inserted}
+                onQuoteTarget={onQuoteTarget}
                 onQueuedEditChange={setEditingQueued}
                 onSnooze={onSnooze}
                 subagents={active.subagents}

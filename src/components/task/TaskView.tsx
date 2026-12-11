@@ -11,6 +11,7 @@ import { useShortcutActions } from "../../shortcuts/runtime";
 import { SessionStatus } from "../../hooks/useTerminalSession";
 import { AgentId, GitStatus, IssueLinearInfo, Task, TaskSurface } from "../../types";
 import { AgentActivity } from "../../services/agentActivity";
+import { QuoteTarget } from "../chat/chatQuotes";
 
 interface TaskViewProps {
   task: Task;
@@ -50,6 +51,11 @@ export function TaskView({
   const [sessionStatus, setSessionStatus] = useState<SessionStatus>({ kind: "connecting" });
   const [closeError, setCloseError] = useState<string | null>(null);
   const [closing, setClosing] = useState(false);
+  const [quoteTarget, setQuoteTarget] = useState<QuoteTarget | null>(null);
+  const offerQuoteTarget = useCallback(
+    (take: QuoteTarget | null) => setQuoteTarget(() => take),
+    []
+  );
 
   const stopSurface = () => sessionRegistry.stop(task.id, surface);
 
@@ -118,7 +124,11 @@ export function TaskView({
           />
         }
       />
-      <TaskSetupProgress taskId={task.id} controls={setupControls} />
+      <TaskSetupProgress
+        taskId={task.id}
+        controls={setupControls}
+        onQuote={quoteTarget ?? undefined}
+      />
       {closeError && (
         <p role="alert" className="px-4 py-2 text-sm text-danger">
           {closeError}
@@ -131,6 +141,7 @@ export function TaskView({
         onStatusChange={setSessionStatus}
         onChatAgentChange={followChatAgent}
         onSnooze={onSnooze}
+        onQuoteTarget={offerQuoteTarget}
       />
     </div>
   );
@@ -143,6 +154,7 @@ function TaskSurfaceView({
   onStatusChange,
   onChatAgentChange,
   onSnooze,
+  onQuoteTarget,
 }: {
   task: Task;
   surface: TaskSurface;
@@ -150,6 +162,7 @@ function TaskSurfaceView({
   onStatusChange: (status: SessionStatus) => void;
   onChatAgentChange: (agent: AgentId) => void;
   onSnooze?: TaskViewProps["onSnooze"];
+  onQuoteTarget: (take: QuoteTarget | null) => void;
 }) {
   switch (surface.kind) {
     case "editor":
@@ -185,6 +198,7 @@ function TaskSurfaceView({
           onStatusChange={onStatusChange}
           onAgentChange={onChatAgentChange}
           onSnooze={onSnooze}
+          onQuoteTarget={onQuoteTarget}
         />
       );
     default:

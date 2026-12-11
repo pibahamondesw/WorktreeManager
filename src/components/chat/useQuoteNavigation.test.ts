@@ -19,6 +19,12 @@ describe("quoteRange", () => {
     expect(quoteRange(row, "One plan.\n\nTwo steps.")?.toString()).toBe("One plan.");
   });
 
+  it("finds the quoted text in a command's output", () => {
+    const row = document.createElement("div");
+    row.innerHTML = `<div data-quote-source="command"><pre>test result: FAILED</pre></div>`;
+    expect(quoteRange(row, "FAILED")?.toString()).toBe("FAILED");
+  });
+
   it("finds nothing when the reply no longer has the text", () => {
     expect(quoteRange(rowWith("<p>Rewritten</p>"), "Original")).toBeNull();
   });

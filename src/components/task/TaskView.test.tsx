@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import type { invoke, InvokeArgs } from "@tauri-apps/api/core";
 
@@ -16,6 +16,11 @@ const mocks = vi.hoisted(() => ({
     dispose: vi.fn(),
     loadAddon: vi.fn(),
     onData: vi.fn(() => ({ dispose: vi.fn() })),
+    onSelectionChange: vi.fn<(listener: () => void) => { dispose: () => void }>(() => ({
+      dispose: vi.fn(),
+    })),
+    getSelection: vi.fn(() => ""),
+    clearSelection: vi.fn(),
     options: {} as Record<string, unknown>,
     cols: 80,
     rows: 24,
@@ -52,6 +57,12 @@ vi.mock("@xterm/addon-webgl", () => ({
 vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
 
 import { TaskView } from "./TaskView";
+import {
+  clearTaskSetup,
+  initializeTaskSetup,
+  planRepoSetup,
+  updateSetupStep,
+} from "../../services/taskSetup";
 import { Task } from "../../types";
 import { invokeWithAgentCatalog } from "../../services/agents.fixture";
 import { requestChatIntent } from "../../embedded/chatIntents";
@@ -111,6 +122,58 @@ function renderView(onBack = vi.fn(), onSwitchSurface = vi.fn()) {
 }
 
 describe("TaskView", () => {
+  it("quotes the selected output of a setup script in the chat composer", async () => {
+    mocks.invoke.mockImplementation(async (command) =>
+      command === "chat_open" ? IDLE_CHAT : undefined
+    );
+    initializeTaskSetup({ ...task, members: [{ repoId: "api", repoName: "API" }] } as Task, []);
+    planRepoSetup("t1", "api", ["script"], "worktreemanager");
+    updateSetupStep("t1", "api", "script", "running", []);
+    updateSetupStep("t1", "api", "script", "error", []);
+    render(
+      <TaskView
+        task={task}
+        surface={{ kind: "chat", agent: "claude" }}
+        sidebarCollapsed={false}
+        onExpandSidebar={vi.fn()}
+        onBack={vi.fn()}
+        onSwitchSurface={vi.fn()}
+      />
+    );
+    const box = await screen.findByRole("textbox", { name: "Message Claude Code" });
+    fireEvent.click(screen.getByRole("button", { name: "Output" }));
+    const selectionChanged = mocks.term.onSelectionChange.mock.calls.at(-1)![0];
+    mocks.term.getSelection.mockReturnValue("  Missing token\n");
+    act(selectionChanged);
+    fireEvent.click(screen.getByRole("button", { name: "Quote in composer" }));
+
+    expect(mocks.term.clearSelection).toHaveBeenCalled();
+    expect(screen.getByRole("list", { name: "Quotes" })).toHaveTextContent(
+      "API setup · Missing token"
+    );
+    await waitFor(() => expect(box).toHaveFocus());
+
+    act(selectionChanged);
+    expect(screen.getByRole("button", { name: "Quote in composer" })).toBeInTheDocument();
+    act(() => updateSetupStep("t1", "api", "script", "running", []));
+    expect(screen.queryByRole("button", { name: "Quote in composer" })).not.toBeInTheDocument();
+    clearTaskSetup("t1");
+  });
+
+  it("offers no quote of a script's output while no conversation can take it", async () => {
+    mocks.invoke.mockResolvedValue({ created: true, status: { kind: "running" }, replay: "" });
+    initializeTaskSetup({ ...task, members: [{ repoId: "api", repoName: "API" }] } as Task, []);
+    planRepoSetup("t1", "api", ["script"], "worktreemanager");
+    updateSetupStep("t1", "api", "script", "running", []);
+    updateSetupStep("t1", "api", "script", "error", []);
+    renderView();
+    fireEvent.click(screen.getByRole("button", { name: "Output" }));
+    mocks.term.getSelection.mockReturnValue("Missing token");
+    act(() => mocks.term.onSelectionChange.mock.calls.forEach(([listener]) => listener()));
+    expect(screen.queryByRole("button", { name: "Quote in composer" })).not.toBeInTheDocument();
+    clearTaskSetup("t1");
+  });
+
   it("snoozes from the active chat until its usage limit renews", async () => {
     const resetsAt = Math.floor(Date.now() / 1000) + 3600;
     mocks.invoke.mockImplementation(async (command) =>

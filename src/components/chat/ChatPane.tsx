@@ -19,8 +19,8 @@ import { withSubagentLaunches } from "./subagentLaunches";
 import { visibleRows } from "./toolVisibility";
 import { useToolVisibility } from "./toolVisibilityPreference";
 import { Composer, ComposerQuotes, ComposerSeed, QueuedMessageEdit } from "./Composer";
-import { ChatQuote, chatQuote } from "./chatQuotes";
-import { QuoteSelectionButton } from "./QuoteSelectionButton";
+import { ChatQuote, commandQuote, QuoteTarget, replyQuote } from "./chatQuotes";
+import { QuoteSelectionButton, TimelineSelection } from "./QuoteSelectionButton";
 import { useQuoteNavigation } from "./useQuoteNavigation";
 import { ApprovalActions } from "./ApprovalActions";
 import { ApprovalDraft } from "./approval";
@@ -84,6 +84,8 @@ interface ChatPaneProps {
   /** Added to the composer's draft, such as a side chat's reply; taken once. */
   insertion?: ComposerSeed | null;
   onInserted?: () => void;
+  /** Offers the composer to quotes from outside the conversation, such as a setup script's output; null when it leaves. */
+  onQuoteTarget?: (take: QuoteTarget | null) => void;
   onQueuedEditChange?: (editing: boolean) => void;
   onSnooze?: (until: string) => Promise<void>;
   /** The pane is a side chat, whose replies can be added to the main chat's draft. */
@@ -169,6 +171,7 @@ export function ChatPane({
   onAskAside,
   insertion,
   onInserted,
+  onQuoteTarget,
   onQueuedEditChange,
   onSnooze,
   aside,
@@ -361,14 +364,22 @@ export function ChatPane({
   const composerQuotes: ComposerQuotes = {
     items: quotes,
     change: setQuotes,
-    canShow: (quote) => rowKeys.includes(quote.itemId),
+    canShow: (quote) => !!quote.rowKey && rowKeys.includes(quote.rowKey),
     show: showQuote,
   };
-  const addQuote = (itemId: string, text: string) => {
-    const origin = mainItems.find((item) => item.id === itemId)?.origin;
-    const author = origin && describeAgent(origin, catalog).label;
-    setQuotes((current) => [...current, chatQuote(itemId, text, author)]);
+  const quoteOfSelection = ({ rowKey, text, command }: TimelineSelection) => {
+    if (command !== undefined) return commandQuote(rowKey, text, command);
+    const origin = mainItems.find((item) => item.id === rowKey)?.origin;
+    return replyQuote(rowKey, text, origin && describeAgent(origin, catalog).label);
   };
+  const addQuote = (selection: TimelineSelection) =>
+    setQuotes((current) => [...current, quoteOfSelection(selection)]);
+
+  useEffect(() => {
+    if (!onQuoteTarget || readOnly) return;
+    onQuoteTarget((quote) => setQuotes((current) => [...current, quote]));
+    return () => onQuoteTarget(null);
+  }, [onQuoteTarget, readOnly]);
 
   const run = useCallback(async (action: () => Promise<void>) => {
     setActionError(null);
@@ -578,7 +589,7 @@ export function ChatPane({
                   );
                   const content =
                     entry.kind === "item" && item.kind === "assistant" ? (
-                      <div data-quote-source={item.id} className="contents">
+                      <div data-quote-source="reply" className="contents">
                         {view}
                       </div>
                     ) : (

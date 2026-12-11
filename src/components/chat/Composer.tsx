@@ -20,7 +20,7 @@ import {
   sendsAsFile,
   withTextAttachments,
 } from "./composerPastes";
-import { ChatQuote, quoteExcerpt, withQuotes } from "./chatQuotes";
+import { ChatQuote, QuoteLocation, quoteExcerpt, quoteOrigin, withQuotes } from "./chatQuotes";
 import { MenuOption, OptionMenu } from "./OptionMenu";
 import { ComposerEditor, ComposerEditorHandle } from "./ComposerEditor";
 import {
@@ -97,12 +97,12 @@ export interface ComposerSeed {
   append?: boolean;
 }
 
-/** Quotes of the agent's replies, sent before the message. */
+/** Quotes of the agent's replies, command output and script output, sent before the message. */
 export interface ComposerQuotes {
   items: ChatQuote[];
   change: (update: (quotes: ChatQuote[]) => ChatQuote[]) => void;
   canShow: (quote: ChatQuote) => boolean;
-  show: (quote: ChatQuote) => void;
+  show: (location: QuoteLocation) => void;
 }
 
 interface ComposerProps {
@@ -261,6 +261,8 @@ export function Composer({
   const focus = (nextCaret?: number) =>
     requestAnimationFrame(() => editorRef.current?.focus(nextCaret));
 
+  const showQuote = ({ rowKey, text }: ChatQuote) =>
+    rowKey === undefined ? undefined : () => quotes.show({ rowKey, text });
   const quoteCount = quotes.items.length;
   const quoteCountRef = useRef(quoteCount);
   useEffect(() => {
@@ -636,7 +638,7 @@ export function Composer({
                   key={quote.id}
                   quote={quote}
                   canShow={quotes.canShow(quote)}
-                  onShow={() => quotes.show(quote)}
+                  onShow={showQuote(quote)}
                   onRemove={() =>
                     quotes.change((current) => current.filter((q) => q.id !== quote.id))
                   }
@@ -839,25 +841,42 @@ function QuoteChip({
 }: {
   quote: ChatQuote;
   canShow: boolean;
-  onShow: () => void;
+  /** Absent when the quote comes from outside the conversation. */
+  onShow?: () => void;
   onRemove: () => void;
 }) {
   const excerpt = quoteExcerpt(quote);
+  const origin = quoteOrigin(quote);
+  const content = (
+    <>
+      {origin && <span className="font-mono text-text-muted">{origin} · </span>}
+      {excerpt}
+    </>
+  );
+  const quoteClass = "min-w-0 max-w-80 truncate border-l-2 border-accent pl-1.5 text-left";
   return (
     <li className="flex min-w-0 max-w-full items-center gap-1 rounded-md border border-border pl-1.5 pr-1 py-1 text-xs text-text-secondary">
-      <button
-        type="button"
-        aria-label={`Show “${excerpt}” in the conversation`}
-        title={
-          canShow ? "Show in the conversation" : "The quoted reply is no longer in the conversation"
-        }
-        disabled={!canShow}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={onShow}
-        className="min-w-0 max-w-80 truncate border-l-2 border-accent pl-1.5 text-left enabled:cursor-pointer enabled:hover:text-text-primary"
-      >
-        {excerpt}
-      </button>
+      {onShow ? (
+        <button
+          type="button"
+          aria-label={`Show “${excerpt}” in the conversation`}
+          title={
+            canShow
+              ? "Show in the conversation"
+              : "The quoted text is no longer in the conversation"
+          }
+          disabled={!canShow}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={onShow}
+          className={`${quoteClass} enabled:cursor-pointer enabled:hover:text-text-primary`}
+        >
+          {content}
+        </button>
+      ) : (
+        <span title={`From the output of the ${origin} script`} className={quoteClass}>
+          {content}
+        </span>
+      )}
       <button
         type="button"
         aria-label={`Remove quote “${excerpt}”`}

@@ -30,7 +30,7 @@ const formatKilobytes = (bytes: number) => `${Math.round(bytes / 1024).toLocaleS
 export const describeTextAttachment = ({ lines, bytes }: TextAttachment) =>
   `Pasted text · ${lines.toLocaleString("en-US")} lines · ${formatKilobytes(bytes)}`;
 
-function fenceFor(text: string) {
+export function fenceFor(text: string) {
   const longestRun = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
   return "`".repeat(Math.max(3, longestRun + 1));
 }
