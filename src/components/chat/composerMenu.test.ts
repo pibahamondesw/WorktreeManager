@@ -188,10 +188,17 @@ describe("promptMemory", () => {
     promptMemory.remember("k", "b");
     promptMemory.remember("k", "a");
     expect(promptMemory.history("k")).toEqual(["b", "a"]);
-    promptMemory.saveDraft("k", "half");
-    expect(promptMemory.draft("k")).toBe("half");
-    promptMemory.saveDraft("k", "");
-    expect(promptMemory.draft("k")).toBe("");
+    const draft = { text: "half", images: [], pastes: [] };
+    promptMemory.saveDraft("k", draft);
+    expect(promptMemory.draft("k")).toBe(draft);
+    promptMemory.saveDraft("k", { text: "", images: [], pastes: [] });
+    expect(promptMemory.draft("k").text).toBe("");
+  });
+
+  it("keeps a draft that only has attachments", () => {
+    const pasted = { id: "p", text: "log", lines: 1, bytes: 3 };
+    promptMemory.saveDraft("attachments", { text: "", images: [], pastes: [pasted] });
+    expect(promptMemory.draft("attachments").pastes).toEqual([pasted]);
   });
 });
 

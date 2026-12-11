@@ -699,6 +699,35 @@ describe("ChatPane", () => {
     expect(screen.queryByRole("list", { name: "Attached text" })).not.toBeInTheDocument();
   });
 
+  it("keeps attached images and large pastes in the draft after switching tasks", async () => {
+    const view = render(<ChatPane taskId="draft-1" agent="claude" folders={["/wt/a"]} />);
+    const box = await readyComposer();
+    fireEvent.paste(box, {
+      clipboardData: { files: [new File(["hi"], "one.png", { type: "image/png" })] },
+    });
+    pasteText(box, largeLog);
+    await screen.findByRole("list", { name: "Attached images" });
+    view.rerender(<ChatPane taskId="draft-2" agent="claude" folders={["/wt/b"]} />);
+    await waitFor(() =>
+      expect(screen.queryByRole("list", { name: "Attached images" })).not.toBeInTheDocument()
+    );
+    view.rerender(<ChatPane taskId="draft-1" agent="claude" folders={["/wt/a"]} />);
+    const images = await screen.findByRole("list", { name: "Attached images" });
+    expect(within(images).getAllByRole("img")).toHaveLength(1);
+    expect(screen.getByRole("list", { name: "Attached text" })).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Message Claude Code" }), {
+      key: "Enter",
+    });
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("chat_send", {
+        taskId: "draft-1",
+        agent: "claude",
+        text: `Pasted text · 1,400 lines · 33 KB:\n\`\`\`\n${largeLog}\n\`\`\``,
+        images: [{ mediaType: "image/png", data: "aGk=" }],
+      })
+    );
+  });
+
   it("sends a text attachment alone instead of running it as a slash command", async () => {
     render(<ChatPane taskId="paste-2" agent="claude" folders={["/wt/a"]} />);
     const box = await readyComposer();

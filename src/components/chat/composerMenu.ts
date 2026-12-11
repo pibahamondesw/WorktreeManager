@@ -1,4 +1,6 @@
 import { ChatControls, CommandOption, effortsFor, ReviewTarget } from "../../services/chat";
+import { ImageAttachment } from "./composerImages";
+import { TextAttachment } from "./composerPastes";
 
 export type MenuTrigger =
   | { kind: "slash"; query: string; start: number }
@@ -174,7 +176,18 @@ export function localCommand(text: string, controls: ChatControls): LocalCommand
 }
 
 const history = new Map<string, string[]>();
-const drafts = new Map<string, string>();
+export interface ComposerDraft {
+  text: string;
+  images: ImageAttachment[];
+  pastes: TextAttachment[];
+}
+
+const EMPTY_DRAFT: ComposerDraft = { text: "", images: [], pastes: [] };
+
+const isEmptyDraft = (draft: ComposerDraft) =>
+  !draft.text && !draft.images.length && !draft.pastes.length;
+
+const drafts = new Map<string, ComposerDraft>();
 const HISTORY_LIMIT = 50;
 
 /** Sent prompts and unsent drafts per task agent, kept for the app session like the chat itself. */
@@ -184,9 +197,9 @@ export const promptMemory = {
     const previous = (history.get(key) ?? []).filter((entry) => entry !== text);
     history.set(key, [...previous, text].slice(-HISTORY_LIMIT));
   },
-  draft: (key: string) => drafts.get(key) ?? "",
-  saveDraft(key: string, text: string) {
-    if (text) drafts.set(key, text);
-    else drafts.delete(key);
+  draft: (key: string) => drafts.get(key) ?? EMPTY_DRAFT,
+  saveDraft(key: string, draft: ComposerDraft) {
+    if (isEmptyDraft(draft)) drafts.delete(key);
+    else drafts.set(key, draft);
   },
 };
