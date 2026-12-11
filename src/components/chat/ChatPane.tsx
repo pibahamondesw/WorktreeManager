@@ -51,6 +51,7 @@ import {
   ChatItem,
   ChatOpenIntent,
   ChatResponse,
+  chatSavePaste,
   ChatStatus,
   PendingRequest,
   HistoryAction,
@@ -693,6 +694,7 @@ export function ChatPane({
               quotes={composerQuotes}
               actions={{
                 send,
+                savePaste: (text) => chatSavePaste(taskId, text),
                 interrupt: session.interrupt,
                 configure: session.configure,
                 compact: session.compact,

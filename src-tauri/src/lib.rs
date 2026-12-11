@@ -39,6 +39,8 @@ pub fn run() {
                 )?;
             }
             std::thread::spawn(commands::chat::purge_stale_chat_images);
+            let handle = app.handle().clone();
+            std::thread::spawn(move || commands::chat::purge_stale_chat_pastes(handle));
             commands::chat::resume::start_resume_timer(app.handle().clone());
             let tokens = automation_tokens(&app.config().identifier);
             app.manage(circleci::CircleciToken(
@@ -170,6 +172,7 @@ pub fn run() {
                 commands::chat::hand_over::chat_hand_over,
                 commands::chat::hand_over::chat_await_reply,
                 commands::chat::chat_send,
+                commands::chat::pastes::chat_save_paste,
                 commands::chat::history::chat_rewind_preview,
                 commands::chat::history::chat_history,
                 commands::chat::changes::chat_changes,

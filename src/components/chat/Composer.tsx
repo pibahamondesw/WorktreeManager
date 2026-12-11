@@ -14,8 +14,10 @@ import {
   describeTextAttachment,
   isLargePaste,
   LARGE_PASTE_BYTES,
+  PASTE_FILE_BYTES,
   TextAttachment,
   textAttachment,
+  sendsAsFile,
   withTextAttachments,
 } from "./composerPastes";
 import { ChatQuote, quoteExcerpt, withQuotes } from "./chatQuotes";
@@ -64,6 +66,7 @@ type Picker = "agent" | "model" | "effort" | "mode" | "review";
 
 interface ComposerActions {
   send: (text: string, images: ChatImage[]) => Promise<void>;
+  savePaste: (text: string) => Promise<string>;
   interrupt: () => Promise<void>;
   configure: (setting: ChatSetting) => Promise<void>;
   compact: (instructions?: string) => Promise<void>;
@@ -433,8 +436,13 @@ export function Composer({
     quotes.change((current) => current.filter((quote) => !quoted.includes(quote)));
     update("");
     try {
+      const sentTexts = await Promise.all(
+        attachedTexts.map(async (paste) =>
+          sendsAsFile(paste) ? { ...paste, path: await actions.savePaste(paste.text) } : paste
+        )
+      );
       await actions.send(
-        withTextAttachments(withQuotes(message, quoted), attachedTexts),
+        withTextAttachments(withQuotes(message, quoted), sentTexts),
         attached.map(({ mediaType, data }) => ({ mediaType, data }))
       );
     } catch (e) {
@@ -579,7 +587,7 @@ export function Composer({
               {attachedTexts.map((paste) => (
                 <li
                   key={paste.id}
-                  title={`Pastes of ${LARGE_PASTE_BYTES / 1024} KB or more attach as text. ${shortcutLabel("chat.pasteInline")} pastes inline.`}
+                  title={`Pastes of ${LARGE_PASTE_BYTES / 1024} KB or more attach as text, sent as a file from ${PASTE_FILE_BYTES / 1024} KB. ${shortcutLabel("chat.pasteInline")} pastes inline.`}
                   className="flex items-center gap-1.5 rounded-md border border-border pl-2 pr-1 py-1 text-xs text-text-secondary"
                 >
                   {describeTextAttachment(paste)}
