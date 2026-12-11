@@ -275,6 +275,13 @@ fn render_turn(items: &[ChatItem]) -> String {
                 ),
             ),
             ItemKind::Error => tool_line(&mut text, format!("error: {}", first_line(&item.text))),
+            ItemKind::Shell => text.push_str(&format!(
+                "\n[User ran]\n`{}`{}\n",
+                first_line(&item.text),
+                item.exit_code
+                    .map(|code| format!(" (exit code {code})"))
+                    .unwrap_or_default()
+            )),
             ItemKind::Question => {
                 for question in &item.questions {
                     text.push_str(&format!(
@@ -472,6 +479,16 @@ mod tests {
         let (digest, _) = digest(&items);
         assert!(digest.contains("delegated to a subagent: Find the bug"));
         assert!(!digest.contains("cargo test"));
+    }
+
+    #[test]
+    fn the_digest_keeps_the_commands_the_user_ran() {
+        let mut failed = ChatItem::new("s1", ItemKind::Shell, "make test\nmore");
+        failed.exit_code = Some(2);
+        let stopped = ChatItem::new("s2", ItemKind::Shell, "sleep 60");
+        let (digest, _) = digest(&[user("u", "Run it"), failed, stopped]);
+        assert!(digest.contains("[User ran]\n`make test` (exit code 2)\n"));
+        assert!(digest.contains("[User ran]\n`sleep 60`</prior_conversation>"));
     }
 
     #[test]

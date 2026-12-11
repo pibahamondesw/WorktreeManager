@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use super::mcp;
 use super::model::*;
 use super::preferences::ModelSelection;
+use super::shell;
 use crate::commands::agents::permission::PendingDefault;
 
 const ASK_USER_TOOL: &str = "AskUserQuestion";
@@ -72,8 +73,9 @@ pub struct ClaudeProvider {
     background_work: bool,
     /// The Agent tool call that launched each subagent task, by task id.
     agent_calls: HashMap<String, String>,
-    /// Digest of the conversation this one continues, sent ahead of the first message.
-    handoff: Option<String>,
+    /// Sent ahead of the next message: the digest of the conversation this one continues, then
+    /// the commands the user ran.
+    context: Vec<String>,
     retrying: bool,
     compacting: bool,
     /// What the last notice said about MCP servers and plugins that didn't load.
@@ -87,20 +89,20 @@ struct QueuedMessage {
     command: bool,
     text: String,
     images: Vec<ChatImage>,
-    handoff: Option<String>,
+    context: Vec<String>,
     /// Waits while the user edits it, even when its turn comes.
     held: bool,
 }
 
 impl QueuedMessage {
-    fn new(id: &str, text: &str, images: &[ChatImage], handoff: Option<String>) -> Self {
+    fn new(id: &str, text: &str, images: &[ChatImage], context: Vec<String>) -> Self {
         let mut message = Self {
             item: ChatItem::new(id, ItemKind::User, ""),
             content: Value::Null,
             command: false,
             text: String::new(),
             images: images.to_vec(),
-            handoff,
+            context,
             held: false,
         };
         message.rewrite(text);
@@ -109,10 +111,9 @@ impl QueuedMessage {
 
     fn rewrite(&mut self, text: &str) {
         let content = user_content(text, &self.images);
-        self.content = match self.handoff.clone() {
-            Some(handoff) => with_context(handoff, content),
-            None => content,
-        };
+        self.content = self.context.iter().rev().fold(content, |content, context| {
+            with_context(context.clone(), content)
+        });
         self.item.text = user_display_text(text, self.images.len());
         self.command = text.starts_with('/');
         self.text = text.to_string();
@@ -200,7 +201,7 @@ impl ClaudeProvider {
             background_agents: false,
             background_work: false,
             agent_calls: HashMap::new(),
-            handoff: None,
+            context: Vec::new(),
             retrying: false,
             compacting: false,
             load_failures: String::new(),
@@ -213,7 +214,7 @@ impl ClaudeProvider {
     }
 
     pub fn continuing(mut self, handoff: Option<String>) -> Self {
-        self.handoff = handoff;
+        self.context.extend(handoff);
         self
     }
 
@@ -639,7 +640,7 @@ impl ClaudeProvider {
 
     fn message(&mut self, text: &str, images: &[ChatImage]) -> QueuedMessage {
         let message_id = uuid::Uuid::new_v4().to_string();
-        QueuedMessage::new(&message_id, text, images, self.handoff.take())
+        QueuedMessage::new(&message_id, text, images, std::mem::take(&mut self.context))
     }
 
     /// Runs the message after the steers already waiting, once Claude confirms it stopped.
@@ -1051,6 +1052,10 @@ impl ChatProvider for ClaudeProvider {
         self.request_interrupt(out);
     }
 
+    fn add_context(&mut self, context: String) {
+        self.context.push(context);
+    }
+
     /// Claude cannot add to a running turn: it is interrupted and the message runs once Claude
     /// confirms the turn ended.
     fn steer(&mut self, text: &str, out: &mut ProviderOutput) -> Result<(), String> {
@@ -1070,7 +1075,8 @@ impl ChatProvider for ClaudeProvider {
     }
 
     fn unqueue(&mut self, item_id: &str, out: &mut ProviderOutput) -> Result<(), String> {
-        self.take_queued(item_id)?;
+        let removed = self.take_queued(item_id)?;
+        self.context.splice(0..0, removed.context);
         out.event(ChatEvent::Remove { id: item_id.into() });
         Ok(())
     }
@@ -2016,7 +2022,7 @@ fn parse_transcript(text: &str, parent: Option<&str>) -> Vec<ChatItem> {
                             .as_str()
                             .is_some_and(|text| text.starts_with(STEER_TAG))
                     });
-                    for block in blocks {
+                    for (index, block) in blocks.iter().enumerate() {
                         match block["type"].as_str() {
                             Some("tool_result") => {
                                 if let (Some(task), Some(call)) =
@@ -2036,7 +2042,12 @@ fn parse_transcript(text: &str, parent: Option<&str>) -> Vec<ChatItem> {
                             }
                             Some("text") if parent.is_none() => {
                                 let text = block["text"].as_str().unwrap_or_default();
-                                if !text.starts_with('<') {
+                                let uuid = entry["uuid"].as_str().unwrap_or_default();
+                                if let Some(item) =
+                                    shell::from_context(format!("{uuid}-shell-{index}"), text)
+                                {
+                                    snapshot.apply(&ChatEvent::Upsert { item });
+                                } else if !text.starts_with('<') {
                                     let mut item = transcript_user_item(
                                         entry["uuid"].as_str().unwrap_or_default(),
                                         text,
@@ -2403,6 +2414,68 @@ mod tests {
         assert_eq!(content[0]["text"], "<ctx/>");
         assert_eq!(content[1]["type"], "image");
         assert_eq!(content.as_array().unwrap().len(), 2);
+    }
+
+    fn shell_row(command: &str) -> ChatItem {
+        let mut row = ChatItem::new("s", ItemKind::Shell, command)
+            .with_detail(Some("ok".into()))
+            .with_status("completed");
+        row.exit_code = Some(0);
+        row
+    }
+
+    #[test]
+    fn commands_the_user_ran_go_ahead_of_the_next_message_and_return_as_rows() {
+        let (provider, _) = started();
+        let mut provider = provider.continuing(Some("<prior_conversation/>".into()));
+        let (first, second) = (shell_row("ls"), shell_row("pwd"));
+        provider.add_context(shell::context(&first));
+        provider.add_context(shell::context(&second));
+        let mut out = ProviderOutput::default();
+        provider.send("why?", &[], &mut out).unwrap();
+        let content = written(&out)[0]["message"]["content"].clone();
+        let texts: Vec<&str> = content
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .collect();
+        assert_eq!(texts[0], "<prior_conversation/>");
+        assert!(shell::is_context(texts[1]) && texts[1].contains("\nls\n"));
+        assert!(shell::is_context(texts[2]) && texts[2].contains("\npwd\n"));
+        assert_eq!(texts[3], "why?");
+
+        let transcript = json!({ "type": "user", "uuid": "u1", "message": { "content": content } });
+        let history = parse_history(&transcript.to_string());
+        let kinds: Vec<(ItemKind, &str, &str)> = history
+            .iter()
+            .map(|item| (item.kind, item.id.as_str(), item.text.as_str()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (ItemKind::Shell, "u1-shell-1", "ls"),
+                (ItemKind::Shell, "u1-shell-2", "pwd"),
+                (ItemKind::User, "u1", "why?"),
+            ]
+        );
+        assert_eq!(history[0].exit_code, Some(0));
+    }
+
+    #[test]
+    fn a_removed_queued_message_leaves_the_commands_for_the_next() {
+        let (mut provider, _) = started();
+        provider
+            .send("go", &[], &mut ProviderOutput::default())
+            .unwrap();
+        let context = shell::context(&shell_row("ls"));
+        provider.add_context(context.clone());
+        let mut out = ProviderOutput::default();
+        provider.send("later", &[], &mut out).unwrap();
+        assert!(provider.context.is_empty());
+        let id = provider.queued[0].item.id.clone();
+        provider.unqueue(&id, &mut out).unwrap();
+        assert_eq!(provider.context, [context]);
     }
 
     #[test]

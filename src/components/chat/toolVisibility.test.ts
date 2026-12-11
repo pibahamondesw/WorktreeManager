@@ -147,3 +147,14 @@ it("keeps each turn's summary in zen", () => {
   ]);
   expect(rowIds(visibleRows(rows, "zen", false))).toEqual(["u", "r", "s"]);
 });
+
+it("keeps the commands the user ran out of work groups and shown at every level", () => {
+  const rows = chatEntries([
+    item("build", "command", { status: "completed" }),
+    item("mine", "shell", { status: "completed" }),
+    item("test", "command", { status: "completed" }),
+  ]);
+  expect(rowIds(rows)).toEqual(["build", "mine", "test"]);
+  for (const visibility of ["hideSuccessful", "hideAll", "zen"] as const)
+    expect(rowIds(visibleRows(rows, visibility, false))).toEqual(["mine"]);
+});

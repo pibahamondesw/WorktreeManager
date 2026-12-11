@@ -34,7 +34,7 @@ pub enum DetailView {
 pub(super) fn sent_on_demand(item: &ChatItem) -> bool {
     matches!(
         item.kind,
-        ItemKind::Command | ItemKind::Tool | ItemKind::FileChange
+        ItemKind::Command | ItemKind::Tool | ItemKind::FileChange | ItemKind::Shell
     )
 }
 
@@ -82,6 +82,7 @@ fn without_detail(item: &ChatItem) -> ChatItem {
         questions: item.questions.clone(),
         limit_resets_at: item.limit_resets_at,
         subagent_launch: item.subagent_launch.clone(),
+        exit_code: item.exit_code,
     }
 }
 

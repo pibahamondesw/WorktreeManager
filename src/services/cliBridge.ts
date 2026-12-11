@@ -427,6 +427,7 @@ export async function dispatchCliBridge(
         "withTemplate",
         "subagent",
         "parent",
+        "shell",
       ],
       "task.tabs": ["id"],
       "task.attention": ["direction"],
@@ -551,7 +552,14 @@ export async function dispatchCliBridge(
         result = await operations.linkTaskIssue(text(params.id), text(params.issue));
         break;
       case "task.chat":
-        result = await operations.openTaskChat(text(params.id), await taskChatInput(params));
+        result =
+          params.shell === undefined
+            ? await operations.openTaskChat(text(params.id), await taskChatInput(params))
+            : await operations.runTaskChatShell(
+                text(params.id),
+                text(params.shell),
+                params.tab === undefined ? undefined : text(params.tab)
+              );
         break;
       case "task.tabs":
         result = await operations.listTaskChatTabs(text(params.id));

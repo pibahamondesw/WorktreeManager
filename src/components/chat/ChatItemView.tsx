@@ -360,28 +360,93 @@ function Activity({ item }: { item: ChatItem }) {
               {item.text}
             </pre>
           )}
-          {item.detail !== undefined && item.detailLength !== undefined && (
-            <div className="flex items-center gap-2 text-text-muted">
-              <span>Showing the end of {formatSize(item.detailLength)} of output</span>
-              <Button variant="ghost" onClick={() => setFull(true)} className="h-6 px-2 text-xs">
-                Show full output
-              </Button>
-            </div>
-          )}
-          {item.detail === undefined && item.detailLength !== undefined && (
-            <span className="text-text-muted">Loading output…</span>
-          )}
-          {item.detail &&
-            (item.kind === "fileChange" ? (
-              <DiffText text={item.detail} />
-            ) : (
-              <pre className="font-mono text-text-secondary whitespace-pre-wrap select-text max-h-80 overflow-y-auto p-2 rounded-md bg-bg-secondary">
-                {item.detail}
-              </pre>
-            ))}
+          <ActivityOutput item={item} onShowFull={() => setFull(true)} />
         </div>
       )}
     </div>
+  );
+}
+
+function ActivityOutput({ item, onShowFull }: { item: ChatItem; onShowFull: () => void }) {
+  return (
+    <>
+      {item.detail !== undefined && item.detailLength !== undefined && (
+        <div className="flex items-center gap-2 text-text-muted">
+          <span>Showing the end of {formatSize(item.detailLength)} of output</span>
+          <Button variant="ghost" onClick={onShowFull} className="h-6 px-2 text-xs">
+            Show full output
+          </Button>
+        </div>
+      )}
+      {item.detail === undefined && item.detailLength !== undefined && (
+        <span className="text-text-muted">Loading output…</span>
+      )}
+      {item.detail &&
+        (item.kind === "fileChange" ? (
+          <DiffText text={item.detail} />
+        ) : (
+          <pre className="font-mono text-text-secondary whitespace-pre-wrap select-text max-h-80 overflow-y-auto p-2 rounded-md bg-bg-secondary">
+            {item.detail}
+          </pre>
+        ))}
+    </>
+  );
+}
+
+/** A command the user ran from the composer; its agent reads it with their next message. */
+function ShellRow({ item, onStop }: { item: ChatItem; onStop?: (itemId: string) => void }) {
+  const [open, setOpen] = useState(true);
+  const [full, setFull] = useState(false);
+  useExpandedDetail(item.id, open ? (full ? "full" : "tail") : null);
+  const running = item.status === "inProgress";
+  const hasOutput = !!item.detail || item.detailLength !== undefined;
+  return (
+    <section
+      aria-label={`Command you ran: ${item.text}`}
+      className="self-end w-[85%] rounded-lg border border-border bg-bg-tertiary/60 text-xs"
+    >
+      <div className="flex items-center gap-2 px-3 py-1.5">
+        <button
+          type="button"
+          onClick={() => {
+            setOpen(!open);
+            setFull(false);
+          }}
+          disabled={!hasOutput}
+          aria-expanded={open}
+          className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer disabled:cursor-default"
+        >
+          <span aria-hidden="true" className="font-mono text-text-muted">
+            !
+          </span>
+          <span className="flex-1 min-w-0 truncate font-mono text-text-primary select-text">
+            {item.text}
+          </span>
+          {item.exitCode !== undefined ? (
+            <span className={item.exitCode === 0 ? "text-text-muted" : "text-danger"}>
+              exit {item.exitCode}
+            </span>
+          ) : (
+            <StatusLabel status={item.status} />
+          )}
+          {hasOutput && (
+            <ChevronDownIcon
+              className={`opacity-50 transition-transform ${open ? "rotate-180" : ""}`}
+            />
+          )}
+        </button>
+        {running && onStop && (
+          <Button variant="ghost" onClick={() => onStop(item.id)} className="h-6 px-2 text-xs">
+            Stop command
+          </Button>
+        )}
+      </div>
+      {open && hasOutput && (
+        <div className="px-3 pb-2 flex flex-col gap-2">
+          <ActivityOutput item={item} onShowFull={() => setFull(true)} />
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -643,6 +708,7 @@ function ChatItemContent({
   historyDisabled,
   queue,
   editing,
+  onStopShell,
 }: {
   item: ChatItem;
   steps?: SubagentSteps;
@@ -651,6 +717,7 @@ function ChatItemContent({
   queue?: QueuedActions;
   /** The queued message is open in the composer. */
   editing?: boolean;
+  onStopShell?: (itemId: string) => void;
 }) {
   const preview = useMarkdownPreview();
   switch (item.kind) {
@@ -736,6 +803,8 @@ function ChatItemContent({
       return <QuestionCard item={item} />;
     case "turnSummary":
       return <TurnSummary item={item} />;
+    case "shell":
+      return <ShellRow item={item} onStop={onStopShell} />;
     case "command": {
       const launches = launchesOf(item);
       if (launches.length === 0) return <Activity item={item} />;

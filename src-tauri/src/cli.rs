@@ -33,6 +33,7 @@ task link-issue <id> --issue <identifier>
 task chat <id> --agent <id> --message <text|@file> [--model <m>] [--effort <e>]
           [--name <name>] [--tab <tab>] [--with-template] [--schema <file> --wait] [--wait]
           [--subagent]
+task chat <id> --shell <command> [--tab <tab>]
                                      Sends the message to the task's chat as you would
                                      type it: in a new conversation, named with --name
                                      (agents that cannot name one leave it unnamed), in
@@ -52,6 +53,12 @@ task chat <id> --agent <id> --message <text|@file> [--model <m>] [--effort <e>]
                                      --subagent, run from a task's chat, shows the new
                                      conversation there as a subagent and links it
                                      back to that chat.
+                                     --shell runs the command in the folder of the
+                                     tab's open chat (the main tab by default) as
+                                     typing !<command> in its composer does: the chat
+                                     shows it and its agent reads the command and its
+                                     output with the next message. Prints the exit
+                                     code and output once it ends.
 task tabs <id>                       The task's open chat tabs, in order: id, agent,
                                      conversation, the chat that launched it and the
                                      subagents it launched.
@@ -289,6 +296,12 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
                     json!(args.next().ok_or("--tab requires a tab ID")?),
                 );
             }
+            "--shell" if !params.contains_key("shell") => {
+                params.insert(
+                    "shell".into(),
+                    json!(args.next().ok_or("--shell requires a shell command")?),
+                );
+            }
             "--item" if !params.contains_key("item") => {
                 params.insert(
                     "item".into(),
@@ -359,6 +372,7 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
                 "withTemplate",
                 "subagent",
                 "parent",
+                "shell",
             ],
         ),
         "task.tabs" => (&["id"], false, &[]),
@@ -431,7 +445,14 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
             return Err("--definition takes current or original".into());
         }
     }
-    if method == "task.chat" {
+    if method == "task.chat" && params.contains_key("shell") {
+        if params
+            .keys()
+            .any(|key| !["id", "shell", "tab"].contains(&key.as_str()))
+        {
+            return Err("--shell takes only --tab".into());
+        }
+    } else if method == "task.chat" {
         if !params.contains_key("agent") || !params.contains_key("message") {
             return Err("Provide --agent and --message".into());
         }
@@ -1662,6 +1683,22 @@ mod tests {
         );
         assert!(parse(&args(&format!("{plain} --subagent --subagent"))).is_err());
         assert!(parse(&args("task get t1 --subagent")).is_err());
+    }
+
+    #[test]
+    fn task_chat_runs_a_shell_command_with_only_a_tab() {
+        assert_eq!(
+            Value::Object(
+                parse(&args("task chat t1 --shell pwd --tab t2"))
+                    .unwrap()
+                    .params
+            ),
+            json!({ "id": "t1", "shell": "pwd", "tab": "t2" })
+        );
+        assert!(parse(&args("task chat t1 --shell pwd")).is_ok());
+        assert!(parse(&args("task chat t1 --shell pwd --agent claude")).is_err());
+        assert!(parse(&args("task chat t1 --shell pwd --message hi")).is_err());
+        assert!(parse(&args("task chat t1 --shell")).is_err());
     }
 
     #[test]

@@ -44,7 +44,7 @@ import {
   seededMessage,
 } from "./firstPrompt";
 import { closeTaskSessions } from "./taskSessions";
-import { ChatTab, chatTabClose, chatTabs } from "./chat";
+import { ChatTab, chatShell, chatTabClose, chatTabs, MAIN_TAB } from "./chat";
 import { VaultAgent, VAULT_AGENT_LABELS } from "./vault";
 import {
   SETUP_STAGES,
@@ -1283,6 +1283,17 @@ export class Operations {
     if (!closing) throw new OperationError("not_found", `No chat tab ${tab} is open in this task.`);
     await chatTabClose(id, closing.agent, tab);
     return { taskId: id, tab, closed: true };
+  }
+
+  /** Runs a command in an open tab's chat as typing `!command` there does, once it ends. */
+  async runTaskChatShell(id: string, command: string, tab = MAIN_TAB) {
+    const open = await this.listTaskChatTabs(id);
+    const target = open.find((entry) => entry.id === tab);
+    if (!target) throw new OperationError("not_found", `No chat tab ${tab} is open in this task.`);
+    const run = await chatShell(id, target.agent, command, tab, true).catch((error: unknown) => {
+      throw new OperationError("chat_failed", String(error));
+    });
+    return { taskId: id, tab, ...run };
   }
 
   /** Appends an automation's entry to the task log once per key. */
