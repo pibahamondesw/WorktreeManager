@@ -29,6 +29,7 @@ import {
   withAsideCommand,
   menuTrigger,
   promptMemory,
+  ComposerDraft,
   REVIEW_CHOICES,
   matchSlashCommands,
 } from "./composerMenu";
@@ -99,12 +100,6 @@ export interface ComposerQuotes {
   show: (quote: ChatQuote) => void;
 }
 
-interface Draft {
-  text: string;
-  images: ImageAttachment[];
-  pastes: TextAttachment[];
-}
-
 interface ComposerProps {
   memoryKey: string;
   agent: AgentId;
@@ -151,19 +146,20 @@ export function Composer({
   const tone = agentPresentation(agent).tone;
   const editorRef = useRef<ComposerEditorHandle>(null);
   const sendingRef = useRef(false);
-  const [text, setText] = useState(() => promptMemory.draft(memoryKey));
+  const [savedDraft] = useState(() => promptMemory.draft(memoryKey));
+  const [text, setText] = useState(savedDraft.text);
   const [caret, setCaret] = useState(text.length);
   const [picker, setPicker] = useState<Picker | null>(null);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [active, setActive] = useState(0);
   const [files, setFiles] = useState<FileMatch[]>([]);
   const [recall, setRecall] = useState<number | null>(null);
-  const [images, setImages] = useState<ImageAttachment[]>([]);
-  const [pastes, setPastes] = useState<TextAttachment[]>([]);
+  const [images, setImages] = useState<ImageAttachment[]>(savedDraft.images);
+  const [pastes, setPastes] = useState<TextAttachment[]>(savedDraft.pastes);
   const pasteInlineRef = useRef(false);
   const editId = queuedEdit?.id ?? null;
   const [shownEditId, setShownEditId] = useState<string | null>(null);
-  const [setAside, setSetAside] = useState<Draft | null>(null);
+  const [setAside, setSetAside] = useState<ComposerDraft | null>(null);
   const [offeredSeedKey, setOfferedSeedKey] = useState<string | null>(null);
   if (seed && seed.key !== offeredSeedKey) {
     setOfferedSeedKey(seed.key);
@@ -205,8 +201,8 @@ export function Composer({
   const keepEditText = queuedEdit?.keepText;
   useEffect(() => {
     if (keepEditText) keepEditText(text);
-    else promptMemory.saveDraft(memoryKey, text);
-  }, [memoryKey, text, keepEditText]);
+    else promptMemory.saveDraft(memoryKey, { text, images, pastes });
+  }, [memoryKey, text, images, pastes, keepEditText]);
 
   useEffect(() => {
     if (editId) requestAnimationFrame(() => editorRef.current?.focus());
