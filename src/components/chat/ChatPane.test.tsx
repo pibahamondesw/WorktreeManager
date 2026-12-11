@@ -1371,6 +1371,74 @@ describe("ChatPane", () => {
     expect(await screen.findByRole("dialog", { name: "Claude Code MCP servers" })).toBeVisible();
   });
 
+  it("runs a command typed after ! in the chat folder instead of sending it", async () => {
+    render(<ChatPane taskId="shell-task" agent="claude" folders={["/wt/api", "/wt/web"]} />);
+    await screen.findByText("Fix the bug");
+    const box = screen.getByRole("textbox", { name: "Message Claude Code" });
+    typeInto(box, "!");
+    expect(screen.getByRole("button", { name: "Run command" })).toBeDisabled();
+    typeInto(box, " ! git status @src ");
+    expect(screen.getByText(/Shell command: runs in api/)).toBeVisible();
+    expect(screen.queryByRole("listbox", { name: "Files" })).not.toBeInTheDocument();
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("chat_shell", {
+        taskId: "shell-task",
+        agent: "claude",
+        command: "git status @src",
+        wait: false,
+      })
+    );
+    expect(composerText(box)).toBe("");
+    expect(mocks.invoke.mock.calls.some(([command]) => command === "chat_send")).toBe(false);
+
+    mocks.invoke.mockImplementation((command: string) =>
+      command === "chat_shell"
+        ? Promise.reject("This chat has no folder to run the command in")
+        : Promise.resolve(undefined)
+    );
+    typeInto(box, "!ls");
+    fireEvent.click(screen.getByRole("button", { name: "Run command" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This chat has no folder to run the command in"
+    );
+    expect(composerText(box)).toBe("!ls");
+  });
+
+  it("shows a command the user ran with its output and exit code, and stops it while it runs", async () => {
+    render(<ChatPane taskId="t1" agent="codex" folders={["/wt/a"]} />);
+    await screen.findByText("Fix the bug");
+    emit(3, {
+      type: "upsert",
+      item: { id: "s1", kind: "shell", text: "make test", status: "inProgress", detail: "1/2" },
+    });
+    const row = screen.getByRole("region", { name: "Command you ran: make test" });
+    expect(within(row).getByText("1/2")).toBeVisible();
+    fireEvent.click(within(row).getByRole("button", { name: "Stop command" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("chat_shell_stop", {
+        taskId: "t1",
+        agent: "codex",
+        itemId: "s1",
+      })
+    );
+    emit(3, {
+      type: "upsert",
+      item: {
+        id: "s1",
+        kind: "shell",
+        text: "make test",
+        status: "failed",
+        exitCode: 2,
+        detail: "1/2\nfailed",
+      },
+    });
+    expect(within(row).getByText("exit 2")).toHaveClass("text-danger");
+    expect(within(row).queryByRole("button", { name: "Stop command" })).not.toBeInTheDocument();
+    fireEvent.click(within(row).getByRole("button", { expanded: true }));
+    expect(within(row).queryByText(/failed/)).not.toBeInTheDocument();
+  });
+
   it("opens plan usage from /status and the context ring, updating with new limits", async () => {
     render(<ChatPane taskId="t1" agent="claude" folders={["/wt/a"]} />);
     await screen.findByText("Fix the bug");

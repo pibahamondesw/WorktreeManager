@@ -17,6 +17,8 @@ import {
   chatOpen,
   chatRespond,
   chatSend,
+  chatShell,
+  chatShellStop,
   chatSteerQueued,
   chatUnqueue,
   chatHoldQueued,
@@ -156,6 +158,16 @@ export function useChatSession(
     (text: string, images: ChatImage[]) => chatSend(taskId, agent, text, images, tab),
     [taskId, agent, tab]
   );
+  const runShell = useCallback(
+    async (command: string) => {
+      await chatShell(taskId, agent, command, tab);
+    },
+    [taskId, agent, tab]
+  );
+  const stopShell = useCallback(
+    (itemId: string) => chatShellStop(taskId, agent, itemId, tab),
+    [taskId, agent, tab]
+  );
   const refreshUsage = useCallback(
     () => chatRefreshUsage(taskId, agent, tab),
     [taskId, agent, tab]
@@ -210,6 +222,8 @@ export function useChatSession(
     startFresh,
     implementPlan,
     send,
+    runShell,
+    stopShell,
     interrupt,
     steerQueued,
     unqueue,

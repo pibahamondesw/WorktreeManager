@@ -23,7 +23,8 @@ type ChatItemKind =
   | "handoff"
   | "agent"
   | "question"
-  | "turnSummary";
+  | "turnSummary"
+  | "shell";
 
 export interface AskedQuestion {
   header: string;
@@ -57,6 +58,7 @@ export interface ChatItem {
   subagentLaunch?: SubagentLaunch;
   /** The subagents the pane places on this command, from its chat's record. */
   subagentLaunches?: SubagentLaunch[];
+  exitCode?: number;
 }
 
 /** A conversation running in a task's chat tab. */
@@ -463,6 +465,26 @@ export const chatSend = (
 
 export const chatSavePaste = (taskId: string, text: string) =>
   invoke<string>("chat_save_paste", { taskId, text });
+
+/** A command the user runs from the composer with `!`, as its row ends or, without `wait`, starts. */
+export interface ShellRun {
+  id: string;
+  command: string;
+  status: string;
+  exitCode?: number;
+  output?: string;
+}
+
+export const chatShell = (
+  taskId: string,
+  agent: AgentId,
+  command: string,
+  tab?: string,
+  wait = false
+) => invoke<ShellRun>("chat_shell", { taskId, agent, command, tab, wait });
+
+export const chatShellStop = (taskId: string, agent: AgentId, itemId: string, tab?: string) =>
+  invoke<void>("chat_shell_stop", { taskId, agent, itemId, tab });
 
 export type HistoryAction = "code" | "conversation" | "both";
 

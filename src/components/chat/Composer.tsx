@@ -67,6 +67,8 @@ type Picker = "agent" | "model" | "effort" | "mode" | "review";
 interface ComposerActions {
   send: (text: string, images: ChatImage[]) => Promise<void>;
   savePaste: (text: string) => Promise<string>;
+  /** Runs a shell command in the chat's folder; the agent reads it with the next message. */
+  runShell: (command: string) => Promise<void>;
   interrupt: () => Promise<void>;
   configure: (setting: ChatSetting) => Promise<void>;
   compact: (instructions?: string) => Promise<void>;
@@ -197,7 +199,12 @@ export function Composer({
   const attachedTexts = canAttachText ? pastes : [];
   const quoted = canAttachText ? quotes.items : [];
   const sendable = Boolean(text.trim() || attached.length || attachedTexts.length || quoted.length);
-  const trigger = picker || dismissed === text ? null : menuTrigger(text, caret);
+  const shellCommand =
+    queuedEdit || attached.length || attachedTexts.length || quoted.length
+      ? null
+      : shellCommandOf(text);
+  const trigger =
+    picker || dismissed === text || shellCommand !== null ? null : menuTrigger(text, caret);
   const mentionQuery = trigger?.kind === "mention" ? trigger.query : null;
   const foldersKey = folders.join("\n");
 
@@ -404,10 +411,28 @@ export function Composer({
   };
   const cancelEdit = () => queuedEdit && void finishEdit(queuedEdit, {});
 
+  const runShell = async (command: string) => {
+    if (!command || sendingRef.current) return;
+    sendingRef.current = true;
+    onError(null);
+    const draft = text;
+    promptMemory.remember(memoryKey, text.trim());
+    update("");
+    try {
+      await actions.runShell(command);
+    } catch (e) {
+      setText((current) => current || draft);
+      onError(String(e));
+    } finally {
+      sendingRef.current = false;
+    }
+  };
+
   const submit = async () => {
     if (queuedEdit) return saveEdit(false);
     const message = text.trim();
     if (!sendable || !ready) return;
+    if (shellCommand !== null) return runShell(shellCommand);
     const local =
       attached.length || attachedTexts.length || quoted.length
         ? null
@@ -537,7 +562,7 @@ export function Composer({
       ? `Starting ${agentLabel}…`
       : busy
         ? `${agentLabel} is working — messages you send now run after this turn${descriptor.capabilities.steer ? " unless you steer them" : ""} (Esc to stop)`
-        : `Message ${agentLabel} — / for commands, @ for files${canAttach ? ", paste images" : ""}`;
+        : `Message ${agentLabel} — / for commands, ! to run a shell command, @ for files${canAttach ? ", paste images" : ""}`;
 
   return (
     <div data-shortcut-context="chat" className="max-w-3xl mx-auto flex flex-col gap-1.5">
@@ -622,6 +647,12 @@ export function Composer({
           {queuedEdit && (
             <p className="px-3 pt-2 text-xs text-accent">
               Editing a queued message; it waits until you save it.
+            </p>
+          )}
+          {shellCommand !== null && (
+            <p className="px-3 pt-2 text-xs text-accent">
+              Shell command: runs in {folderName(folders[0])}, and {agentLabel} reads its output
+              with your next message.
             </p>
           )}
           <ComposerEditor
@@ -738,10 +769,10 @@ export function Composer({
                     <Button
                       type="button"
                       className="h-7 px-3 text-xs"
-                      disabled={!sendable || !ready}
+                      disabled={!sendable || !ready || shellCommand === ""}
                       onClick={() => void submit()}
                     >
-                      Send
+                      {shellCommand === null ? "Send" : "Run command"}
                     </Button>
                   )}
                 </>
@@ -753,6 +784,15 @@ export function Composer({
     </div>
   );
 }
+
+/** The command a draft starting with `!` runs, or null for a message. */
+function shellCommandOf(text: string): string | null {
+  const draft = text.trimStart();
+  return draft.startsWith("!") ? draft.slice(1).trim() : null;
+}
+
+const folderName = (folder?: string) =>
+  folder?.split(/[\\/]/).filter(Boolean).at(-1) ?? "the task's folder";
 
 const nothingFocused = () => !document.activeElement || document.activeElement === document.body;
 

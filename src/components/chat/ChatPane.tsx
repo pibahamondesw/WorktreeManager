@@ -380,7 +380,11 @@ export function ChatPane({
   }, []);
 
   const canSteer = descriptor.capabilities.steer;
-  const { steerQueued, unqueue, holdQueued, releaseQueued, changeHistory } = session;
+  const { steerQueued, unqueue, holdQueued, releaseQueued, changeHistory, stopShell } = session;
+  const stopShellRow = useCallback(
+    (itemId: string) => void run(() => stopShell(itemId)),
+    [run, stopShell]
+  );
   const [held, setHeld] = useState(() => openQueuedEdits.get(chatKey) ?? null);
   const editedId =
     held && items.some((item) => item.id === held.itemId && item.status === "queued")
@@ -567,6 +571,7 @@ export function ChatPane({
                           }
                           queue={!readOnly && item.status === "queued" ? queuedActions : undefined}
                           editing={item.id === editedId}
+                          onStopShell={readOnly ? undefined : stopShellRow}
                         />
                       )}
                     </ItemDetailContext.Provider>
@@ -695,6 +700,10 @@ export function ChatPane({
               actions={{
                 send,
                 savePaste: (text) => chatSavePaste(taskId, text),
+                runShell: (command) => {
+                  stickToBottom();
+                  return session.runShell(command);
+                },
                 interrupt: session.interrupt,
                 configure: session.configure,
                 compact: session.compact,

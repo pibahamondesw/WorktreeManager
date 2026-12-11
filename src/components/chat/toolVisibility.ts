@@ -18,6 +18,7 @@ const ALWAYS_SHOWN = new Set<ChatItem["kind"]>([
   "error",
   "handoff",
   "turnSummary",
+  "shell",
 ]);
 const REPLY_KINDS = new Set<ChatItem["kind"]>(["assistant", "review"]);
 
