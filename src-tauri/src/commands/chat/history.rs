@@ -22,7 +22,7 @@ fn history_item(
         return Err("The conversation changed; select the message again".into());
     }
     if snapshot.status != ChatStatus::Idle || !snapshot.pending.is_empty() || history_busy {
-        return Err("Wait for the agent to stop before changing history".into());
+        return Err("Wait for the agent and your commands to stop before changing history".into());
     }
     snapshot
         .item(item_id)
@@ -42,7 +42,8 @@ pub fn chat_rewind_preview(
 ) -> Result<checkpoints::RewindPreview, String> {
     registry.with_session(&task_id, &tabs::slot(&agent, tab.as_deref()), |session| {
         let state = session.shared.lock().unwrap();
-        let item = history_item(&state.snapshot, state.history_busy, generation, &item_id)?;
+        let busy = state.history_busy || !state.shells.is_empty();
+        let item = history_item(&state.snapshot, busy, generation, &item_id)?;
         state.turns.rewind_target(&item)?.preview()
     })
 }
@@ -90,7 +91,8 @@ pub async fn chat_history<R: Runtime>(
             .ok_or("No chat session for this task")?;
         (|| -> Result<_, String> {
             let mut state = session.shared.lock().unwrap();
-            let item = history_item(&state.snapshot, state.history_busy, generation, &item_id)?;
+            let busy = state.history_busy || !state.shells.is_empty();
+            let item = history_item(&state.snapshot, busy, generation, &item_id)?;
             let rewind = if action != HistoryAction::Conversation {
                 let rewind = state.turns.rewind_target(&item)?;
                 let token = confirmation
@@ -115,6 +117,7 @@ pub async fn chat_history<R: Runtime>(
                                 ChatStatus::Busy | ChatStatus::Starting
                             )
                             || peer.waiting()
+                            || !peer.shells.is_empty()
                         {
                             return Err(format!(
                                 "Stop {} on task {} before restoring shared files",

@@ -173,6 +173,8 @@ pub fn run() {
                 commands::chat::hand_over::chat_await_reply,
                 commands::chat::chat_send,
                 commands::chat::pastes::chat_save_paste,
+                commands::chat::shell::chat_shell,
+                commands::chat::shell::chat_shell_stop,
                 commands::chat::history::chat_rewind_preview,
                 commands::chat::history::chat_history,
                 commands::chat::changes::chat_changes,

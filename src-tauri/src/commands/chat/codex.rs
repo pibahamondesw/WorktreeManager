@@ -14,6 +14,7 @@ use super::codex_hooks;
 use super::files;
 use super::mcp;
 use super::model::*;
+use super::shell;
 use crate::commands::agents::permission::PendingDefault;
 
 const UNSUPPORTED: i64 = -32601;
@@ -130,6 +131,8 @@ pub struct CodexProvider {
     pinned: bool,
     /// Digest of the conversation this one continues, injected into every new thread.
     handoff: Option<String>,
+    /// The commands the user ran, sent ahead of their next message.
+    context: Vec<String>,
     /// Messages sent mid-turn, shown by a placeholder item until they run or steer the turn.
     queued: VecDeque<QueuedInput>,
     /// Steers Codex has yet to echo as user messages of the turn in progress.
@@ -171,6 +174,7 @@ impl CodexProvider {
             image_dir: chat_images_root().join(uuid::Uuid::new_v4().to_string()),
             pinned: false,
             handoff: None,
+            context: Vec::new(),
             next_id: 0,
             calls: HashMap::new(),
             requests: HashMap::new(),
@@ -273,6 +277,20 @@ impl CodexProvider {
             params.insert("outputSchema".into(), schema.clone());
         }
         params
+    }
+
+    fn take_context(&mut self) -> Vec<Value> {
+        self.context
+            .drain(..)
+            .map(|context| json!({ "type": "text", "text": context, "text_elements": [] }))
+            .collect()
+    }
+
+    /// Keeps the context of a message that never reached Codex for the next one.
+    fn restore_context(&mut self, parts: Vec<Value>) {
+        let texts = parts.iter().filter_map(|part| part["text"].as_str());
+        let restored: Vec<String> = texts.map(String::from).collect();
+        self.context.splice(0..0, restored);
     }
 
     fn user_input(&self, text: &str, image_paths: &[PathBuf]) -> Vec<Value> {
@@ -1439,7 +1457,7 @@ impl ChatProvider for CodexProvider {
             .iter()
             .map(|image| save_image(&self.image_dir, image))
             .collect::<Result<Vec<_>, _>>()?;
-        let input = self.user_input(text, &image_paths);
+        let input = [self.take_context(), self.user_input(text, &image_paths)].concat();
         self.drop_async_questions(out);
         if self.busy {
             let id = format!("queued-{}", uuid::Uuid::new_v4());
@@ -1463,8 +1481,13 @@ impl ChatProvider for CodexProvider {
         if !self.busy {
             return self.send(text, &[], out);
         }
-        let input = self.user_input(text, &[]);
-        self.steer_input(input, out)
+        let context = self.take_context();
+        let input = [context.clone(), self.user_input(text, &[])].concat();
+        let steered = self.steer_input(input, out);
+        if steered.is_err() {
+            self.restore_context(context);
+        }
+        steered
     }
 
     fn steer_queued(&mut self, item_id: &str, out: &mut ProviderOutput) -> Result<(), String> {
@@ -1480,7 +1503,8 @@ impl ChatProvider for CodexProvider {
 
     fn unqueue(&mut self, item_id: &str, out: &mut ProviderOutput) -> Result<(), String> {
         let index = self.queued_index(item_id)?;
-        self.queued.remove(index);
+        let removed = self.queued.remove(index).unwrap();
+        self.restore_context(queued_context(&removed.action));
         out.event(ChatEvent::Remove { id: item_id.into() });
         Ok(())
     }
@@ -1506,7 +1530,12 @@ impl ChatProvider for CodexProvider {
             return Err(STARTING_TURN.into());
         }
         if let Some(text) = &edit.text {
-            let input = self.user_input(text, &self.queued[index].image_paths);
+            let context = queued_context(&self.queued[index].action);
+            let input = [
+                context,
+                self.user_input(text, &self.queued[index].image_paths),
+            ]
+            .concat();
             let queued = &mut self.queued[index];
             queued.item.text = user_display_text(text, queued.image_paths.len());
             queued.action = QueuedAction::Message(input);
@@ -1520,6 +1549,10 @@ impl ChatProvider for CodexProvider {
             self.steer_queued(item_id, out)?;
         }
         Ok(())
+    }
+
+    fn add_context(&mut self, context: String) {
+        self.context.push(context);
     }
 
     fn interrupt(&mut self, out: &mut ProviderOutput) {
@@ -2034,7 +2067,9 @@ pub(crate) fn thread_items(thread: &Value) -> Vec<ChatItem> {
         .flatten()
         .flat_map(|turn| {
             let items = turn["items"].as_array().into_iter().flatten();
-            items.filter_map(map_item).chain(interrupted_marker(turn))
+            items
+                .flat_map(|item| shell_rows(item).into_iter().chain(map_item(item)))
+                .chain(interrupted_marker(turn))
         })
         .collect()
 }
@@ -2073,6 +2108,37 @@ fn command_activity(item: &Value) -> Option<CommandActivity> {
     }
 }
 
+fn is_context(part: &Value) -> bool {
+    part["text"].as_str().is_some_and(shell::is_context)
+}
+
+/// The commands the user ran that a queued message carries, kept when it is edited.
+fn queued_context(action: &QueuedAction) -> Vec<Value> {
+    let QueuedAction::Message(input) = action else {
+        return Vec::new();
+    };
+    input
+        .iter()
+        .filter(|part| is_context(part))
+        .cloned()
+        .collect()
+}
+
+/// The rows of the commands the user ran that a message carried.
+fn shell_rows(item: &Value) -> Vec<ChatItem> {
+    let id = item["id"].as_str().unwrap_or_default();
+    item["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter(|_| item["type"] == "userMessage")
+        .filter_map(|(index, part)| {
+            shell::from_context(format!("{id}-shell-{index}"), part["text"].as_str()?)
+        })
+        .collect()
+}
+
 pub(super) fn map_item(item: &Value) -> Option<ChatItem> {
     let id = item["id"].as_str()?;
     let text = |key: &str| item[key].as_str().unwrap_or_default().to_string();
@@ -2082,6 +2148,7 @@ pub(super) fn map_item(item: &Value) -> Option<ChatItem> {
                 .as_array()
                 .into_iter()
                 .flatten()
+                .filter(|part| !is_context(part))
                 .filter_map(|part| part["text"].as_str())
                 .collect::<Vec<_>>()
                 .join("\n");
@@ -2812,6 +2879,85 @@ mod tests {
             (marker.id.as_str(), marker.text.as_str()),
             ("interrupted-t1", INTERRUPTED_NOTICE)
         );
+    }
+
+    fn shell_context(command: &str) -> String {
+        let mut row = ChatItem::new("s", ItemKind::Shell, command)
+            .with_detail(Some("ok".into()))
+            .with_status("completed");
+        row.exit_code = Some(0);
+        shell::context(&row)
+    }
+
+    #[test]
+    fn commands_the_user_ran_go_ahead_of_the_next_message_and_return_as_rows() {
+        let (mut provider, _) = resumed();
+        provider.add_context(shell_context("ls"));
+        let mut out = ProviderOutput::default();
+        provider.send("why?", &[], &mut out).unwrap();
+        let input = request(&out, "turn/start")["params"]["input"].clone();
+        assert!(is_context(&input[0]));
+        assert_eq!(input[1]["text"], "why?");
+
+        let message = json!({ "type": "userMessage", "id": "u1", "content": input });
+        assert_eq!(map_item(&message).unwrap().text, "why?");
+        let items = thread_items(&json!({ "turns": [{ "id": "t1", "items": [message] }] }));
+        let rows: Vec<(ItemKind, &str, &str)> = items
+            .iter()
+            .map(|item| (item.kind, item.id.as_str(), item.text.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (ItemKind::Shell, "u1-shell-0", "ls"),
+                (ItemKind::User, "u1", "why?")
+            ]
+        );
+    }
+
+    #[test]
+    fn queued_and_steered_messages_carry_the_commands_the_user_ran() {
+        let (mut provider, mut snapshot) = busy();
+        provider.add_context(shell_context("ls"));
+        let id = queue(&mut provider, &mut snapshot, "later");
+        let edit = QueuedEdit {
+            text: Some("edited".into()),
+            steer: false,
+        };
+        provider
+            .release_queued(&id, &edit, &mut ProviderOutput::default())
+            .unwrap();
+        assert!(matches!(
+            &provider.queued[0].action,
+            QueuedAction::Message(input) if is_context(&input[0]) && input[1]["text"] == "edited"
+        ));
+        assert!(queued_context(&QueuedAction::Compact).is_empty());
+
+        provider.add_context(shell_context("pwd"));
+        let mut out = ProviderOutput::default();
+        provider.steer("now", &mut out).unwrap();
+        let steer = &request(&out, "turn/steer")["params"]["input"];
+        assert!(is_context(&steer[0]));
+        assert_eq!(steer[1]["text"], "now");
+    }
+
+    #[test]
+    fn a_message_that_never_reaches_codex_leaves_the_commands_for_the_next() {
+        let (mut provider, _) = resumed();
+        provider
+            .send("go", &[], &mut ProviderOutput::default())
+            .unwrap();
+        provider.add_context(shell_context("ls"));
+        assert!(provider
+            .steer("now", &mut ProviderOutput::default())
+            .is_err());
+        assert_eq!(provider.context, [shell_context("ls")]);
+        let mut out = ProviderOutput::default();
+        provider.send("later", &[], &mut out).unwrap();
+        assert!(provider.context.is_empty());
+        let id = provider.queued[0].item.id.clone();
+        provider.unqueue(&id, &mut out).unwrap();
+        assert_eq!(provider.context, [shell_context("ls")]);
     }
 
     fn busy() -> (CodexProvider, ChatSnapshot) {

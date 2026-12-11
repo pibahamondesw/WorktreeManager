@@ -40,6 +40,7 @@ mod questions;
 mod reasoning;
 pub mod resume;
 mod sessions;
+pub mod shell;
 #[cfg(test)]
 mod snapshot_budget_tests;
 mod subagents;
@@ -210,6 +211,10 @@ struct Shared {
     /// When the last turn ended, by wall clock so a sleeping Mac still counts toward cache expiry.
     idle_since: Option<SystemTime>,
     idle_compacting: bool,
+    /// Commands the user ran that the agent reads with their next message.
+    shell_context: Vec<String>,
+    /// The user's commands still running, by row id.
+    shells: HashMap<String, OwnedProcess>,
 }
 
 type Notify = Arc<dyn Fn(ChatActivity) + Send + Sync>;
@@ -249,6 +254,8 @@ impl Shared {
             questions: None,
             idle_since: None,
             idle_compacting: false,
+            shell_context: Vec::new(),
+            shells: HashMap::new(),
         }
     }
 
@@ -807,6 +814,7 @@ impl ChatSession {
         if state.history_busy || state.snapshot.status != ChatStatus::Busy {
             return Ok(false);
         }
+        state.hand_shell_context(text);
         let mut out = ProviderOutput::default();
         state.provider.steer(text, &mut out)?;
         state.commit(out, &*self.remember, &self.notify);
@@ -814,6 +822,7 @@ impl ChatSession {
     }
 
     fn deliver(&self, state: &mut Shared, text: &str, images: &[ChatImage]) -> Result<(), String> {
+        state.hand_shell_context(text);
         let mut out = ProviderOutput::default();
         state.provider.send(text, images, &mut out)?;
         state.commit(out, &*self.remember, &self.notify);
@@ -910,7 +919,7 @@ impl ChatSession {
     }
 
     fn terminate(&self) {
-        {
+        let shells = {
             let mut state = self.shared.lock().unwrap();
             let mut out = ProviderOutput::default();
             state.provider.shutdown("session closed", &mut out);
@@ -931,7 +940,9 @@ impl ChatSession {
             ) {
                 snapshot.apply(&event);
             }
-        }
+            std::mem::take(&mut state.shells)
+        };
+        drop(shells);
         if let Some(mut process) = self.process.lock().unwrap().take() {
             process.terminate();
         }
@@ -2059,6 +2070,7 @@ pub(crate) mod tests {
             Ok(())
         }
         fn interrupt(&mut self, _: &mut ProviderOutput) {}
+        fn add_context(&mut self, _: String) {}
         fn configure(&mut self, _: &ChatSetting, _: &mut ProviderOutput) -> Result<(), String> {
             Ok(())
         }

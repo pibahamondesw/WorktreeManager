@@ -49,6 +49,8 @@ pub enum ItemKind {
     Question,
     /// What a finished turn took: its `duration_ms` and `cost_usd`.
     TurnSummary,
+    /// A command the user ran from the composer; the agent reads it with their next message.
+    Shell,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -98,6 +100,8 @@ pub struct ChatItem {
     /// The chat a `wtm task chat --subagent` command started.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subagent_launch: Option<SubagentLaunch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
 }
 
 /// A chat another task's agent runs for this conversation, as `wtm task chat --subagent` prints it.
@@ -156,6 +160,7 @@ impl ChatItem {
             questions: Vec::new(),
             limit_resets_at: None,
             subagent_launch: None,
+            exit_code: None,
         }
     }
 
@@ -884,6 +889,9 @@ pub trait ChatProvider: Send {
         out: &mut ProviderOutput,
     ) -> Result<(), String>;
     fn interrupt(&mut self, out: &mut ProviderOutput);
+    /// Context the user gathered for their next message, such as a command they ran; the agent
+    /// receives it ahead of that message.
+    fn add_context(&mut self, context: String);
     /// Redirects the turn in progress with `text` at once, as the agent steers.
     fn steer(&mut self, text: &str, out: &mut ProviderOutput) -> Result<(), String> {
         self.send(text, &[], out)
