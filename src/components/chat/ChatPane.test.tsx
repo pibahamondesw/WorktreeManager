@@ -685,7 +685,9 @@ describe("ChatPane", () => {
     expect(within(chips).getAllByRole("listitem")[0]).toHaveTextContent(
       "Pasted text · 1,400 lines · 33 KB"
     );
-    expect(within(chips).getAllByRole("listitem")[0].title).toContain("32 KB or more");
+    expect(within(chips).getAllByRole("listitem")[0].title).toContain(
+      "32 KB or more attach as text, sent as a file from 256 KB"
+    );
     fireEvent.click(screen.getAllByRole("button", { name: /^Remove Pasted text/ })[0]);
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() =>
@@ -755,6 +757,50 @@ describe("ChatPane", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     expect(await screen.findByRole("alert")).toHaveTextContent("agent is gone");
     expect(screen.getByRole("list", { name: "Attached text" })).toBeInTheDocument();
+  });
+
+  it("sends pastes of 256 KB or more as a saved file the agent reads in parts", async () => {
+    const hugeLog = "error: something failed\n".repeat(11000);
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "chat_open") return Promise.resolve(snapshot());
+      if (command === "chat_save_paste") return Promise.resolve("/data/chat-pastes/paste-4/a.txt");
+      return Promise.resolve(undefined);
+    });
+    render(<ChatPane taskId="paste-4" agent="claude" folders={["/wt/a"]} />);
+    const box = await readyComposer();
+    pasteText(box, hugeLog);
+    pasteText(box, largeLog);
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("chat_send", {
+        taskId: "paste-4",
+        agent: "claude",
+        text:
+          "Pasted text · 11,000 lines · 258 KB, saved as a file to read in parts: " +
+          "`/data/chat-pastes/paste-4/a.txt`\n\n" +
+          `Pasted text · 1,400 lines · 33 KB:\n\`\`\`\n${largeLog}\n\`\`\``,
+        images: [],
+      })
+    );
+    expect(mocks.invoke).toHaveBeenCalledWith("chat_save_paste", {
+      taskId: "paste-4",
+      text: hugeLog,
+    });
+  });
+
+  it("keeps the draft when saving a large paste fails", async () => {
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "chat_open") return Promise.resolve(snapshot());
+      if (command === "chat_save_paste") return Promise.reject("disk full");
+      return Promise.resolve(undefined);
+    });
+    render(<ChatPane taskId="paste-5" agent="claude" folders={["/wt/a"]} />);
+    const box = await readyComposer();
+    pasteText(box, "error: something failed\n".repeat(11000));
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByRole("alert")).toHaveTextContent("disk full");
+    expect(screen.getByRole("list", { name: "Attached text" })).toBeInTheDocument();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("chat_send", expect.anything());
   });
 
   it("pastes the clipboard inline with Command-Shift-V on macOS", async () => {

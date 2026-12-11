@@ -1,4 +1,5 @@
 export const LARGE_PASTE_BYTES = 32 * 1024;
+export const PASTE_FILE_BYTES = 256 * 1024;
 
 export interface TextAttachment {
   id: string;
@@ -6,6 +7,12 @@ export interface TextAttachment {
   lines: number;
   bytes: number;
 }
+
+export interface SentTextAttachment extends TextAttachment {
+  path?: string;
+}
+
+export const sendsAsFile = ({ bytes }: TextAttachment) => bytes >= PASTE_FILE_BYTES;
 
 const byteLength = (text: string) => new TextEncoder().encode(text).length;
 
@@ -33,5 +40,11 @@ const quotedAttachment = (attachment: TextAttachment) => {
   return `${describeTextAttachment(attachment)}:\n${fence}\n${attachment.text}\n${fence}`;
 };
 
-export const withTextAttachments = (message: string, attachments: TextAttachment[]) =>
-  [message, ...attachments.map(quotedAttachment)].filter(Boolean).join("\n\n");
+const savedAttachment = (attachment: TextAttachment, path: string) =>
+  `${describeTextAttachment(attachment)}, saved as a file to read in parts: \`${path}\``;
+
+const sentAttachment = ({ path, ...attachment }: SentTextAttachment) =>
+  path ? savedAttachment(attachment, path) : quotedAttachment(attachment);
+
+export const withTextAttachments = (message: string, attachments: SentTextAttachment[]) =>
+  [message, ...attachments.map(sentAttachment)].filter(Boolean).join("\n\n");

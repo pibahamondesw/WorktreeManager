@@ -461,6 +461,9 @@ export const chatSend = (
   tab?: string
 ) => invoke<void>("chat_send", { taskId, agent, text, images, tab });
 
+export const chatSavePaste = (taskId: string, text: string) =>
+  invoke<string>("chat_save_paste", { taskId, text });
+
 export type HistoryAction = "code" | "conversation" | "both";
 
 export interface RewindPreview {
