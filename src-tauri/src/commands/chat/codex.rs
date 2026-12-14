@@ -516,6 +516,7 @@ impl CodexProvider {
         let mut params = self.turn_overrides();
         params.insert("threadId".into(), json!(self.thread_id));
         params.insert("input".into(), json!(input));
+        params.insert("summary".into(), json!("auto"));
         self.call(out, Call::Turn, "turn/start", Value::Object(params));
         out.starts_turn = true;
         self.busy = true;
@@ -2823,6 +2824,7 @@ mod tests {
         let turn = &written(&out)[0];
         assert_eq!(turn["method"], "turn/start");
         assert_eq!(turn["params"]["input"][0]["text"], "edit");
+        assert_eq!(turn["params"]["summary"], "auto");
         let mut out = ProviderOutput::default();
         provider.send("again", &[], &mut out).unwrap();
         assert!(out.writes.is_empty());
