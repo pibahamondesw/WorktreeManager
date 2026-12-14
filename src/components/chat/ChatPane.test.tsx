@@ -677,50 +677,74 @@ describe("ChatPane", () => {
   };
   const largeLog = "error: something failed\n".repeat(1400);
 
-  const attachPreviewableImage = async (taskId: string) => {
-    render(<ChatPane taskId={taskId} agent="claude" folders={["/wt/a"]} />);
-    const box = await readyComposer();
-    typeInto(box, "Look at this");
-    fireEvent.paste(box, {
-      clipboardData: { files: [new File(["hi"], "one.png", { type: "image/png" })] },
+  describe("attached image preview", () => {
+    class LoadedImage {
+      naturalWidth = 400;
+      naturalHeight = 200;
+      onload: (() => void) | null = null;
+      set src(_: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+    beforeEach(() => {
+      vi.stubGlobal("Image", LoadedImage);
+      Object.assign(HTMLElement.prototype, { setPointerCapture: () => {} });
     });
-    const thumbnails = await screen.findByRole("list", { name: "Attached images" });
-    await waitFor(() => expect(within(thumbnails).getAllByRole("img")).toHaveLength(1));
-    box.focus();
-    fireEvent.click(screen.getByRole("button", { name: "Preview one.png" }));
-    const viewer = screen.getByRole("dialog", { name: "Preview of one.png" });
-    expect(within(viewer).getByRole("img", { name: "one.png" })).toBeInTheDocument();
-    expect(viewer).toHaveFocus();
-    return { box, viewer };
-  };
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      delete (HTMLElement.prototype as Partial<HTMLElement>).setPointerCapture;
+    });
 
-  it("previews an attached image and closes with Escape without touching the draft", async () => {
-    const { box, viewer } = await attachPreviewableImage("preview-1");
-    fireEvent.keyDown(viewer, { key: "Escape" });
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(box).toHaveFocus();
-    expect(composerText(box)).toBe("Look at this");
-    expect(screen.getByRole("list", { name: "Attached images" })).toBeInTheDocument();
-  });
+    const openPreview = async (taskId: string) => {
+      render(<ChatPane taskId={taskId} agent="claude" folders={["/wt/a"]} />);
+      const box = await readyComposer();
+      typeInto(box, "Look at this");
+      fireEvent.paste(box, {
+        clipboardData: { files: [new File(["hi"], "one.png", { type: "image/png" })] },
+      });
+      const thumbnails = await screen.findByRole("list", { name: "Attached images" });
+      await waitFor(() => expect(within(thumbnails).getAllByRole("img")).toHaveLength(1));
+      box.focus();
+      fireEvent.click(screen.getByRole("button", { name: "Preview one.png" }));
+      const viewer = await screen.findByRole("dialog", { name: "Preview of one.png" });
+      expect(within(viewer).getByRole("img", { name: "one.png" })).toBeInTheDocument();
+      expect(viewer).toHaveFocus();
+      return { box, viewer };
+    };
 
-  it("closes the image preview on a click outside the image, not on the image", async () => {
-    const { box, viewer } = await attachPreviewableImage("preview-2");
-    const image = within(viewer).getByRole("img", { name: "one.png" });
-    fireEvent.mouseDown(image);
-    fireEvent.click(image);
-    fireEvent.mouseDown(image);
-    fireEvent.click(viewer);
-    expect(viewer).toBeInTheDocument();
-    fireEvent.mouseDown(viewer);
-    fireEvent.click(viewer);
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(box).toHaveFocus();
-  });
+    it("closes with Escape and returns focus to the untouched draft", async () => {
+      const { box, viewer } = await openPreview("preview-1");
+      fireEvent.keyDown(viewer, { key: "Escape" });
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(box).toHaveFocus();
+      expect(composerText(box)).toBe("Look at this");
+      expect(screen.getByRole("list", { name: "Attached images" })).toBeInTheDocument();
+    });
 
-  it("closes the image preview with its close button", async () => {
-    await attachPreviewableImage("preview-3");
-    fireEvent.click(screen.getByRole("button", { name: "Close image preview" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    it("zooms the image from its natural size", async () => {
+      const { viewer } = await openPreview("preview-2");
+      fireEvent.click(within(viewer).getByRole("button", { name: "Actual size" }));
+      expect(within(viewer).getByRole("status")).toHaveTextContent("100%");
+      fireEvent.click(within(viewer).getByRole("button", { name: "Zoom in" }));
+      expect(within(viewer).getByRole("status")).toHaveTextContent("125%");
+    });
+
+    it("closes on a click outside the image, not when a drag starts on the image", async () => {
+      const { box, viewer } = await openPreview("preview-3");
+      fireEvent.pointerDown(within(viewer).getByRole("img", { name: "one.png" }), { button: 0 });
+      fireEvent.pointerUp(viewer);
+      expect(viewer).toBeInTheDocument();
+      fireEvent.pointerDown(viewer, { button: 0 });
+      fireEvent.pointerUp(viewer);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(box).toHaveFocus();
+    });
+
+    it("closes with its close button", async () => {
+      await openPreview("preview-4");
+      fireEvent.click(screen.getByRole("button", { name: "Close image preview" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
   });
 
   it("attaches pastes of 32 KB or more as removable text and sends them after the message", async () => {
