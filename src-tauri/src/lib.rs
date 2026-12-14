@@ -38,7 +38,10 @@ pub fn run() {
                         .build(),
                 )?;
             }
-            std::thread::spawn(commands::chat::purge_stale_chat_images);
+            if let Ok(app_data) = app.path().app_data_dir() {
+                commands::chat::sent_images::set_root(&app_data);
+            }
+            std::thread::spawn(commands::chat::sent_images::purge_stale);
             let handle = app.handle().clone();
             std::thread::spawn(move || commands::chat::purge_stale_chat_pastes(handle));
             commands::chat::resume::start_resume_timer(app.handle().clone());

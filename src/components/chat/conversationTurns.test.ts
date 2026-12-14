@@ -32,6 +32,14 @@ describe("conversationTurns", () => {
     expect(conversationTurns(sent)[0].prompt).toBe("See WOR-1 Fix");
   });
 
+  it("names messages that only sent images", () => {
+    const imageRows = chatEntries([
+      { id: "u1", kind: "user", text: "", images: ["/a.png"] },
+      { id: "u2", kind: "user", text: "", images: ["/a.png", "/b.png"] },
+    ] as ChatItem[]);
+    expect(conversationTurns(imageRows).map((turn) => turn.prompt)).toEqual(["Image", "2 images"]);
+  });
+
   it("finds the turn holding a row", () => {
     const turns = conversationTurns(rows);
     expect(turnAt(turns, 0)).toBe(-1);

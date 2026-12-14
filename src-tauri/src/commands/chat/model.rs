@@ -3,6 +3,7 @@
 //! a pane attaching later gets the same state the live stream produced.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -102,6 +103,9 @@ pub struct ChatItem {
     pub subagent_launch: Option<SubagentLaunch>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
+    /// Saved copies of the images a user message sent.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
 }
 
 /// A chat another task's agent runs for this conversation, as `wtm task chat --subagent` prints it.
@@ -161,6 +165,7 @@ impl ChatItem {
             limit_resets_at: None,
             subagent_launch: None,
             exit_code: None,
+            images: Vec::new(),
         }
     }
 
@@ -189,6 +194,14 @@ impl ChatItem {
     /// Marks where a turn was stopped before it finished.
     pub fn interrupted(id: impl Into<String>) -> Self {
         Self::new(id, ItemKind::Notice, INTERRUPTED_NOTICE)
+    }
+
+    pub fn with_images(mut self, images: &[PathBuf]) -> Self {
+        self.images = images
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        self
     }
 
     pub fn with_status(mut self, status: impl Into<String>) -> Self {

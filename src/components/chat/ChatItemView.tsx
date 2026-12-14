@@ -19,6 +19,7 @@ import { MarkdownLink } from "./MarkdownLink";
 import { isReferenceUrl, withoutReferenceContext } from "./composerReferences";
 import { MarkdownCodeBlock } from "./MarkdownCodeBlock";
 import { HistoryMenu } from "./HistoryMenu";
+import { SentImages } from "./SentImages";
 import { PlanCard, ReferencedDocuments } from "./MarkdownPreviewCard";
 import { useMarkdownPreview } from "./markdownPreviewContext";
 import { isPlanItem, isWindowsPathLink } from "./markdownDocument";
@@ -736,9 +737,10 @@ function ChatItemContent({
       return (
         <div className="group relative self-end max-w-[85%]">
           <div
-            className={`chat-user-message rounded-lg bg-bg-tertiary px-3 py-2${queued ? " opacity-60" : ""}${editing ? " ring-1 ring-accent" : ""}`}
+            className={`chat-user-message flex flex-col gap-2 rounded-lg bg-bg-tertiary px-3 py-2${queued ? " opacity-60" : ""}${editing ? " ring-1 ring-accent" : ""}`}
           >
-            <MarkdownText text={withoutReferenceContext(item.text)} />
+            {item.images?.length ? <SentImages paths={item.images} /> : null}
+            {item.text && <MarkdownText text={withoutReferenceContext(item.text)} />}
           </div>
           <MessageQueueState item={item} queue={queue} editing={editing} />
           {onHistory && !queued && (

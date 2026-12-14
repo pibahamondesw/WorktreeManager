@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use super::model::{ChatItem, ItemKind};
+use super::model::{user_display_text, ChatItem, ItemKind};
 
 const MAX_CHAIN: usize = 8;
 const MAX_DIGEST_CHARS: usize = 60_000;
@@ -223,7 +223,8 @@ fn render_turn(items: &[ChatItem]) -> String {
         let speaker = product(item.origin.as_deref().unwrap_or_default());
         match item.kind {
             ItemKind::User => {
-                text.push_str(&format!("\n[User]\n{}\n", clip(&item.text, MAX_TEXT_CHARS)))
+                let message = user_display_text(&item.text, item.images.len());
+                text.push_str(&format!("\n[User]\n{}\n", clip(&message, MAX_TEXT_CHARS)))
             }
             ItemKind::Assistant if !item.text.trim().is_empty() => text.push_str(&format!(
                 "\n[{speaker}]\n{}\n",

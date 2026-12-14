@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use super::mcp;
 use super::model::*;
 use super::preferences::ModelSelection;
+use super::sent_images;
 use super::shell;
 use crate::commands::agents::permission::PendingDefault;
 
@@ -89,6 +90,7 @@ struct QueuedMessage {
     command: bool,
     text: String,
     images: Vec<ChatImage>,
+    saved_images: Vec<PathBuf>,
     context: Vec<String>,
     /// Waits while the user edits it, even when its turn comes.
     held: bool,
@@ -96,12 +98,14 @@ struct QueuedMessage {
 
 impl QueuedMessage {
     fn new(id: &str, text: &str, images: &[ChatImage], context: Vec<String>) -> Self {
+        let saved_images = sent_images::store_all(images);
         let mut message = Self {
-            item: ChatItem::new(id, ItemKind::User, ""),
+            item: ChatItem::new(id, ItemKind::User, "").with_images(&saved_images),
             content: Value::Null,
             command: false,
             text: String::new(),
             images: images.to_vec(),
+            saved_images,
             context,
             held: false,
         };
@@ -114,7 +118,8 @@ impl QueuedMessage {
         self.content = self.context.iter().rev().fold(content, |content, context| {
             with_context(context.clone(), content)
         });
-        self.item.text = user_display_text(text, self.images.len());
+        let unsaved = self.images.len() - self.saved_images.len();
+        self.item.text = user_display_text(text, unsaved);
         self.command = text.starts_with('/');
         self.text = text.to_string();
     }
@@ -2061,6 +2066,10 @@ fn parse_transcript(text: &str, parent: Option<&str>) -> Vec<ChatItem> {
                             _ => {}
                         }
                     }
+                    if parent.is_none() {
+                        let uuid = entry["uuid"].as_str().unwrap_or_default();
+                        attach_transcript_images(&mut snapshot, uuid, blocks);
+                    }
                 }
                 _ => {}
             },
@@ -2137,6 +2146,33 @@ fn finish_notified_agent(
     if let Some(item) = finished {
         snapshot.apply(&ChatEvent::Upsert { item });
     }
+}
+
+/// The transcript keeps each image a user message sent, so a purged copy is saved again.
+fn attach_transcript_images(snapshot: &mut ChatSnapshot, id: &str, blocks: &[Value]) {
+    let images: Vec<ChatImage> = blocks
+        .iter()
+        .filter(|block| block["type"] == "image")
+        .map(|block| ChatImage {
+            media_type: block["source"]["media_type"]
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+            data: block["source"]["data"].as_str().unwrap_or_default().into(),
+        })
+        .collect();
+    if images.is_empty() {
+        return;
+    }
+    let saved = sent_images::store_all(&images);
+    let item = snapshot
+        .item(id)
+        .filter(|item| item.kind == ItemKind::User)
+        .cloned()
+        .unwrap_or_else(|| ChatItem::new(id, ItemKind::User, ""));
+    let text = user_display_text(&item.text, images.len() - saved.len());
+    let item = ChatItem { text, ..item }.with_images(&saved);
+    snapshot.apply(&ChatEvent::Upsert { item });
 }
 
 /// A user message, or the note Claude Code leaves where a turn was interrupted.
@@ -3058,6 +3094,78 @@ mod tests {
                 { "type": "text", "text": "what is this?" },
             ])
         );
+        let mut snapshot = ChatSnapshot::new(0);
+        for event in &out.events {
+            snapshot.apply(event);
+        }
+        let user = snapshot
+            .items
+            .iter()
+            .find(|item| item.kind == ItemKind::User)
+            .unwrap();
+        assert_eq!(user.text, "what is this?");
+        assert_eq!(user.images.len(), 1);
+        assert_eq!(std::fs::read(&user.images[0]).unwrap(), b"hi");
+    }
+
+    #[test]
+    fn a_message_whose_images_cannot_be_saved_counts_them() {
+        let (mut provider, _) = started();
+        let mut out = ProviderOutput::default();
+        let image = ChatImage {
+            media_type: "image/svg+xml".into(),
+            data: "aGk=".into(),
+        };
+        provider.send("what is this?", &[image], &mut out).unwrap();
+        let mut snapshot = ChatSnapshot::new(0);
+        for event in &out.events {
+            snapshot.apply(event);
+        }
+        let user = snapshot
+            .items
+            .iter()
+            .find(|item| item.kind == ItemKind::User)
+            .unwrap();
+        assert_eq!(user.text, "what is this?\n[1 image]");
+        assert!(user.images.is_empty());
+    }
+
+    #[test]
+    fn transcript_messages_show_the_images_they_sent() {
+        let image = |media_type: &str| json!({ "type": "image", "source": { "type": "base64", "media_type": media_type, "data": "aGk=" } });
+        let entry = |uuid: &str, content: Value| {
+            json!({ "type": "user", "uuid": uuid, "message": { "role": "user", "content": content } })
+                .to_string()
+        };
+        let transcript = [
+            entry(
+                "u1",
+                json!([image("image/png"), { "type": "text", "text": "what is this?" }]),
+            ),
+            entry("u2", json!([image("image/png")])),
+            entry(
+                "u3",
+                json!([image("image/svg+xml"), { "type": "text", "text": "and this?" }]),
+            ),
+            entry("u4", json!([{ "type": "text", "text": "no images" }])),
+        ]
+        .join("\n");
+
+        let items = parse_transcript(&transcript, None);
+        let shown: Vec<_> = items
+            .iter()
+            .map(|item| (item.id.as_str(), item.text.as_str(), item.images.len()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("u1", "what is this?", 1),
+                ("u2", "", 1),
+                ("u3", "and this?\n[1 image]", 0),
+                ("u4", "no images", 0),
+            ]
+        );
+        assert_eq!(std::fs::read(&items[0].images[0]).unwrap(), b"hi");
     }
 
     #[test]

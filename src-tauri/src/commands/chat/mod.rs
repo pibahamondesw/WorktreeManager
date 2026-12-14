@@ -15,7 +15,6 @@ mod codex_hooks;
 #[cfg(test)]
 mod elicitation_tests;
 
-pub use codex::purge_stale_chat_images;
 pub use pastes::purge_stale_chat_pastes;
 mod conversations;
 mod detail;
@@ -39,6 +38,7 @@ mod preferences;
 mod questions;
 mod reasoning;
 pub mod resume;
+pub mod sent_images;
 mod sessions;
 pub mod shell;
 #[cfg(test)]
