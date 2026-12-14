@@ -94,6 +94,26 @@ impl ConversationStore {
         self.write(&map)
     }
 
+    /// The fork saved for `conversation_id` in any of the task's slots, which the agent may not
+    /// have persisted yet.
+    pub fn fork_of(
+        &self,
+        task_id: &str,
+        conversation_id: &str,
+        cwd: &str,
+    ) -> Option<ConversationFork> {
+        let _guard = STORE_LOCK.lock().unwrap();
+        let prefix = format!("{task_id}:");
+        self.read()
+            .into_iter()
+            .find(|(key, entry)| {
+                key.starts_with(&prefix)
+                    && entry.conversation_id == conversation_id
+                    && entry.cwd == cwd
+            })
+            .and_then(|(_, entry)| entry.fork)
+    }
+
     pub fn forget_task(&self, task_id: &str) -> Result<(), String> {
         let _guard = STORE_LOCK.lock().unwrap();
         let mut map = self.read();

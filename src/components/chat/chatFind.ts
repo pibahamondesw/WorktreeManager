@@ -1,6 +1,7 @@
 import { ChatItem } from "../../services/chat";
 import { ChatEntry } from "./chatEntries";
 import { isPlanItem } from "./markdownDocument";
+import { withoutReferences } from "./composerReferences";
 
 export interface FindMatch {
   rowKey: string;
@@ -33,7 +34,7 @@ function occurrences(text: string, query: string) {
 export function findMatches(rows: readonly ChatEntry[], query: string): FindMatch[] {
   return rows.flatMap((row) => {
     if (row.kind !== "item" || !isSearchable(row.item)) return [];
-    return occurrences(row.item.text, query).map((_, occurrence) => ({
+    return occurrences(withoutReferences(row.item.text), query).map((_, occurrence) => ({
       rowKey: row.id,
       occurrence,
     }));

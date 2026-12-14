@@ -18,6 +18,7 @@ import { chatEntries, isMainItem, subagentSteps } from "./chatEntries";
 import { withSubagentLaunches } from "./subagentLaunches";
 import { visibleRows } from "./toolVisibility";
 import { useToolVisibility } from "./toolVisibilityPreference";
+import { referencesAsLabels } from "./composerReferences";
 import { Composer, ComposerQuotes, ComposerSeed, QueuedMessageEdit } from "./Composer";
 import { ChatQuote, commandQuote, QuoteTarget, replyQuote } from "./chatQuotes";
 import { QuoteSelectionButton, TimelineSelection } from "./QuoteSelectionButton";
@@ -700,6 +701,7 @@ export function ChatPane({
           ) : (
             <Composer
               key={`${taskId}:${agent}`}
+              taskId={taskId}
               memoryKey={aside ? chatKey : taskId}
               agent={agent}
               status={status}
@@ -744,7 +746,9 @@ export function ChatPane({
             tab={tab}
             changes={changes}
             prompts={Object.fromEntries(
-              items.filter((item) => item.kind === "user").map((item) => [item.id, item.text])
+              items
+                .filter((item) => item.kind === "user")
+                .map((item) => [item.id, referencesAsLabels(item.text)])
             )}
             scope={changesScope}
             threads={diffThreads}

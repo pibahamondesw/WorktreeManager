@@ -21,6 +21,17 @@ describe("conversationTurns", () => {
     ]);
   });
 
+  it("quotes a prompt's references by label, without their context", () => {
+    const sent = chatEntries([
+      {
+        id: "u",
+        kind: "user",
+        text: "See [WOR-1 Fix](wtm://issue/WOR-1)\n\n<wtm_references>\nhidden\n</wtm_references>",
+      },
+    ] as ChatItem[]);
+    expect(conversationTurns(sent)[0].prompt).toBe("See WOR-1 Fix");
+  });
+
   it("finds the turn holding a row", () => {
     const turns = conversationTurns(rows);
     expect(turnAt(turns, 0)).toBe(-1);

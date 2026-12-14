@@ -16,6 +16,7 @@ import {
 import { useTabChat } from "../../hooks/useTabChat";
 import { useTaskConversations } from "./taskConversationContext";
 import { MarkdownLink } from "./MarkdownLink";
+import { isReferenceUrl, withoutReferenceContext } from "./composerReferences";
 import { MarkdownCodeBlock } from "./MarkdownCodeBlock";
 import { HistoryMenu } from "./HistoryMenu";
 import { PlanCard, ReferencedDocuments } from "./MarkdownPreviewCard";
@@ -100,7 +101,7 @@ const renderMarkdown = (text: string) =>
     rehypePlugins: REHYPE_PLUGINS,
     components: MARKDOWN_COMPONENTS,
     urlTransform: (url, key, node) =>
-      key === "href" && node.tagName === "a" && isWindowsPathLink(url)
+      key === "href" && node.tagName === "a" && (isWindowsPathLink(url) || isReferenceUrl(url))
         ? url
         : defaultUrlTransform(url),
   });
@@ -737,7 +738,7 @@ function ChatItemContent({
           <div
             className={`chat-user-message rounded-lg bg-bg-tertiary px-3 py-2${queued ? " opacity-60" : ""}${editing ? " ring-1 ring-accent" : ""}`}
           >
-            <MarkdownText text={item.text} />
+            <MarkdownText text={withoutReferenceContext(item.text)} />
           </div>
           <MessageQueueState item={item} queue={queue} editing={editing} />
           {onHistory && !queued && (

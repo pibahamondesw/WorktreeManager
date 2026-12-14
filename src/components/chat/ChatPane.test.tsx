@@ -11,7 +11,10 @@ const mocks = vi.hoisted(() => ({
   dropHandlers: new Set<(event: { payload: unknown }) => void>(),
   markdownRenders: [] as unknown[],
   windows: false,
+  openUrl: vi.fn(),
 }));
+
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: mocks.openUrl }));
 
 vi.mock("react-markdown", async (importOriginal) => {
   const { createElement } = await import("react");
@@ -76,10 +79,15 @@ import { layOutScroller, placeAt, positionOf } from "../../test/fakeLayout";
 import { saveToolVisibility } from "./toolVisibilityPreference";
 import { useShortcutActions } from "../../shortcuts/runtime";
 import { LinearContext } from "../../contexts/useLinear";
+import { WorkspaceTasksContext } from "../../contexts/useWorkspaceTasks";
+import { TaskConversationsContext } from "./taskConversationContext";
+import { Task } from "../../types";
 import { LinearService } from "../../services/linear";
 
 const editorOf = (box: HTMLElement) => EditorView.findFromDOM(box)!;
 const composerText = (box: HTMLElement) => editorOf(box).state.doc.toString();
+const chips = (box: HTMLElement) =>
+  [...box.querySelectorAll("[data-reference]")].map((chip) => chip.textContent);
 const typeInto = (box: HTMLElement, value: string) =>
   act(() =>
     editorOf(box).dispatch({
@@ -1245,10 +1253,10 @@ describe("ChatPane", () => {
     );
   });
 
-  const openQueuedEdit = async (taskId: string) => {
+  const openQueuedEdit = async (taskId: string, held = "Then run the tests") => {
     mocks.invoke.mockImplementation((command: string) => {
       if (command === "chat_open") return Promise.resolve(busyWithQueue());
-      if (command === "chat_hold_queued") return Promise.resolve("Then run the tests");
+      if (command === "chat_hold_queued") return Promise.resolve(held);
       return Promise.resolve(undefined);
     });
     const view = render(<ChatPane taskId={taskId} agent="claude" folders={["/wt/a"]} />);
@@ -1257,7 +1265,7 @@ describe("ChatPane", () => {
     await typeInto(draft, "Half a thought");
     fireEvent.click(await screen.findByRole("button", { name: "Edit queued message" }));
     const box = await screen.findByRole("textbox", { name: "Queued message" });
-    await waitFor(() => expect(composerText(box)).toBe("Then run the tests"));
+    await waitFor(() => expect(composerText(box)).toBe(held.split("\n\n<wtm_references>")[0]));
     expect(screen.getByText("Editing")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Edit queued message" })).toBeNull();
     return { view, box };
@@ -1286,6 +1294,20 @@ describe("ChatPane", () => {
     const draft = await screen.findByRole("textbox", { name: "Message Claude Code" });
     await waitFor(() => expect(composerText(draft)).toBe("Half a thought"));
     expect(screen.queryByText("Editing")).toBeNull();
+  });
+
+  it("edits a queued message's references without their context and keeps the context of those left", async () => {
+    const issue = "[WOR-1 Fix](wtm://issue/WOR-1)";
+    const chat = "[Plan](wtm://conversation/t2/c2?agent=codex)";
+    const issueContext = `${issue} is Linear issue WOR-1: Fix.\n\`\`\`markdown\nSteps\n\n- one\n\`\`\``;
+    const held = `Use ${issue} and ${chat}\n\n<wtm_references>\nThe wtm:// links above reference context from WorktreeManager.\n\n${issueContext}\n\n${chat} is a conversation.\n</wtm_references>`;
+    const { box } = await openQueuedEdit("edit-references", held);
+    await typeInto(box, `Use only ${issue}`);
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await released("edit-references", {
+      text: `Use only ${issue}\n\n<wtm_references>\nThe wtm:// links above reference context from WorktreeManager.\n\n${issueContext}\n</wtm_references>`,
+      steer: false,
+    });
   });
 
   it("opens settings with ⌘S instead of saving a queued message being edited", async () => {
@@ -3569,11 +3591,12 @@ describe("Linear issue references", () => {
         | undefined
     )?.text;
   const referenced = async (identifier: string) => {
-    expect(await screen.findByRole("list", { name: "References" })).toHaveTextContent(identifier);
+    const box = screen.getByRole("textbox", { name: "Message Claude Code" });
+    await waitFor(() => expect(chips(box).join(" ")).toContain(identifier));
     await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
   };
 
-  it("references a picked issue and sends its content before the message", async () => {
+  it("references a picked issue inline and sends its content after the message", async () => {
     const linear = fakeLinear((query) => Promise.resolve(query ? [searchedIssue] : [loginIssue]));
     renderWithLinear(linear, "issues-1");
     const box = await readyComposer();
@@ -3584,36 +3607,45 @@ describe("Linear issue references", () => {
     expect(linear.fetchSuggestedIssues).toHaveBeenCalledWith("log");
     fireEvent.mouseDown(screen.getByRole("option", { name: /WOR-1/ }));
 
-    expect(composerText(box)).toBe("look at ");
-    expect(screen.getByRole("list", { name: "References" })).toHaveTextContent(
-      "WOR-1 Fix the login"
-    );
-    await typeInto(box, "Why does this happen?");
+    expect(composerText(box)).toBe("look at [WOR-1 Fix the login](wtm://issue/WOR-1) ");
+    await waitFor(() => expect(chips(box)).toEqual(["WOR-1 Fix the login"]));
+    await typeInto(box, `${composerText(box)}— why does this happen?`);
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() =>
       expect(sentText()).toBe(
-        "Linear issue WOR-1: Fix the login (status: Todo)\n```markdown\nUsers get logged out.\n```\n\nWhy does this happen?"
+        [
+          "look at [WOR-1 Fix the login](wtm://issue/WOR-1) — why does this happen?",
+          "",
+          "<wtm_references>",
+          "The wtm:// links above reference context from WorktreeManager.",
+          "",
+          "[WOR-1 Fix the login](wtm://issue/WOR-1) is Linear issue WOR-1: Fix the login (status: Todo).",
+          "```markdown",
+          "Users get logged out.",
+          "```",
+          "</wtm_references>",
+        ].join("\n")
       )
     );
-    expect(screen.queryByRole("list", { name: "References" })).not.toBeInTheDocument();
+    await waitFor(() => expect(chips(box)).toEqual([]));
   });
 
-  it("sends a reference alone and removes references on request", async () => {
+  it("sends a reference alone and drops the context of a removed one", async () => {
     renderWithLinear(
       fakeLinear(() => Promise.resolve([loginIssue, searchedIssue])),
       "issues-2"
     );
     const box = await readyComposer();
     for (const identifier of ["WOR-1", "WOR-2"]) {
-      await typeInto(box, "#");
+      await typeInto(box, `${composerText(box)}#`);
       fireEvent.mouseDown(await screen.findByRole("option", { name: new RegExp(identifier) }));
       await referenced(identifier);
     }
-    const remove = screen.getByRole("button", { name: "Remove WOR-1" });
-    expect(fireEvent.mouseDown(remove)).toBe(false);
-    fireEvent.click(remove);
+    await typeInto(box, composerText(box).replace("[WOR-1 Fix the login](wtm://issue/WOR-1) ", ""));
+    await waitFor(() => expect(chips(box)).toEqual(["WOR-2 Log rotation"]));
     fireEvent.keyDown(box, { key: "Enter" });
-    await waitFor(() => expect(sentText()).toMatch(/^Linear issue WOR-2: Log rotation/));
+    await waitFor(() => expect(sentText()).toMatch(/is Linear issue WOR-2: Log rotation/));
+    expect(sentText()).not.toContain("WOR-1");
   });
 
   it("sends a # in prose on Enter instead of picking an issue", async () => {
@@ -3623,7 +3655,8 @@ describe("Linear issue references", () => {
     );
     const box = await readyComposer();
     await typeInto(box, "fix the regression from PR #42");
-    await screen.findByRole("option", { name: /WOR-1/ });
+    const option = await screen.findByRole("option", { name: /WOR-1/ });
+    expect(option).toHaveAttribute("aria-selected", "false");
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(sentText()).toBe("fix the regression from PR #42"));
   });
@@ -3638,14 +3671,12 @@ describe("Linear issue references", () => {
     await screen.findByRole("option", { name: /WOR-2/ });
     fireEvent.keyDown(box, { key: "Enter" });
     await referenced("WOR-2");
-    await typeInto(box, "#");
+    await typeInto(box, `${composerText(box)}#`);
     await screen.findByRole("option", { name: /WOR-1/ });
     fireEvent.keyDown(box, { key: "ArrowDown" });
     fireEvent.keyDown(box, { key: "ArrowUp" });
     fireEvent.keyDown(box, { key: "Enter" });
-    expect(screen.getByRole("list", { name: "References" })).toHaveTextContent(
-      /WOR-2 Log rotation.*WOR-1 Fix the login/
-    );
+    await waitFor(() => expect(chips(box)).toEqual(["WOR-2 Log rotation", "WOR-1 Fix the login"]));
     expect(sentText()).toBeUndefined();
   });
 
@@ -3659,14 +3690,14 @@ describe("Linear issue references", () => {
     fireEvent.mouseDown(await screen.findByRole("option", { name: /WOR-1/ }));
     await referenced("WOR-1");
     fireEvent.keyDown(box, { key: "s", metaKey: true });
-    await waitFor(() =>
-      expect(screen.queryByRole("list", { name: "References" })).not.toBeInTheDocument()
-    );
+    await waitFor(() => expect(chips(box)).toEqual([]));
     expect(
       screen.getByRole("button", { name: "Restore a saved draft: 1 saved draft" })
     ).toBeInTheDocument();
     fireEvent.keyDown(box, { key: "s", metaKey: true });
     await referenced("WOR-1");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(sentText()).toContain("Users get logged out."));
   });
 
   it("tells when Linear can't load the issues", async () => {
@@ -3697,6 +3728,270 @@ describe("Linear issue references", () => {
       expect.stringContaining("# for Linear issues")
     );
     await typeInto(box, "#wor");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  });
+});
+
+describe("references to other tasks' conversations", () => {
+  const task = (id: string, overrides: Partial<Task> = {}): Task => ({
+    id,
+    workspaceId: "w1",
+    branchName: `${id}-branch`,
+    members: [
+      { repoId: "r1", repoName: "api", localPath: "/repos/api", path: `/wt/${id}`, branchName: id },
+    ],
+    createdAt: "2026-12-01T00:00:00Z",
+    ...overrides,
+  });
+  const schema = task("t-schema", {
+    linearIssueIdentifier: "WOR-7",
+    linearIssueTitle: "Decide the schema",
+    agent: "codex",
+    lastActiveAt: "2026-12-10T00:00:00Z",
+  });
+  const docs = task("t-docs", { lastActiveAt: "2026-12-12T00:00:00Z" });
+  const renderWithTasks = (tasks: Task[], taskId: string) =>
+    render(
+      <WorkspaceTasksContext.Provider
+        value={{ tasks: [task(taskId), ...tasks], linearOrgUrlKey: null }}
+      >
+        <ChatPane taskId={taskId} agent="claude" folders={["/wt/a"]} />
+      </WorkspaceTasksContext.Provider>
+    );
+  const withTabs = (tabsByTask: Record<string, unknown>) =>
+    mocks.invoke.mockImplementation((command: string, args?: { taskId?: string }) => {
+      if (command === "chat_open") return Promise.resolve(snapshot());
+      if (command === "chat_tabs") {
+        const tabs = tabsByTask[args!.taskId!];
+        return tabs instanceof Error ? Promise.reject(tabs) : Promise.resolve(tabs ?? []);
+      }
+      if (command === "chat_sessions")
+        return Promise.resolve(
+          args!.taskId === "t-schema"
+            ? {
+                sessions: [{ id: "c2", title: "Pick indexes" }],
+                canRename: true,
+                canArchive: false,
+              }
+            : { sessions: [], canRename: false, canArchive: false }
+        );
+      return Promise.resolve(undefined);
+    });
+  const readyComposer = async () => {
+    const box = await screen.findByRole("textbox", { name: "Message Claude Code" });
+    await waitFor(() => expect(box).not.toHaveAttribute("aria-disabled"));
+    return box;
+  };
+  const sentText = () =>
+    (
+      mocks.invoke.mock.calls.find(([command]) => command === "chat_send")?.[1] as
+        | { text: string }
+        | undefined
+    )?.text;
+
+  it("references a picked conversation and tells the agent how to read it", async () => {
+    withTabs({
+      "t-schema": [
+        { id: "main", agent: "codex", conversationId: "c1" },
+        { id: "a1", agent: "claude", conversationId: "c2" },
+        { id: "a2", agent: "claude", conversationId: null },
+      ],
+      "t-docs": [{ id: "main", agent: "claude", conversationId: "c3" }],
+    });
+    renderWithTasks([schema, docs], "t-current-1");
+    const box = await readyComposer();
+    expect(box).toHaveAttribute(
+      "aria-placeholder",
+      expect.stringContaining("& for other tasks' conversations")
+    );
+
+    await typeInto(box, "as decided in &");
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(3));
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      expect.stringContaining("t-docs-branch"),
+      expect.stringContaining("chat 1 · Decide the schema · Codex"),
+      expect.stringContaining("Pick indexes · Decide the schema · Claude Code"),
+    ]);
+    expect(mocks.invoke).not.toHaveBeenCalledWith(
+      "chat_tabs",
+      expect.objectContaining({ taskId: "t-current-1" })
+    );
+    expect(mocks.invoke).toHaveBeenCalledWith("chat_tabs", {
+      taskId: "t-schema",
+      mainAgent: "codex",
+      folders: ["/wt/t-schema"],
+    });
+
+    await typeInto(box, "as decided in &wor-7");
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(2));
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    const picked = "[Pick indexes](wtm://conversation/t-schema/c2?agent=claude)";
+    expect(composerText(box)).toBe(`as decided in ${picked} `);
+    await waitFor(() => expect(chips(box)).toEqual(["Pick indexes"]));
+    await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+    await typeInto(box, `${composerText(box)}and &wor-7`);
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(2));
+    fireEvent.keyDown(box, { key: "Enter" });
+    const main = "[WOR-7 Decide the schema](wtm://conversation/t-schema/c1?agent=codex)";
+    expect(composerText(box)).toBe(`as decided in ${picked} and ${main} `);
+    await waitFor(() => expect(chips(box)).toEqual(["Pick indexes", "WOR-7 Decide the schema"]));
+    await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+
+    await typeInto(box, `${composerText(box)}— do it`);
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() =>
+      expect(sentText()).toBe(
+        [
+          `as decided in ${picked} and ${main} — do it`,
+          "",
+          "<wtm_references>",
+          "The wtm:// links above reference context from WorktreeManager.",
+          "",
+          `${picked} is a conversation with Claude Code in task WOR-7: Decide the schema. Read it if you need it with \`wtm task conversation t-schema c2 --agent claude\`.`,
+          "",
+          `${main} is a conversation with Codex in task WOR-7: Decide the schema. Read it if you need it with \`wtm task conversation t-schema c1 --agent codex\`.`,
+          "</wtm_references>",
+        ].join("\n")
+      )
+    );
+  });
+
+  it("names a task without a Linear issue by its branch and lists unreadable tabs as none", async () => {
+    withTabs({
+      "t-docs": [{ id: "main", agent: "claude", conversationId: "c3" }],
+      "t-schema": new Error("gone"),
+    });
+    renderWithTasks([schema, docs], "t-current-2");
+    const box = await readyComposer();
+    await typeInto(box, "&");
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+    fireEvent.mouseDown(screen.getByRole("option", { name: /t-docs-branch/ }));
+    await waitFor(() => expect(chips(box)).toEqual(["t-docs-branch"]));
+    await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() =>
+      expect(sentText()).toContain(
+        "is a conversation with Claude Code in task t-docs-branch. Read it if you need it with `wtm task conversation t-docs c3 --agent claude`."
+      )
+    );
+  });
+
+  it("shows sent references as chips and hides their context", async () => {
+    const link = "[Pick indexes](wtm://conversation/t-schema/c2)";
+    mocks.invoke.mockImplementation((command: string) =>
+      Promise.resolve(
+        command === "chat_open"
+          ? snapshot({
+              items: [
+                {
+                  id: "u1",
+                  kind: "user",
+                  text: `As in ${link}\n\n<wtm_references>\n${link} is a conversation.\n</wtm_references>`,
+                },
+              ],
+            })
+          : undefined
+      )
+    );
+    render(<ChatPane taskId="t-bubble" agent="claude" folders={["/wt/a"]} />);
+    const chip = await screen.findByTitle("Conversation in another task");
+    expect(chip).toHaveTextContent("Pick indexes");
+    expect(chip.closest("a")).toBeNull();
+    expect(screen.queryByText(/is a conversation/)).not.toBeInTheDocument();
+  });
+
+  it("picks the highlighted conversation on Enter after a bare &", async () => {
+    withTabs({ "t-docs": [{ id: "main", agent: "claude", conversationId: "c3" }] });
+    renderWithTasks([docs], "t-current-5");
+    const box = await readyComposer();
+    await typeInto(box, "&");
+    const option = await screen.findByRole("option", { name: /t-docs-branch/ });
+    expect(option).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(chips(box)).toEqual(["t-docs-branch"]));
+    expect(sentText()).toBeUndefined();
+  });
+
+  it("opens a referenced conversation from its chip in the composer and the chat", async () => {
+    const link = "[Pick indexes](wtm://conversation/t-schema/c2?agent=codex)";
+    mocks.invoke.mockImplementation((command: string) =>
+      Promise.resolve(
+        command === "chat_open"
+          ? snapshot({ items: [{ id: "u1", kind: "user", text: `As in ${link}` }] })
+          : undefined
+      )
+    );
+    const open = vi.fn(() => true);
+    render(
+      <TaskConversationsContext.Provider value={{ label: () => "WOR-7", open }}>
+        <ChatPane taskId="t-open" agent="claude" folders={["/wt/a"]} />
+      </TaskConversationsContext.Provider>
+    );
+    const box = await readyComposer();
+    await typeInto(box, `Also ${link}`);
+    const buttons = await screen.findAllByRole("button", { name: "Pick indexes" });
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) fireEvent.click(button);
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenCalledWith({ taskId: "t-schema", conversationId: "c2", agent: "codex" });
+    expect(composerText(box)).toBe(`Also ${link}`);
+  });
+
+  it("opens a referenced issue in the workspace's Linear from its chip", async () => {
+    const link = "[WOR-1 Fix the login](wtm://issue/WOR-1)";
+    mocks.invoke.mockImplementation((command: string) =>
+      Promise.resolve(
+        command === "chat_open"
+          ? snapshot({ items: [{ id: "u1", kind: "user", text: `See ${link}` }] })
+          : undefined
+      )
+    );
+    mocks.openUrl.mockReset().mockRejectedValueOnce(new Error("no browser"));
+    render(
+      <WorkspaceTasksContext.Provider value={{ tasks: [], linearOrgUrlKey: "acme" }}>
+        <ChatPane taskId="t-issue-open" agent="claude" folders={["/wt/a"]} />
+      </WorkspaceTasksContext.Provider>
+    );
+    const chip = await screen.findByRole("button", { name: "WOR-1 Fix the login" });
+    expect(chip.querySelector(".agent-logo-linear")).toBeInTheDocument();
+    fireEvent.click(chip);
+    expect(mocks.openUrl).toHaveBeenCalledWith("https://linear.app/acme/issue/WOR-1");
+    await waitFor(() => expect(chip).toHaveAttribute("title", "Could not open Linear"));
+    mocks.openUrl.mockResolvedValueOnce(undefined);
+    fireEvent.click(chip);
+    await waitFor(() => expect(chip).toHaveAttribute("title", "Open in Linear"));
+  });
+
+  it("sends a command or a shell line with a reference as a message, with its context", async () => {
+    renderWithTasks([], "t-current-6");
+    const box = await readyComposer();
+    await typeInto(box, "!ls [Plan](wtm://conversation/t2/c2?agent=codex)");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(sentText()).toContain("<wtm_references>"));
+    expect(mocks.invoke).not.toHaveBeenCalledWith("chat_shell", expect.anything());
+  });
+
+  it("sends a & in prose on Enter and says when nothing matches", async () => {
+    withTabs({});
+    renderWithTasks([docs], "t-current-3");
+    const box = await readyComposer();
+    await typeInto(box, "&nothing");
+    expect(await screen.findByText("No matching conversations")).toBeInTheDocument();
+    await typeInto(box, "run lint &");
+    expect(await screen.findByText("No matching conversations")).toBeInTheDocument();
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(sentText()).toBe("run lint &"));
+  });
+
+  it("leaves & as text when the workspace has no other task", async () => {
+    renderWithTasks([], "t-current-4");
+    const box = await readyComposer();
+    expect(box).not.toHaveAttribute(
+      "aria-placeholder",
+      expect.stringContaining("& for other tasks' conversations")
+    );
+    await typeInto(box, "&wor");
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   });
 });

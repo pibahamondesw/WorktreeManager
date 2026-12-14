@@ -1292,6 +1292,18 @@ describe("chat tabs", () => {
     });
   });
 
+  it("reads a conversation with the agent of its tab, else the task's, else asks for one", async () => {
+    const { operations } = fixture([task, { ...task, id: "t2", agent: "claude" }]);
+    vi.mocked(invoke).mockResolvedValueOnce(tabs).mockResolvedValueOnce("digest");
+    expect(await operations.readTaskConversation("t2", "c1")).toMatchObject({ agent: "claude" });
+    vi.mocked(invoke).mockResolvedValueOnce([]).mockResolvedValueOnce("digest");
+    expect(await operations.readTaskConversation("t2", "gone")).toMatchObject({ agent: "claude" });
+    vi.mocked(invoke).mockResolvedValueOnce([]);
+    await expect(operations.readTaskConversation("t1", "gone")).rejects.toMatchObject({
+      code: "invalid_params",
+    });
+  });
+
   it("closes an open tab and refuses one that is not open", async () => {
     const { operations } = fixture([task, { ...task, id: "t2", agent: "claude" }]);
     vi.mocked(invoke).mockResolvedValueOnce(tabs).mockResolvedValueOnce(undefined);

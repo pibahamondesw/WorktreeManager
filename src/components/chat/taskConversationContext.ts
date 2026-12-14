@@ -1,5 +1,4 @@
 import { createContext, useContext } from "react";
-import { TabConversation } from "../../services/chat";
 import { ConversationTarget } from "../../services/automationInbox";
 import { Task } from "../../types";
 
@@ -8,7 +7,7 @@ export interface TaskConversations {
   /** The task's issue or branch; null when the task is gone. */
   label: (taskId: string) => string | null;
   /** Shows the conversation in its task's chat; false when the task is gone. */
-  open: (conversation: TabConversation) => boolean;
+  open: (conversation: ConversationTarget) => boolean;
 }
 
 export function taskConversations(

@@ -69,6 +69,11 @@ task attention [--next|--previous]   Tasks needing attention, in list order, eac
                                      or null when no other task needs attention.
 task tab-close <id> <tab>            Closes the chat tab and stops its agent; the
                                      conversation stays in the task's Conversations.
+task conversation <id> <conversation> [--agent <id>]
+                                     Prints the task's conversation as a digest: the
+                                     user's messages, the agent's replies and a summary
+                                     of the tools it used. --agent names the agent of a
+                                     conversation no open tab of the task holds.
 task delete <id> <--keep-worktrees|--delete-worktrees> [--force] [--skip-teardown]
 automation list
 automation get <name>
@@ -378,6 +383,7 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
         "task.tabs" => (&["id"], false, &[]),
         "task.attention" => (&[], false, &["direction"]),
         "task.tab-close" => (&["id", "tab"], false, &[]),
+        "task.conversation" => (&["id", "conversation"], false, &["agent"]),
         "agent.event" => (&["state"], false, &["agent"]),
         "automation.get" => (&["name"], false, &[]),
         "automation.runs" => (&["name"], false, &["before", "limit"]),
@@ -1831,6 +1837,21 @@ mod tests {
         );
         assert!(parse(&args("task tab-close t1")).is_err());
         assert!(parse(&args("task tabs t1 --tab a1")).is_err());
+    }
+
+    #[test]
+    fn parses_task_conversation_reading_with_its_agent() {
+        let read = parse(&args("task conversation t1 c1 --agent codex")).unwrap();
+        assert_eq!(read.method, "task.conversation");
+        assert_eq!(
+            Value::Object(read.params),
+            json!({ "id": "t1", "conversation": "c1", "agent": "codex" })
+        );
+        assert_eq!(
+            Value::Object(parse(&args("task conversation t1 c1")).unwrap().params),
+            json!({ "id": "t1", "conversation": "c1" })
+        );
+        assert!(parse(&args("task conversation t1 --agent codex")).is_err());
     }
 
     #[test]

@@ -32,6 +32,7 @@ wtm task chat <id> --agent claude --message @prompt.md [--name <n>] [--tab <tab>
 wtm task tabs <id>                       # open chat tabs: id, agent, conversation, launchedBy
 wtm task chat <id> --shell <cmd> [--tab <tab>]   # run a command in the tab's open chat (main by default) as !<cmd> in its composer; its agent reads the output with the next message
 wtm task tab-close <id> <tab>            # close a tab; its conversation stays in Conversations
+wtm task conversation <id> <conversation> [--agent <agent>]   # read a task's conversation as a digest; wtm://conversation/<id>/<conversation> links in a message name one
 wtm task attention [--next|--previous]  # tasks needing attention with their reason; --next/--previous opens one in the app
 wtm task delete <id> --keep-worktrees|--delete-worktrees [--force] [--skip-teardown]
 wtm automation list                      # automations with their definition, errors and warnings

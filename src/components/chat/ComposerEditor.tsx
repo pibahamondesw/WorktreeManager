@@ -1,4 +1,5 @@
-import { Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef } from "react";
+import { Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Annotation,
   Compartment,
@@ -13,6 +14,7 @@ import {
   EditorView,
   ViewPlugin,
   ViewUpdate,
+  WidgetType,
   keymap,
   placeholder as placeholderText,
 } from "@codemirror/view";
@@ -21,6 +23,8 @@ import { HighlightStyle, syntaxHighlighting, syntaxTree } from "@codemirror/lang
 import { markdown } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
 import { tags } from "@lezer/highlight";
+import { referenceSpans } from "./composerReferences";
+import { ReferenceChip } from "./ReferenceChip";
 
 export interface ComposerEditorHandle {
   focus: (caret?: number) => void;
@@ -104,7 +108,7 @@ const theme = EditorView.theme({
     caretColor: "var(--color-text-primary)",
   },
   ".cm-line": { padding: "0" },
-  ".cm-placeholder": { color: "var(--color-text-muted)" },
+  ".cm-placeholder": { color: "var(--color-text-muted)", display: "inline" },
   ".cm-code-line": {
     padding: "0 0.75rem",
     fontFamily: "var(--font-code)",
@@ -157,6 +161,74 @@ function codeBlockLines(state: EditorState) {
   return builder.finish();
 }
 
+/** Where the editor shows a reference chip, which React draws into its host element. */
+interface ChipHost {
+  id: number;
+  label: string;
+  url: string;
+}
+
+interface ChipRegistry {
+  mount: (host: HTMLElement, chip: ChipHost) => void;
+  unmount: (host: HTMLElement) => void;
+}
+
+let nextChipId = 0;
+
+class ReferenceChipWidget extends WidgetType {
+  readonly label: string;
+  readonly url: string;
+  readonly registry: ChipRegistry;
+  constructor(label: string, url: string, registry: ChipRegistry) {
+    super();
+    this.label = label;
+    this.url = url;
+    this.registry = registry;
+  }
+  eq(other: ReferenceChipWidget) {
+    return other.label === this.label && other.url === this.url;
+  }
+  toDOM() {
+    const host = document.createElement("span");
+    host.dataset.reference = this.url;
+    this.registry.mount(host, { id: nextChipId++, label: this.label, url: this.url });
+    return host;
+  }
+  destroy(host: HTMLElement) {
+    this.registry.unmount(host);
+  }
+}
+
+function referenceChips(state: EditorState, registry: ChipRegistry) {
+  const builder = new RangeSetBuilder<Decoration>();
+  for (const { from, to, label, url } of referenceSpans(state.doc.toString()))
+    builder.add(
+      from,
+      to,
+      Decoration.replace({ widget: new ReferenceChipWidget(label, url, registry) })
+    );
+  return builder.finish();
+}
+
+/** Reference links show as chips that the caret skips and Backspace removes whole. */
+const referenceChipPlugin = (registry: ChipRegistry) =>
+  ViewPlugin.fromClass(
+    class {
+      decorations: DecorationSet;
+      constructor(view: EditorView) {
+        this.decorations = referenceChips(view.state, registry);
+      }
+      update(update: ViewUpdate) {
+        if (update.docChanged) this.decorations = referenceChips(update.state, registry);
+      }
+    },
+    {
+      decorations: (plugin) => plugin.decorations,
+      provide: (plugin) =>
+        EditorView.atomicRanges.of((view) => view.plugin(plugin)?.decorations ?? Decoration.none),
+    }
+  );
+
 const codeBlocks = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;
@@ -171,7 +243,11 @@ const codeBlocks = ViewPlugin.fromClass(
   { decorations: (plugin) => plugin.decorations }
 );
 
-function createEditor(parent: HTMLElement, handlers: { current: EditorHandlers }) {
+function createEditor(
+  parent: HTMLElement,
+  handlers: { current: EditorHandlers },
+  chips: ChipRegistry
+) {
   const caretOf = (view: EditorView) => view.state.selection.main.head;
   return new EditorView({
     parent,
@@ -196,6 +272,7 @@ function createEditor(parent: HTMLElement, handlers: { current: EditorHandlers }
         markdown({ codeLanguages: languages, addKeymap: false }),
         syntaxHighlighting(highlightStyle),
         codeBlocks,
+        referenceChipPlugin(chips),
         theme,
         EditorView.lineWrapping,
         EditorView.updateListener.of((update) => {
@@ -221,13 +298,25 @@ export function ComposerEditor({
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const handlersRef = useRef<EditorHandlers>(handlers);
+  const [chipHosts, setChipHosts] = useState<ReadonlyMap<HTMLElement, ChipHost>>(new Map());
 
   useLayoutEffect(() => {
     handlersRef.current = handlers;
   });
 
   useEffect(() => {
-    const view = createEditor(hostRef.current!, handlersRef);
+    const view = createEditor(hostRef.current!, handlersRef, {
+      mount: (host, chip) =>
+        queueMicrotask(() => setChipHosts((current) => new Map(current).set(host, chip))),
+      unmount: (host) =>
+        queueMicrotask(() =>
+          setChipHosts((current) => {
+            const next = new Map(current);
+            next.delete(host);
+            return next;
+          })
+        ),
+    });
     viewRef.current = view;
     return () => {
       view.destroy();
@@ -270,5 +359,12 @@ export function ComposerEditor({
     []
   );
 
-  return <div ref={hostRef} className={`select-text ${disabled ? "opacity-50" : ""}`} />;
+  return (
+    <>
+      <div ref={hostRef} className={`select-text ${disabled ? "opacity-50" : ""}`} />
+      {[...chipHosts].map(([host, chip]) =>
+        createPortal(<ReferenceChip url={chip.url}>{chip.label}</ReferenceChip>, host, chip.id)
+      )}
+    </>
+  );
 }

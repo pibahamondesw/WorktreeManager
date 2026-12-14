@@ -432,6 +432,7 @@ export async function dispatchCliBridge(
       "task.tabs": ["id"],
       "task.attention": ["direction"],
       "task.tab-close": ["id", "tab"],
+      "task.conversation": ["id", "conversation", "agent"],
       "task.delete": ["id", "deleteWorktrees", "force", "skipTeardown"],
       "agent.event": [
         "state",
@@ -569,6 +570,13 @@ export async function dispatchCliBridge(
         break;
       case "task.tab-close":
         result = await operations.closeTaskChatTab(text(params.id), text(params.tab));
+        break;
+      case "task.conversation":
+        result = await operations.readTaskConversation(
+          text(params.id),
+          text(params.conversation),
+          params.agent === undefined ? undefined : text(params.agent)
+        );
         break;
       case "task.create":
         return { ok: true, ...(await operations.createTask(taskInput(params.input), progress)) };

@@ -35,6 +35,12 @@ describe("findMatches", () => {
     expect(findMatches(chatEntries([item("u", "user", "a.b axb (c)")]), "(c)")).toHaveLength(1);
   });
 
+  it("skips reference chips and their hidden context", () => {
+    const text =
+      "Fix [WOR-1 Fix](wtm://issue/WOR-1)\n\n<wtm_references>\nFix it\n</wtm_references>";
+    expect(findMatches(chatEntries([item("u", "user", text)]), "fix")).toHaveLength(1);
+  });
+
   it("counts occurrences without overlapping them", () => {
     expect(findMatches(chatEntries([item("u", "user", "aaaa")]), "aa")).toHaveLength(2);
   });
