@@ -144,6 +144,11 @@ export function dispatchShortcut(event: KeyboardEvent, captureOnly = false) {
   event.stopImmediatePropagation();
   action.handler();
 }
+/** Runs another registered action, such as when a context shortcut falls back to its app action. */
+export function runShortcutAction(id: string) {
+  const action = [...registrations.values()].map((actions) => actions[id]).find(Boolean);
+  if (action && action.enabled !== false) action.handler();
+}
 const captureDispatcher = (event: KeyboardEvent) => dispatchShortcut(event, true);
 const bubbleDispatcher = (event: KeyboardEvent) => dispatchShortcut(event);
 export function useShortcutActions(actions: Record<string, ShortcutAction>, enabled = true) {

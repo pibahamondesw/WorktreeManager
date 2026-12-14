@@ -74,6 +74,7 @@ import { AGENT_CATALOG } from "../../services/agents.fixture";
 import { resize } from "../../test/fakeObserveResize";
 import { layOutScroller, placeAt, positionOf } from "../../test/fakeLayout";
 import { saveToolVisibility } from "./toolVisibilityPreference";
+import { useShortcutActions } from "../../shortcuts/runtime";
 
 const editorOf = (box: HTMLElement) => EditorView.findFromDOM(box)!;
 const composerText = (box: HTMLElement) => editorOf(box).state.doc.toString();
@@ -731,6 +732,116 @@ describe("ChatPane", () => {
     );
   });
 
+  const saveOrRestoreDraft = (box: HTMLElement) =>
+    fireEvent.keyDown(box, { key: "s", metaKey: true });
+  const savedDrafts = (count: string) =>
+    screen.getByRole("button", { name: `Restore a saved draft: ${count}` });
+
+  it("saves the draft and its attachments for later with ⌘S and restores it into an empty composer", async () => {
+    render(<ChatPane taskId="stash-1" agent="claude" folders={["/wt/a"]} />);
+    const box = await readyComposer();
+    typeInto(box, "Half-written prompt");
+    fireEvent.paste(box, {
+      clipboardData: { files: [new File(["hi"], "one.png", { type: "image/png" })] },
+    });
+    pasteText(box, largeLog);
+    await screen.findByRole("list", { name: "Attached images" });
+    saveOrRestoreDraft(box);
+    await waitFor(() => expect(composerText(box)).toBe(""));
+    expect(screen.queryByRole("list", { name: "Attached images" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Attached text" })).not.toBeInTheDocument();
+    expect(savedDrafts("1 saved draft")).toBeInTheDocument();
+    saveOrRestoreDraft(box);
+    await waitFor(() => expect(composerText(box)).toBe("Half-written prompt"));
+    expect(screen.getByRole("list", { name: "Attached images" })).toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "Attached text" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Restore a saved draft/ })).not.toBeInTheDocument();
+  });
+
+  it("lists several saved drafts, newest first, and keeps the current draft when restoring another", async () => {
+    render(<ChatPane taskId="stash-2" agent="claude" folders={["/wt/a"]} />);
+    const box = await readyComposer();
+    typeInto(box, "First idea");
+    saveOrRestoreDraft(box);
+    pasteText(box, largeLog);
+    saveOrRestoreDraft(box);
+    await waitFor(() => expect(savedDrafts("2 saved drafts")).toBeInTheDocument());
+    saveOrRestoreDraft(box);
+    const drafts = screen.getByRole("listbox", { name: "Saved drafts" });
+    expect(
+      within(drafts)
+        .getAllByRole("option")
+        .map((option) => option.textContent)
+    ).toEqual(["11 pasted text", "2First idea"]);
+    fireEvent.keyDown(box, { key: "2" });
+    await waitFor(() => expect(composerText(box)).toBe("First idea"));
+    expect(savedDrafts("1 saved draft")).toBeInTheDocument();
+    typeInto(box, "First idea, refined");
+    fireEvent.click(savedDrafts("1 saved draft"));
+    fireEvent.mouseDown(screen.getByRole("option", { name: /1 pasted text/ }));
+    await waitFor(() => expect(composerText(box)).toBe(""));
+    expect(screen.getByRole("list", { name: "Attached text" })).toBeInTheDocument();
+    saveOrRestoreDraft(box);
+    saveOrRestoreDraft(box);
+    expect(
+      within(screen.getByRole("listbox", { name: "Saved drafts" })).getByText("First idea, refined")
+    ).toBeInTheDocument();
+  });
+
+  it("keeps saved drafts after switching tasks", async () => {
+    const view = render(<ChatPane taskId="stash-3" agent="claude" folders={["/wt/a"]} />);
+    const box = await readyComposer();
+    typeInto(box, "For later");
+    saveOrRestoreDraft(box);
+    await waitFor(() => expect(savedDrafts("1 saved draft")).toBeInTheDocument());
+    view.rerender(<ChatPane taskId="stash-4" agent="claude" folders={["/wt/b"]} />);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: /Restore a saved draft/ })
+      ).not.toBeInTheDocument()
+    );
+    view.rerender(<ChatPane taskId="stash-3" agent="claude" folders={["/wt/a"]} />);
+    saveOrRestoreDraft(await readyComposer());
+    await waitFor(() => expect(composerText(screen.getByRole("textbox"))).toBe("For later"));
+  });
+
+  it("saves only the draft of the composer being typed in when two are open", async () => {
+    render(
+      <>
+        <ChatPane taskId="stash-main" agent="claude" folders={["/wt/a"]} />
+        <ChatPane taskId="stash-side" agent="claude" folders={["/wt/a"]} />
+      </>
+    );
+    const [main, side] = await screen.findAllByRole("textbox", { name: "Message Claude Code" });
+    await waitFor(() => expect(side).not.toHaveAttribute("aria-disabled"));
+    typeInto(main, "Main draft");
+    typeInto(side, "Side draft");
+    act(() => main.focus());
+    act(() => side.focus());
+    saveOrRestoreDraft(side);
+    await waitFor(() => expect(composerText(side)).toBe(""));
+    expect(composerText(main)).toBe("Main draft");
+  });
+
+  it("opens settings with ⌘S when there is no draft to save or restore", async () => {
+    const openSettings = vi.fn();
+    function SettingsShortcut() {
+      useShortcutActions({ "app.settings": { handler: openSettings } });
+      return null;
+    }
+    render(
+      <>
+        <SettingsShortcut />
+        <ChatPane taskId="stash-5" agent="claude" folders={["/wt/a"]} />
+      </>
+    );
+    const box = await readyComposer();
+    typeInto(box, "   ");
+    saveOrRestoreDraft(box);
+    expect(openSettings).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("button", { name: /Restore a saved draft/ })).not.toBeInTheDocument();
+  });
+
   it("sends a text attachment alone instead of running it as a slash command", async () => {
     render(<ChatPane taskId="paste-2" agent="claude" folders={["/wt/a"]} />);
     const box = await readyComposer();
@@ -1103,6 +1214,20 @@ describe("ChatPane", () => {
     const draft = await screen.findByRole("textbox", { name: "Message Claude Code" });
     await waitFor(() => expect(composerText(draft)).toBe("Half a thought"));
     expect(screen.queryByText("Editing")).toBeNull();
+  });
+
+  it("opens settings with ⌘S instead of saving a queued message being edited", async () => {
+    const openSettings = vi.fn();
+    function SettingsShortcut() {
+      useShortcutActions({ "app.settings": { handler: openSettings } });
+      return null;
+    }
+    render(<SettingsShortcut />);
+    const { box } = await openQueuedEdit("edit-stash");
+    act(() => box.focus());
+    fireEvent.keyDown(box, { key: "s", metaKey: true });
+    expect(openSettings).toHaveBeenCalledOnce();
+    expect(composerText(box)).toBe("Then run the tests");
   });
 
   it("steers with the edited text of a queued message", async () => {
@@ -3076,6 +3201,18 @@ describe("Quotes", () => {
     fireEvent.click(remove);
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(sentText()).toBe("From your earlier reply:\n> Second"));
+  });
+
+  it("saves quotes with the draft for later and restores them", async () => {
+    render(<ChatPane taskId="quote-stash" agent="claude" folders={["/wt/a"]} />);
+    const box = await readyComposer();
+    await quoteFrom("First paragraph of the plan.", 0, 5);
+    fireEvent.keyDown(box, { key: "s", metaKey: true });
+    await waitFor(() =>
+      expect(screen.queryByRole("list", { name: "Quotes" })).not.toBeInTheDocument()
+    );
+    fireEvent.keyDown(box, { key: "s", metaKey: true });
+    expect(await screen.findByRole("list", { name: "Quotes" })).toHaveTextContent("First");
   });
 
   it("restores the quotes when sending fails", async () => {

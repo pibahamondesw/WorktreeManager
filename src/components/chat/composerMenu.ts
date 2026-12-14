@@ -1,6 +1,8 @@
 import { ChatControls, CommandOption, effortsFor, ReviewTarget } from "../../services/chat";
 import { ImageAttachment } from "./composerImages";
 import { TextAttachment } from "./composerPastes";
+import { ChatQuote } from "./chatQuotes";
+import { MenuOption } from "./OptionMenu";
 
 export type MenuTrigger =
   | { kind: "slash"; query: string; start: number }
@@ -187,7 +189,14 @@ const EMPTY_DRAFT: ComposerDraft = { text: "", images: [], pastes: [] };
 const isEmptyDraft = (draft: ComposerDraft) =>
   !draft.text && !draft.images.length && !draft.pastes.length;
 
+/** A draft saved for later with ⌘S, quotes included, until the user restores it. */
+export interface StashedDraft extends ComposerDraft {
+  id: string;
+  quotes: ChatQuote[];
+}
+
 const drafts = new Map<string, ComposerDraft>();
+const stashes = new Map<string, StashedDraft[]>();
 const HISTORY_LIMIT = 50;
 
 /** Sent prompts and unsent drafts per task agent, kept for the app session like the chat itself. */
@@ -202,4 +211,26 @@ export const promptMemory = {
     if (isEmptyDraft(draft)) drafts.delete(key);
     else drafts.set(key, draft);
   },
+  stashed: (key: string) => stashes.get(key) ?? [],
+  saveStashed(key: string, stashed: StashedDraft[]) {
+    if (stashed.length) stashes.set(key, stashed);
+    else stashes.delete(key);
+  },
 };
+
+export function describeStashedDraft(draft: StashedDraft): MenuOption {
+  const firstLine = draft.text.trim().split("\n")[0];
+  const attachments = [
+    countLabel(draft.images.length, "image"),
+    countLabel(draft.pastes.length, "pasted text"),
+    countLabel(draft.quotes.length, "quote"),
+  ].filter(Boolean);
+  return {
+    id: draft.id,
+    label: firstLine || attachments.join(", "),
+    description: firstLine ? attachments.join(", ") || undefined : undefined,
+  };
+}
+
+const countLabel = (count: number, noun: string) =>
+  count === 0 ? "" : `${count} ${noun}${count === 1 ? "" : "s"}`;

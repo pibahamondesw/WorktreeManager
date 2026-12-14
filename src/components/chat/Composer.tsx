@@ -1,4 +1,9 @@
-import { useShortcutActions, useShortcutLabels, dispatchShortcut } from "../../shortcuts/runtime";
+import {
+  useShortcutActions,
+  useShortcutLabels,
+  dispatchShortcut,
+  runShortcutAction,
+} from "../../shortcuts/runtime";
 import { ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "../ui/Button";
 import { AgentIcon, ChevronDownIcon, CloseIcon } from "../ui/Icons";
@@ -32,6 +37,8 @@ import {
   menuTrigger,
   promptMemory,
   ComposerDraft,
+  describeStashedDraft,
+  StashedDraft,
   REVIEW_CHOICES,
   matchSlashCommands,
 } from "./composerMenu";
@@ -62,7 +69,7 @@ import { AgentId } from "../../types";
 import { bindingById, matches } from "../../shortcuts/catalog";
 import { IS_WINDOWS } from "../../platform";
 
-type Picker = "agent" | "model" | "effort" | "mode" | "review";
+type Picker = "agent" | "model" | "effort" | "mode" | "review" | "drafts";
 
 interface ComposerActions {
   send: (text: string, images: ChatImage[]) => Promise<void>;
@@ -125,6 +132,7 @@ const PICKER_LABEL: Record<Picker, string> = {
   effort: "Reasoning effort",
   mode: "Permissions",
   review: "Review",
+  drafts: "Saved drafts",
 };
 
 const isPasteInlineShortcut = (event: KeyboardEvent) =>
@@ -161,6 +169,7 @@ export function Composer({
   const [recall, setRecall] = useState<number | null>(null);
   const [images, setImages] = useState<ImageAttachment[]>(savedDraft.images);
   const [pastes, setPastes] = useState<TextAttachment[]>(savedDraft.pastes);
+  const [stashed, setStashed] = useState<StashedDraft[]>(() => promptMemory.stashed(memoryKey));
   const pasteInlineRef = useRef(false);
   const editId = queuedEdit?.id ?? null;
   const [shownEditId, setShownEditId] = useState<string | null>(null);
@@ -214,6 +223,8 @@ export function Composer({
     else promptMemory.saveDraft(memoryKey, { text, images, pastes });
   }, [memoryKey, text, images, pastes, keepEditText]);
 
+  useEffect(() => promptMemory.saveStashed(memoryKey, stashed), [memoryKey, stashed]);
+
   useEffect(() => {
     if (editId) requestAnimationFrame(() => editorRef.current?.focus());
   }, [editId]);
@@ -244,7 +255,9 @@ export function Composer({
     trigger?.kind === "slash" && trigger.start > 0 && !slashCommands.length;
 
   const options: MenuOption[] = picker
-    ? pickerOptions(picker, controls, efforts, agent, catalog)
+    ? picker === "drafts"
+      ? [...stashed].reverse().map(describeStashedDraft)
+      : pickerOptions(picker, controls, efforts, agent, catalog)
     : trigger?.kind === "slash"
       ? slashCommands.map((command) => ({
           id: command.name,
@@ -317,10 +330,41 @@ export function Composer({
     update(`/review ${choice} `);
   };
 
+  const draftIsEmpty = !text.trim() && !images.length && !pastes.length && !quotes.items.length;
+
+  const stashDraft = () => {
+    const draft = { id: crypto.randomUUID(), text, images, pastes, quotes: quotes.items };
+    setStashed((current) => [...current, draft]);
+    setImages([]);
+    setPastes([]);
+    quotes.change(() => []);
+    update("");
+  };
+
+  const restoreDraft = (id: string) => {
+    const draft = stashed.find((entry) => entry.id === id);
+    if (!draft) return;
+    if (!draftIsEmpty) stashDraft();
+    setStashed((current) => current.filter((entry) => entry.id !== id));
+    setImages(draft.images);
+    setPastes(draft.pastes);
+    quotes.change(() => draft.quotes);
+    update(draft.text);
+  };
+
+  const stashOrRestore = () => {
+    if (queuedEdit) runShortcutAction("app.settings");
+    else if (!draftIsEmpty) stashDraft();
+    else if (stashed.length === 1) restoreDraft(stashed[0].id);
+    else if (stashed.length > 1) openPicker("drafts");
+    else runShortcutAction("app.settings");
+  };
+
   const pick = (option: MenuOption) => {
     if (picker) {
       setPicker(null);
       if (picker === "review") pickReview(option.id);
+      else if (picker === "drafts") restoreDraft(option.id);
       else if (picker === "agent") actions.switchAgent?.(option.id as AgentId);
       else {
         void configure(picker, option.id);
@@ -497,12 +541,17 @@ export function Composer({
   };
 
   const shortcutLabel = useShortcutLabels();
-  useShortcutActions({
-    "chat.agent": { handler: () => openPicker("agent"), enabled: !!actions.switchAgent },
-    "chat.mode": { handler: () => openPicker("mode") },
-    "chat.model": { handler: () => openPicker("model") },
-    "chat.effort": { handler: () => openPicker("effort"), enabled: efforts.length > 0 },
-  });
+  const [focused, setFocused] = useState(false);
+  useShortcutActions(
+    {
+      "chat.agent": { handler: () => openPicker("agent"), enabled: !!actions.switchAgent },
+      "chat.mode": { handler: () => openPicker("mode") },
+      "chat.model": { handler: () => openPicker("model") },
+      "chat.effort": { handler: () => openPicker("effort"), enabled: efforts.length > 0 },
+      "chat.stash": { handler: stashOrRestore },
+    },
+    focused
+  );
   const onKeyDown = (e: KeyboardEvent, caretAt: number) => {
     if (e.isComposing) return;
     pasteInlineRef.current = false;
@@ -567,7 +616,12 @@ export function Composer({
         : `Message ${agentLabel} — / for commands, ! to run a shell command, @ for files${canAttach ? ", paste images" : ""}`;
 
   return (
-    <div data-shortcut-context="chat" className="max-w-3xl mx-auto flex flex-col gap-1.5">
+    <div
+      data-shortcut-context="chat"
+      onFocus={() => setFocused(true)}
+      onBlur={(e) => setFocused(e.currentTarget.contains(e.relatedTarget))}
+      className="max-w-3xl mx-auto flex flex-col gap-1.5"
+    >
       <div className="relative">
         {menuOpen && (
           <OptionMenu
@@ -711,6 +765,13 @@ export function Composer({
                 onClick={() => openPicker("effort")}
               />
             )}
+            {stashed.length > 0 && !queuedEdit && (
+              <Chip
+                label="Restore a saved draft"
+                value={`${stashed.length} saved draft${stashed.length === 1 ? "" : "s"}`}
+                onClick={() => openPicker("drafts")}
+              />
+            )}
             <span className="ml-auto flex items-center gap-2">
               {controls.context && (
                 <button
@@ -799,7 +860,7 @@ const folderName = (folder?: string) =>
 const nothingFocused = () => !document.activeElement || document.activeElement === document.body;
 
 function pickerOptions(
-  picker: Picker,
+  picker: Exclude<Picker, "drafts">,
   controls: ChatControls,
   efforts: string[],
   agent: AgentId,
@@ -901,7 +962,7 @@ function Chip({
 }: {
   label: string;
   value: string;
-  shortcut: string;
+  shortcut?: string;
   highlighted?: boolean;
   tone?: { chip: string };
   icon?: ReactNode;
@@ -911,7 +972,7 @@ function Chip({
     <button
       type="button"
       aria-label={`${label}: ${value}`}
-      title={`${label} (${shortcut})`}
+      title={shortcut ? `${label} (${shortcut})` : label}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
       className={`h-6 flex items-center gap-1 px-2 rounded-md text-[0.6875rem] cursor-pointer transition-colors ${

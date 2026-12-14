@@ -52,7 +52,7 @@ export const bindings: Binding[] = [
   binding("app.workspace.add", "Add workspace", "Application", app, [shortcut("p")]),
   binding("app.reload", "Reload application", "Application", app, primary("r", "shift")),
   binding("app.sidebar", "Toggle sidebar", "Application", app, [shortcut("["), shortcut("{")]),
-  binding("app.settings", "Open settings", "Application", app, primary("s")),
+  binding("app.settings", "Open settings", "Application", ["list", "task"], primary("s")),
   binding("palette.settings", "Open settings", "Palette", ["palette"], primary("s"), {
     command: "app.settings",
     inText: true,
@@ -163,6 +163,9 @@ export const bindings: Binding[] = [
       { inText: true }
     )
   ),
+  binding("chat.stash", "Save draft for later or restore it", "Chat", ["chat"], primary("s"), {
+    inText: true,
+  }),
   binding("changes.nextFile", "Next changed file", "Changes", ["task"], [shortcut("j")], {
     repeat: true,
   }),

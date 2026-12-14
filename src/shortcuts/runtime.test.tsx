@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, renderHook } from "@testing-library/react";
 import {
   nativeBindings,
+  runShortcutAction,
   shortcutLabel,
   setShortcutCapture,
   setShortcutOverrides,
@@ -16,6 +17,21 @@ afterEach(async () => {
 });
 
 describe("shortcut routing", () => {
+  it("runs another registered action only while it is enabled", () => {
+    const openSettings = vi.fn();
+    const view = renderHook(
+      ({ enabled }) => useShortcutActions({ "app.settings": { handler: openSettings, enabled } }),
+      {
+        initialProps: { enabled: false },
+      }
+    );
+    runShortcutAction("app.settings");
+    runShortcutAction("list.new");
+    expect(openSettings).not.toHaveBeenCalled();
+    view.rerender({ enabled: true });
+    runShortcutAction("app.settings");
+    expect(openSettings).toHaveBeenCalledOnce();
+  });
   it("replaces defaults and executes only one action across hook instances", () => {
     const action = vi.fn();
     const other = vi.fn();
