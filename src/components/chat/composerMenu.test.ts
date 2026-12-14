@@ -58,6 +58,19 @@ describe("menuTrigger", () => {
     expect(menuTrigger('see @"~/x.md"', 13)).toBeNull();
     expect(menuTrigger("see @", 5)).toEqual({ kind: "mention", query: "", start: 4 });
   });
+
+  it("opens Linear issues for a # token only when issues are offered", () => {
+    expect(menuTrigger("see #wor-3", 10, true)).toEqual({
+      kind: "issue",
+      query: "wor-3",
+      start: 4,
+    });
+    expect(menuTrigger("#", 1, true)).toEqual({ kind: "issue", query: "", start: 0 });
+    expect(menuTrigger("see #wor-3", 10)).toBeNull();
+    expect(menuTrigger("## Heading", 2, true)).toBeNull();
+    expect(menuTrigger("# Heading", 9, true)).toBeNull();
+    expect(menuTrigger("color#fff", 9, true)).toBeNull();
+  });
 });
 
 describe("filterCommands", () => {
@@ -188,16 +201,21 @@ describe("promptMemory", () => {
     promptMemory.remember("k", "b");
     promptMemory.remember("k", "a");
     expect(promptMemory.history("k")).toEqual(["b", "a"]);
-    const draft = { text: "half", images: [], pastes: [] };
+    const draft = { text: "half", images: [], pastes: [], references: [] };
     promptMemory.saveDraft("k", draft);
     expect(promptMemory.draft("k")).toBe(draft);
-    promptMemory.saveDraft("k", { text: "", images: [], pastes: [] });
+    promptMemory.saveDraft("k", { text: "", images: [], pastes: [], references: [] });
     expect(promptMemory.draft("k").text).toBe("");
   });
 
   it("keeps a draft that only has attachments", () => {
     const pasted = { id: "p", text: "log", lines: 1, bytes: 3 };
-    promptMemory.saveDraft("attachments", { text: "", images: [], pastes: [pasted] });
+    promptMemory.saveDraft("attachments", {
+      text: "",
+      images: [],
+      pastes: [pasted],
+      references: [],
+    });
     expect(promptMemory.draft("attachments").pastes).toEqual([pasted]);
   });
 });

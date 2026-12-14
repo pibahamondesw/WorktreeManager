@@ -26,6 +26,13 @@ import {
   withTextAttachments,
 } from "./composerPastes";
 import { ChatQuote, QuoteLocation, quoteExcerpt, quoteOrigin, withQuotes } from "./chatQuotes";
+import {
+  ComposerReference,
+  issueReference,
+  referenceLabel,
+  withReference,
+  withReferences,
+} from "./composerReferences";
 import { MenuOption, OptionMenu } from "./OptionMenu";
 import { ComposerEditor, ComposerEditorHandle } from "./ComposerEditor";
 import {
@@ -39,6 +46,7 @@ import {
   ComposerDraft,
   describeStashedDraft,
   StashedDraft,
+  EMPTY_DRAFT,
   REVIEW_CHOICES,
   matchSlashCommands,
 } from "./composerMenu";
@@ -65,6 +73,8 @@ import {
 } from "../../services/agents";
 import { useAgentCatalog } from "../../hooks/useAgentCatalog";
 import { useFileDrop } from "../../hooks/useFileDrop";
+import { IssueSearchState, useLinearIssueSearch } from "../../hooks/useLinearIssueSearch";
+import { useLinear } from "../../contexts/useLinear";
 import { AgentId } from "../../types";
 import { bindingById, matches } from "../../shortcuts/catalog";
 import { IS_WINDOWS } from "../../platform";
@@ -138,6 +148,14 @@ const PICKER_LABEL: Record<Picker, string> = {
 const isPasteInlineShortcut = (event: KeyboardEvent) =>
   bindingById.get("chat.pasteInline")!.defaults.some((value) => matches(event, value));
 
+const TRIGGER_LABEL = { slash: "Commands", mention: "Files", issue: "Linear issues" };
+
+const ISSUE_SEARCH_EMPTY: Record<IssueSearchState, string> = {
+  loading: "Searching Linear…",
+  failed: "Couldn't load issues from Linear",
+  done: "No matching issues",
+};
+
 const labelFor = (options: { id: string; label: string }[], id: string | null) =>
   options.find((option) => option.id === id)?.label ?? id;
 
@@ -165,11 +183,13 @@ export function Composer({
   const [picker, setPicker] = useState<Picker | null>(null);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [active, setActive] = useState(0);
+  const [browsed, setBrowsed] = useState(false);
   const [files, setFiles] = useState<FileMatch[]>([]);
   const [recall, setRecall] = useState<number | null>(null);
   const [images, setImages] = useState<ImageAttachment[]>(savedDraft.images);
   const [pastes, setPastes] = useState<TextAttachment[]>(savedDraft.pastes);
   const [stashed, setStashed] = useState<StashedDraft[]>(() => promptMemory.stashed(memoryKey));
+  const [references, setReferences] = useState<ComposerReference[]>(savedDraft.references);
   const pasteInlineRef = useRef(false);
   const editId = queuedEdit?.id ?? null;
   const [shownEditId, setShownEditId] = useState<string | null>(null);
@@ -185,14 +205,15 @@ export function Composer({
   }
   if (editId !== shownEditId) {
     setShownEditId(editId);
-    const restored = queuedEdit ? { text: queuedEdit.text, images: [], pastes: [] } : setAside;
-    if (queuedEdit && !setAside) setSetAside({ text, images, pastes });
+    const restored = queuedEdit ? { ...EMPTY_DRAFT, text: queuedEdit.text } : setAside;
+    if (queuedEdit && !setAside) setSetAside({ text, images, pastes, references });
     if (!queuedEdit) setSetAside(null);
     if (restored) {
       setText(restored.text);
       setCaret(restored.text.length);
       setImages(restored.images);
       setPastes(restored.pastes);
+      setReferences(restored.references);
     }
   }
   const dropTargetRef = useRef<HTMLDivElement>(null);
@@ -207,21 +228,26 @@ export function Composer({
   const canAttachText = ready && !queuedEdit;
   const attachedTexts = canAttachText ? pastes : [];
   const quoted = canAttachText ? quotes.items : [];
-  const sendable = Boolean(text.trim() || attached.length || attachedTexts.length || quoted.length);
-  const shellCommand =
-    queuedEdit || attached.length || attachedTexts.length || quoted.length
-      ? null
-      : shellCommandOf(text);
+  const referenced = canAttachText ? references : [];
+  const hasContext = Boolean(
+    attached.length || attachedTexts.length || quoted.length || referenced.length
+  );
+  const sendable = Boolean(text.trim() || hasContext);
+  const shellCommand = queuedEdit || hasContext ? null : shellCommandOf(text);
+  const linearConnected = useLinear() !== null;
   const trigger =
-    picker || dismissed === text || shellCommand !== null ? null : menuTrigger(text, caret);
+    picker || dismissed === text || shellCommand !== null
+      ? null
+      : menuTrigger(text, caret, linearConnected && canAttachText);
   const mentionQuery = trigger?.kind === "mention" ? trigger.query : null;
+  const issueSearch = useLinearIssueSearch(trigger?.kind === "issue" ? trigger.query : null);
   const foldersKey = folders.join("\n");
 
   const keepEditText = queuedEdit?.keepText;
   useEffect(() => {
     if (keepEditText) keepEditText(text);
-    else promptMemory.saveDraft(memoryKey, { text, images, pastes });
-  }, [memoryKey, text, images, pastes, keepEditText]);
+    else promptMemory.saveDraft(memoryKey, { text, images, pastes, references });
+  }, [memoryKey, text, images, pastes, references, keepEditText]);
 
   useEffect(() => promptMemory.saveStashed(memoryKey, stashed), [memoryKey, stashed]);
 
@@ -267,9 +293,21 @@ export function Composer({
         }))
       : trigger?.kind === "mention"
         ? files.map((file) => ({ id: file.path, label: file.name, description: file.path }))
-        : [];
+        : trigger?.kind === "issue"
+          ? issueSearch.issues.map((issue) => ({
+              id: issue.id,
+              label: issue.identifier,
+              description: [issue.title, issue.stateName].filter(Boolean).join(" · "),
+            }))
+          : [];
   const menuOpen = picker !== null || (trigger !== null && !midMessageSlashWithoutMatches);
   const activeIndex = Math.min(active, Math.max(0, options.length - 1));
+
+  /** `#` is common in prose (`PR #42`), so Enter only picks an issue the user chose or is typing the identifier of. */
+  const picksOnEnter = (option: MenuOption) =>
+    trigger?.kind !== "issue" ||
+    browsed ||
+    (trigger.query !== "" && option.label.toLowerCase().startsWith(trigger.query.toLowerCase()));
 
   const focus = (nextCaret?: number) =>
     requestAnimationFrame(() => editorRef.current?.focus(nextCaret));
@@ -287,6 +325,7 @@ export function Composer({
     setText(next);
     setCaret(nextCaret);
     setActive(0);
+    setBrowsed(false);
     setRecall(null);
     focus(nextCaret);
   };
@@ -306,6 +345,7 @@ export function Composer({
   const openPicker = (next: Picker) => {
     setPicker(next);
     setActive(0);
+    setBrowsed(false);
     focus();
   };
 
@@ -330,13 +370,22 @@ export function Composer({
     update(`/review ${choice} `);
   };
 
-  const draftIsEmpty = !text.trim() && !images.length && !pastes.length && !quotes.items.length;
+  const draftIsEmpty =
+    !text.trim() && !images.length && !pastes.length && !references.length && !quotes.items.length;
 
   const stashDraft = () => {
-    const draft = { id: crypto.randomUUID(), text, images, pastes, quotes: quotes.items };
+    const draft = {
+      id: crypto.randomUUID(),
+      text,
+      images,
+      pastes,
+      references,
+      quotes: quotes.items,
+    };
     setStashed((current) => [...current, draft]);
     setImages([]);
     setPastes([]);
+    setReferences([]);
     quotes.change(() => []);
     update("");
   };
@@ -348,6 +397,7 @@ export function Composer({
     setStashed((current) => current.filter((entry) => entry.id !== id));
     setImages(draft.images);
     setPastes(draft.pastes);
+    setReferences(draft.references);
     quotes.change(() => draft.quotes);
     update(draft.text);
   };
@@ -379,6 +429,10 @@ export function Composer({
     } else if (trigger?.kind === "mention") {
       const next = insertMention(text, trigger.start, caret, option.id);
       update(next.text, next.caret);
+    } else if (trigger?.kind === "issue") {
+      const issue = issueSearch.issues.find((candidate) => candidate.id === option.id);
+      if (issue) setReferences((current) => withReference(current, issueReference(issue)));
+      update(`${text.slice(0, trigger.start)}${text.slice(caret)}`, trigger.start);
     }
   };
 
@@ -479,10 +533,7 @@ export function Composer({
     const message = text.trim();
     if (!sendable || !ready) return;
     if (shellCommand !== null) return runShell(shellCommand);
-    const local =
-      attached.length || attachedTexts.length || quoted.length
-        ? null
-        : localCommand(message, commandControls);
+    const local = hasContext ? null : localCommand(message, commandControls);
     if (local) {
       update("");
       if (local.kind === "picker") openPicker(local.picker);
@@ -500,10 +551,11 @@ export function Composer({
     if (sendingRef.current) return;
     sendingRef.current = true;
     onError(null);
-    const draft = { text, images, pastes };
+    const draft = { text, images, pastes, references };
     if (message) promptMemory.remember(memoryKey, message);
     setImages([]);
     setPastes([]);
+    setReferences([]);
     quotes.change((current) => current.filter((quote) => !quoted.includes(quote)));
     update("");
     try {
@@ -513,13 +565,14 @@ export function Composer({
         )
       );
       await actions.send(
-        withTextAttachments(withQuotes(message, quoted), sentTexts),
+        withTextAttachments(withReferences(withQuotes(message, quoted), referenced), sentTexts),
         attached.map(({ mediaType, data }) => ({ mediaType, data }))
       );
     } catch (e) {
       setText((current) => current || draft.text);
       setImages((current) => (current.length ? current : draft.images));
       setPastes((current) => (current.length ? current : draft.pastes));
+      setReferences((current) => (current.length ? current : draft.references));
       quotes.change((current) => (current.length ? current : quoted));
       onError(String(e));
     } finally {
@@ -570,10 +623,11 @@ export function Composer({
         e.preventDefault();
         const step = e.key === "ArrowDown" ? 1 : -1;
         setActive((activeIndex + step + options.length) % Math.max(1, options.length));
+        setBrowsed(true);
         return;
       }
       if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
-        if (options[activeIndex]) {
+        if (options[activeIndex] && (e.key === "Tab" || picksOnEnter(options[activeIndex]))) {
           e.preventDefault();
           pick(options[activeIndex]);
           return;
@@ -613,7 +667,7 @@ export function Composer({
       ? `Starting ${agentLabel}…`
       : busy
         ? `${agentLabel} is working — messages you send now run after this turn${descriptor.capabilities.steer ? " unless you steer them" : ""} (Esc to stop)`
-        : `Message ${agentLabel} — / for commands, ! to run a shell command, @ for files${canAttach ? ", paste images" : ""}`;
+        : `Message ${agentLabel} — / for commands, ! to run a shell command, @ for files${linearConnected ? ", # for Linear issues" : ""}${canAttach ? ", paste images" : ""}`;
 
   return (
     <div
@@ -625,11 +679,17 @@ export function Composer({
       <div className="relative">
         {menuOpen && (
           <OptionMenu
-            label={picker ? PICKER_LABEL[picker] : trigger?.kind === "slash" ? "Commands" : "Files"}
+            label={picker ? PICKER_LABEL[picker] : TRIGGER_LABEL[trigger!.kind]}
             options={options}
             active={activeIndex}
             numbered={picker !== null}
-            empty={trigger?.kind === "mention" ? "No matching files" : undefined}
+            empty={
+              trigger?.kind === "mention"
+                ? "No matching files"
+                : trigger?.kind === "issue"
+                  ? ISSUE_SEARCH_EMPTY[issueSearch.state]
+                  : undefined
+            }
             onHover={setActive}
             onPick={pick}
           />
@@ -700,6 +760,19 @@ export function Composer({
               ))}
             </ul>
           )}
+          {referenced.length > 0 && (
+            <ul aria-label="References" className="flex flex-wrap gap-2 px-3 pt-2">
+              {referenced.map((reference) => (
+                <ReferenceChip
+                  key={reference.id}
+                  reference={reference}
+                  onRemove={() =>
+                    setReferences((current) => current.filter((r) => r.id !== reference.id))
+                  }
+                />
+              ))}
+            </ul>
+          )}
           {queuedEdit && (
             <p className="px-3 pt-2 text-xs text-accent">
               Editing a queued message; it waits until you save it.
@@ -719,6 +792,7 @@ export function Composer({
               setText(value);
               setCaret(nextCaret);
               setActive(0);
+              setBrowsed(false);
               setRecall(null);
               setDismissed(null);
             }}
@@ -941,6 +1015,35 @@ function QuoteChip({
       <button
         type="button"
         aria-label={`Remove quote “${excerpt}”`}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={onRemove}
+        className="h-4 w-4 shrink-0 flex items-center justify-center rounded-full text-text-secondary hover:text-text-primary cursor-pointer"
+      >
+        <CloseIcon size={8} />
+      </button>
+    </li>
+  );
+}
+
+function ReferenceChip({
+  reference,
+  onRemove,
+}: {
+  reference: ComposerReference;
+  onRemove: () => void;
+}) {
+  const label = referenceLabel(reference);
+  return (
+    <li
+      title={reference.status ? `${label} (${reference.status})` : label}
+      className="flex min-w-0 max-w-full items-center gap-1 rounded-md border border-border pl-1.5 pr-1 py-1 text-xs text-text-secondary"
+    >
+      <span className="min-w-0 max-w-80 truncate">
+        <span className="font-mono text-text-muted">{reference.identifier}</span> {reference.title}
+      </span>
+      <button
+        type="button"
+        aria-label={`Remove ${reference.identifier}`}
         onMouseDown={(e) => e.preventDefault()}
         onClick={onRemove}
         className="h-4 w-4 shrink-0 flex items-center justify-center rounded-full text-text-secondary hover:text-text-primary cursor-pointer"

@@ -75,6 +75,8 @@ import { resize } from "../../test/fakeObserveResize";
 import { layOutScroller, placeAt, positionOf } from "../../test/fakeLayout";
 import { saveToolVisibility } from "./toolVisibilityPreference";
 import { useShortcutActions } from "../../shortcuts/runtime";
+import { LinearContext } from "../../contexts/useLinear";
+import { LinearService } from "../../services/linear";
 
 const editorOf = (box: HTMLElement) => EditorView.findFromDOM(box)!;
 const composerText = (box: HTMLElement) => editorOf(box).state.doc.toString();
@@ -3462,5 +3464,169 @@ describe("Tool calls in chat", () => {
     fireEvent.click(group);
     expect(screen.getByText("run tests")).toBeInTheDocument();
     expect(screen.queryByText("grep bug")).not.toBeInTheDocument();
+  });
+});
+
+describe("Linear issue references", () => {
+  const loginIssue = {
+    id: "i1",
+    identifier: "WOR-1",
+    title: "Fix the login",
+    branchName: "wor-1-fix-the-login",
+    description: "Users get logged out.",
+    stateName: "Todo",
+    priority: 2,
+    updatedAt: "2026-12-01T00:00:00Z",
+  };
+  const searchedIssue = { ...loginIssue, id: "i2", identifier: "WOR-2", title: "Log rotation" };
+  const fakeLinear = (fetchSuggestedIssues: (query?: string) => Promise<unknown>) =>
+    ({ fetchSuggestedIssues: vi.fn(fetchSuggestedIssues) }) as unknown as LinearService;
+  const renderWithLinear = (linear: LinearService | null, taskId: string) =>
+    render(
+      <LinearContext.Provider value={linear}>
+        <ChatPane taskId={taskId} agent="claude" folders={["/wt/a"]} />
+      </LinearContext.Provider>
+    );
+  const readyComposer = async () => {
+    const box = await screen.findByRole("textbox", { name: "Message Claude Code" });
+    await waitFor(() => expect(box).not.toHaveAttribute("aria-disabled"));
+    return box;
+  };
+  const sentText = () =>
+    (
+      mocks.invoke.mock.calls.find(([command]) => command === "chat_send")?.[1] as
+        | { text: string }
+        | undefined
+    )?.text;
+  const referenced = async (identifier: string) => {
+    expect(await screen.findByRole("list", { name: "References" })).toHaveTextContent(identifier);
+    await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+  };
+
+  it("references a picked issue and sends its content before the message", async () => {
+    const linear = fakeLinear((query) => Promise.resolve(query ? [searchedIssue] : [loginIssue]));
+    renderWithLinear(linear, "issues-1");
+    const box = await readyComposer();
+    expect(box).toHaveAttribute("aria-placeholder", expect.stringContaining("# for Linear issues"));
+
+    await typeInto(box, "look at #log");
+    expect(await screen.findByRole("option", { name: /WOR-2/ })).toBeInTheDocument();
+    expect(linear.fetchSuggestedIssues).toHaveBeenCalledWith("log");
+    fireEvent.mouseDown(screen.getByRole("option", { name: /WOR-1/ }));
+
+    expect(composerText(box)).toBe("look at ");
+    expect(screen.getByRole("list", { name: "References" })).toHaveTextContent(
+      "WOR-1 Fix the login"
+    );
+    await typeInto(box, "Why does this happen?");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() =>
+      expect(sentText()).toBe(
+        "Linear issue WOR-1: Fix the login (status: Todo)\n```markdown\nUsers get logged out.\n```\n\nWhy does this happen?"
+      )
+    );
+    expect(screen.queryByRole("list", { name: "References" })).not.toBeInTheDocument();
+  });
+
+  it("sends a reference alone and removes references on request", async () => {
+    renderWithLinear(
+      fakeLinear(() => Promise.resolve([loginIssue, searchedIssue])),
+      "issues-2"
+    );
+    const box = await readyComposer();
+    for (const identifier of ["WOR-1", "WOR-2"]) {
+      await typeInto(box, "#");
+      fireEvent.mouseDown(await screen.findByRole("option", { name: new RegExp(identifier) }));
+      await referenced(identifier);
+    }
+    const remove = screen.getByRole("button", { name: "Remove WOR-1" });
+    expect(fireEvent.mouseDown(remove)).toBe(false);
+    fireEvent.click(remove);
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(sentText()).toMatch(/^Linear issue WOR-2: Log rotation/));
+  });
+
+  it("sends a # in prose on Enter instead of picking an issue", async () => {
+    renderWithLinear(
+      fakeLinear(() => Promise.resolve([{ ...loginIssue, title: "PR 42" }])),
+      "issues-6"
+    );
+    const box = await readyComposer();
+    await typeInto(box, "fix the regression from PR #42");
+    await screen.findByRole("option", { name: /WOR-1/ });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(sentText()).toBe("fix the regression from PR #42"));
+  });
+
+  it("picks an issue on Enter when typing its identifier or after browsing", async () => {
+    renderWithLinear(
+      fakeLinear(() => Promise.resolve([loginIssue, searchedIssue])),
+      "issues-7"
+    );
+    const box = await readyComposer();
+    await typeInto(box, "#wor-2");
+    await screen.findByRole("option", { name: /WOR-2/ });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await referenced("WOR-2");
+    await typeInto(box, "#");
+    await screen.findByRole("option", { name: /WOR-1/ });
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    fireEvent.keyDown(box, { key: "ArrowUp" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(screen.getByRole("list", { name: "References" })).toHaveTextContent(
+      /WOR-2 Log rotation.*WOR-1 Fix the login/
+    );
+    expect(sentText()).toBeUndefined();
+  });
+
+  it("saves referenced issues with the draft and restores them", async () => {
+    renderWithLinear(
+      fakeLinear(() => Promise.resolve([loginIssue])),
+      "issues-8"
+    );
+    const box = await readyComposer();
+    await typeInto(box, "#");
+    fireEvent.mouseDown(await screen.findByRole("option", { name: /WOR-1/ }));
+    await referenced("WOR-1");
+    fireEvent.keyDown(box, { key: "s", metaKey: true });
+    await waitFor(() =>
+      expect(screen.queryByRole("list", { name: "References" })).not.toBeInTheDocument()
+    );
+    expect(
+      screen.getByRole("button", { name: "Restore a saved draft: 1 saved draft" })
+    ).toBeInTheDocument();
+    fireEvent.keyDown(box, { key: "s", metaKey: true });
+    await referenced("WOR-1");
+  });
+
+  it("tells when Linear can't load the issues", async () => {
+    renderWithLinear(
+      fakeLinear(() => Promise.reject(new Error("offline"))),
+      "issues-3"
+    );
+    const box = await readyComposer();
+    await typeInto(box, "#");
+    expect(await screen.findByText("Couldn't load issues from Linear")).toBeInTheDocument();
+  });
+
+  it("tells when searching Linear fails", async () => {
+    renderWithLinear(
+      fakeLinear((query) => (query ? Promise.reject(new Error("offline")) : Promise.resolve([]))),
+      "issues-5"
+    );
+    const box = await readyComposer();
+    await typeInto(box, "#login");
+    expect(await screen.findByText("Couldn't load issues from Linear")).toBeInTheDocument();
+  });
+
+  it("leaves # as text without a Linear connection", async () => {
+    renderWithLinear(null, "issues-4");
+    const box = await readyComposer();
+    expect(box).not.toHaveAttribute(
+      "aria-placeholder",
+      expect.stringContaining("# for Linear issues")
+    );
+    await typeInto(box, "#wor");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   });
 });
