@@ -677,6 +677,52 @@ describe("ChatPane", () => {
   };
   const largeLog = "error: something failed\n".repeat(1400);
 
+  const attachPreviewableImage = async (taskId: string) => {
+    render(<ChatPane taskId={taskId} agent="claude" folders={["/wt/a"]} />);
+    const box = await readyComposer();
+    typeInto(box, "Look at this");
+    fireEvent.paste(box, {
+      clipboardData: { files: [new File(["hi"], "one.png", { type: "image/png" })] },
+    });
+    const thumbnails = await screen.findByRole("list", { name: "Attached images" });
+    await waitFor(() => expect(within(thumbnails).getAllByRole("img")).toHaveLength(1));
+    box.focus();
+    fireEvent.click(screen.getByRole("button", { name: "Preview one.png" }));
+    const viewer = screen.getByRole("dialog", { name: "Preview of one.png" });
+    expect(within(viewer).getByRole("img", { name: "one.png" })).toBeInTheDocument();
+    expect(viewer).toHaveFocus();
+    return { box, viewer };
+  };
+
+  it("previews an attached image and closes with Escape without touching the draft", async () => {
+    const { box, viewer } = await attachPreviewableImage("preview-1");
+    fireEvent.keyDown(viewer, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(box).toHaveFocus();
+    expect(composerText(box)).toBe("Look at this");
+    expect(screen.getByRole("list", { name: "Attached images" })).toBeInTheDocument();
+  });
+
+  it("closes the image preview on a click outside the image, not on the image", async () => {
+    const { box, viewer } = await attachPreviewableImage("preview-2");
+    const image = within(viewer).getByRole("img", { name: "one.png" });
+    fireEvent.mouseDown(image);
+    fireEvent.click(image);
+    fireEvent.mouseDown(image);
+    fireEvent.click(viewer);
+    expect(viewer).toBeInTheDocument();
+    fireEvent.mouseDown(viewer);
+    fireEvent.click(viewer);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(box).toHaveFocus();
+  });
+
+  it("closes the image preview with its close button", async () => {
+    await attachPreviewableImage("preview-3");
+    fireEvent.click(screen.getByRole("button", { name: "Close image preview" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it("attaches pastes of 32 KB or more as removable text and sends them after the message", async () => {
     render(<ChatPane taskId="paste-1" agent="claude" folders={["/wt/a"]} />);
     const box = await readyComposer();
