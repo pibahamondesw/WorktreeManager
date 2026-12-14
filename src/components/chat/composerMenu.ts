@@ -3,13 +3,18 @@ import { ImageAttachment } from "./composerImages";
 import { TextAttachment } from "./composerPastes";
 import { ChatQuote } from "./chatQuotes";
 import { MenuOption } from "./OptionMenu";
+import { ComposerReference } from "./composerReferences";
 
 export type MenuTrigger =
   | { kind: "slash"; query: string; start: number }
-  | { kind: "mention"; query: string; start: number };
+  | { kind: "mention"; query: string; start: number }
+  | { kind: "issue"; query: string; start: number };
 
-/** Which completion menu the caret is in: a `/command`, an `@path` or an unclosed `@"path` token. */
-export function menuTrigger(text: string, caret: number): MenuTrigger | null {
+/**
+ * Which completion menu the caret is in: a `/command`, an `@path`, an unclosed `@"path` token or,
+ * when Linear is connected, a `#issue` token.
+ */
+export function menuTrigger(text: string, caret: number, issues = false): MenuTrigger | null {
   const before = text.slice(0, caret);
   const slash = /(^|\s)\/(\S*)$/.exec(before);
   if (slash) return { kind: "slash", query: slash[2], start: caret - slash[2].length - 1 };
@@ -18,6 +23,8 @@ export function menuTrigger(text: string, caret: number): MenuTrigger | null {
     const token = mention[0].length - mention[1].length;
     return { kind: "mention", query: mention[2] ?? mention[3] ?? "", start: caret - token };
   }
+  const issue = issues ? /(^|\s)#([^\s#]*)$/.exec(before) : null;
+  if (issue) return { kind: "issue", query: issue[2], start: caret - issue[2].length - 1 };
   return null;
 }
 
@@ -182,12 +189,13 @@ export interface ComposerDraft {
   text: string;
   images: ImageAttachment[];
   pastes: TextAttachment[];
+  references: ComposerReference[];
 }
 
-const EMPTY_DRAFT: ComposerDraft = { text: "", images: [], pastes: [] };
+export const EMPTY_DRAFT: ComposerDraft = { text: "", images: [], pastes: [], references: [] };
 
 const isEmptyDraft = (draft: ComposerDraft) =>
-  !draft.text && !draft.images.length && !draft.pastes.length;
+  !draft.text && !draft.images.length && !draft.pastes.length && !draft.references.length;
 
 /** A draft saved for later with ⌘S, quotes included, until the user restores it. */
 export interface StashedDraft extends ComposerDraft {
@@ -223,6 +231,7 @@ export function describeStashedDraft(draft: StashedDraft): MenuOption {
   const attachments = [
     countLabel(draft.images.length, "image"),
     countLabel(draft.pastes.length, "pasted text"),
+    countLabel(draft.references.length, "issue"),
     countLabel(draft.quotes.length, "quote"),
   ].filter(Boolean);
   return {

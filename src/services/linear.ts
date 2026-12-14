@@ -276,6 +276,19 @@ const ISSUES_BATCH_QUERY = `
 
 // ---- Pure helpers ----
 
+/** Suggested issues matching the query locally, then remote results not among them. */
+export function matchIssues(suggested: LinearIssue[], found: LinearIssue[], query: string) {
+  const q = query.trim().toLowerCase();
+  if (!q) return suggested;
+  const local = suggested.filter((issue) =>
+    [issue.identifier, issue.title, issue.projectName, issue.description, issue.branchName].some(
+      (value) => value?.toLowerCase().includes(q)
+    )
+  );
+  const localIds = new Set(local.map((issue) => issue.id));
+  return [...local, ...found.filter((issue) => !localIds.has(issue.id))];
+}
+
 function mapIssueNode(node: GqlIssueNode): LinearIssue {
   return {
     id: node.id,

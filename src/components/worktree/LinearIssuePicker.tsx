@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useRef, ReactNode, KeyboardEvent } from "react";
 import { LinearIssue } from "../../types";
 import { useLinear } from "../../contexts/useLinear";
+import { matchIssues } from "../../services/linear";
 import { useDebounce } from "../../hooks/useDebounce";
 import { Badge } from "../ui/Badge";
 import { SpinnerIcon, SearchIcon } from "../ui/Icons";
@@ -86,17 +87,10 @@ export function LinearIssuePicker({
     };
   }, [query, debouncedQuery, linear]);
 
-  const issues = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return cachedIssues;
-    const local = cachedIssues.filter((issue) =>
-      [issue.identifier, issue.title, issue.projectName, issue.description, issue.branchName].some(
-        (value) => value?.toLowerCase().includes(q)
-      )
-    );
-    const localIds = new Set(local.map((issue) => issue.id));
-    return [...local, ...remoteResults.filter((issue) => !localIds.has(issue.id))];
-  }, [query, cachedIssues, remoteResults]);
+  const issues = useMemo(
+    () => matchIssues(cachedIssues, remoteResults, query),
+    [query, cachedIssues, remoteResults]
+  );
 
   useEffect(() => setActiveIndex(0), [query]);
 
