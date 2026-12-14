@@ -20,7 +20,7 @@ interface ChatTabTitles {
   renamable: AgentId[];
 }
 
-const conversationKey = (agent: AgentId, conversation: string) => `${agent}:${conversation}`;
+export const conversationKey = (agent: AgentId, conversation: string) => `${agent}:${conversation}`;
 
 /** What a tab's dot shows: only states that ask for a look, not an idle chat. */
 export function tabIndicator(chat: ChatInfo | undefined): TaskIndicator | null {
@@ -34,7 +34,7 @@ export function tabIndicator(chat: ChatInfo | undefined): TaskIndicator | null {
 }
 
 /** Loads conversation titles of the agents with tabs open; one agent failing hides only its own. */
-async function loadTitles(
+export async function loadTitles(
   taskId: string,
   agents: AgentId[],
   folders: string[]

@@ -20,6 +20,7 @@ import {
 } from "react";
 import { useMouseReorder } from "../../hooks/useMouseReorder";
 import { LinearProvider } from "../../contexts/LinearContext";
+import { WorkspaceTasksContext } from "../../contexts/useWorkspaceTasks";
 import { useEphemeralToast } from "../../hooks/useEphemeralToast";
 import { useRevealRing } from "../../hooks/useRevealRing";
 import { useProgressiveRows } from "../../hooks/useProgressiveRows";
@@ -324,6 +325,11 @@ export function WorktreeList({
   const [revealNonce, setRevealNonce] = useState(0);
   const [allExits, setExits] = useState<Exits>(new Map());
   const exits = useMemo(() => exitsIn(allExits, workspace?.id), [allExits, workspace?.id]);
+  const linearOrgUrlKey = workspace?.linearOrgUrlKey ?? null;
+  const workspaceTasks = useMemo(
+    () => ({ tasks: allTasks, linearOrgUrlKey }),
+    [allTasks, linearOrgUrlKey]
+  );
   const finishDeparture = useCallback(
     (taskId: string) => setExits((current) => withExit(current, taskId, undefined)),
     []
@@ -635,30 +641,32 @@ export function WorktreeList({
     <LinearProvider apiKey={workspace.linearApiKey ?? null}>
       <div className="flex-1 flex flex-col min-h-0 min-w-0 relative">
         {openTask && openedTask && (
-          <TaskEditorContext.Provider value={editorApp}>
-            <TaskView
-              key={openTask.id}
-              task={openTask}
-              surface={openedTask.surface}
-              linearInfo={openTask.linearIssueId ? linearInfo[openTask.linearIssueId] : undefined}
-              linearOrgUrlKey={workspace.linearOrgUrlKey}
-              gitStatus={aggregateTaskStatus(openTask, gitStatuses)}
-              sidebarCollapsed={sidebarCollapsed}
-              onExpandSidebar={onExpandSidebar}
-              onBack={handleCloseTask}
-              onSwitchSurface={(surface) => onSwitchSurface(openTask.id, surface)}
-              agentActivity={agentActivities[openTask.id]}
-              onRename={
-                openTask.linearIssueId ? (title) => onTaskRenamed(openTask.id, title) : undefined
-              }
-              onRenameError={showToast}
-              onSnooze={async (until) => {
-                await onTaskSnoozed(openTask.id, until);
-                showToast("Task snoozed");
-              }}
-              setupControls={setupControls}
-            />
-          </TaskEditorContext.Provider>
+          <WorkspaceTasksContext.Provider value={workspaceTasks}>
+            <TaskEditorContext.Provider value={editorApp}>
+              <TaskView
+                key={openTask.id}
+                task={openTask}
+                surface={openedTask.surface}
+                linearInfo={openTask.linearIssueId ? linearInfo[openTask.linearIssueId] : undefined}
+                linearOrgUrlKey={workspace.linearOrgUrlKey}
+                gitStatus={aggregateTaskStatus(openTask, gitStatuses)}
+                sidebarCollapsed={sidebarCollapsed}
+                onExpandSidebar={onExpandSidebar}
+                onBack={handleCloseTask}
+                onSwitchSurface={(surface) => onSwitchSurface(openTask.id, surface)}
+                agentActivity={agentActivities[openTask.id]}
+                onRename={
+                  openTask.linearIssueId ? (title) => onTaskRenamed(openTask.id, title) : undefined
+                }
+                onRenameError={showToast}
+                onSnooze={async (until) => {
+                  await onTaskSnoozed(openTask.id, until);
+                  showToast("Task snoozed");
+                }}
+                setupControls={setupControls}
+              />
+            </TaskEditorContext.Provider>
+          </WorkspaceTasksContext.Provider>
         )}
         {/* The grid stays mounted while a task is open so returning is instant (no re-probing of
             editors, no card remounts). */}

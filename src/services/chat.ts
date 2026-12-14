@@ -436,6 +436,14 @@ export interface ChatSessionList {
 export const chatSessions = (taskId: string, agent: AgentId, folders: string[]) =>
   invoke<ChatSessionList>("chat_sessions", { taskId, agent, folders });
 
+/** A task's conversation as another task's agent reads it: a digest of its turns. */
+export const chatConversationDigest = (
+  taskId: string,
+  agent: string,
+  folders: string[],
+  conversationId: string
+) => invoke<string>("chat_conversation_digest", { taskId, agent, folders, conversationId });
+
 export const chatTabHasMessages = (
   taskId: string,
   agent: AgentId,

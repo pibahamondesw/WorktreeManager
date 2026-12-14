@@ -213,6 +213,16 @@ impl Fixture {
         ))
     }
 
+    fn digest(&self, agent: &str, id: &str) -> Result<String, String> {
+        tauri::async_runtime::block_on(chat_conversation_digest(
+            self.app.handle().clone(),
+            "task".into(),
+            agent.into(),
+            self.repositories.folders.clone(),
+            id.into(),
+        ))
+    }
+
     fn rename(&self, agent: &str, id: &str, title: &str) -> Result<(), String> {
         tauri::async_runtime::block_on(chat_session_rename(
             self.app.handle().clone(),
@@ -1504,6 +1514,37 @@ fn claude_catalogue_reads_transcripts_and_renames_through_the_live_session_when_
         renamed().last() == Some(&json!("Live"))
     });
     assert!(renamed().contains(&json!("Headless")));
+}
+
+#[test]
+fn a_referenced_conversation_is_read_as_a_digest_without_resuming_it() {
+    let fixture = Fixture::new();
+    let digest = fixture.digest("claude", "parent").unwrap();
+    assert!(digest.starts_with("<referenced_conversation from=\"Claude Code\">"));
+    assert!(digest.contains("[User]\nfirst"));
+    assert!(fixture.logged("argv.jsonl").is_empty());
+    assert_eq!(
+        fixture.digest("claude", "missing").unwrap_err(),
+        "Conversation missing has no messages"
+    );
+    assert!(fixture.digest("gemini", "parent").is_err());
+}
+
+#[test]
+fn a_referenced_fork_is_read_before_the_agent_saves_it() {
+    let fixture = Fixture::new();
+    let cwd = fixture.repositories.folders[0].clone();
+    fixture.open("claude", OpenMode::Restart).unwrap();
+    fixture
+        .apply("claude", "u2", HistoryAction::Conversation, None)
+        .unwrap();
+    let fork = conversation_store(fixture.app.handle())
+        .unwrap()
+        .get("task", "claude", &cwd)
+        .unwrap();
+    let digest = fixture.digest("claude", &fork).unwrap();
+    assert!(digest.contains("[User]\nfirst"));
+    assert!(digest.contains("[Claude Code]\nanswer"));
 }
 
 #[test]

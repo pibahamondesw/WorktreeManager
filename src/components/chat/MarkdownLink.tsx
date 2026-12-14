@@ -1,3 +1,5 @@
+import { isReferenceUrl } from "./composerReferences";
+import { ReferenceChip } from "./ReferenceChip";
 import { ComponentProps, MouseEvent, useContext, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { openFileInEditor } from "../../services/openEditor";
@@ -11,7 +13,13 @@ const FILE_EDITOR_LABELS = {
   zed: "Open in Zed",
 } as const;
 
-export function MarkdownLink({ href, children, title }: ComponentProps<"a">) {
+export function MarkdownLink(props: ComponentProps<"a">) {
+  if (isReferenceUrl(props.href))
+    return <ReferenceChip url={props.href!}>{props.children}</ReferenceChip>;
+  return <FileOrWebLink {...props} />;
+}
+
+function FileOrWebLink({ href, children, title }: ComponentProps<"a">) {
   const [linkError, setLinkError] = useState<string | null>(null);
   const preview = useMarkdownPreview();
   const editor = useContext(TaskEditorContext);

@@ -60,16 +60,34 @@ describe("menuTrigger", () => {
   });
 
   it("opens Linear issues for a # token only when issues are offered", () => {
-    expect(menuTrigger("see #wor-3", 10, true)).toEqual({
+    expect(menuTrigger("see #wor-3", 10, { issues: true })).toEqual({
       kind: "issue",
       query: "wor-3",
       start: 4,
     });
-    expect(menuTrigger("#", 1, true)).toEqual({ kind: "issue", query: "", start: 0 });
+    expect(menuTrigger("#", 1, { issues: true })).toEqual({ kind: "issue", query: "", start: 0 });
     expect(menuTrigger("see #wor-3", 10)).toBeNull();
-    expect(menuTrigger("## Heading", 2, true)).toBeNull();
-    expect(menuTrigger("# Heading", 9, true)).toBeNull();
-    expect(menuTrigger("color#fff", 9, true)).toBeNull();
+    expect(menuTrigger("## Heading", 2, { issues: true })).toBeNull();
+    expect(menuTrigger("# Heading", 9, { issues: true })).toBeNull();
+    expect(menuTrigger("color#fff", 9, { issues: true })).toBeNull();
+  });
+
+  it("opens other tasks' conversations for a & token only when they are offered", () => {
+    const conversations = { conversations: true };
+    expect(menuTrigger("see &wor-3", 10, conversations)).toEqual({
+      kind: "conversation",
+      query: "wor-3",
+      start: 4,
+    });
+    expect(menuTrigger("&", 1, conversations)).toEqual({
+      kind: "conversation",
+      query: "",
+      start: 0,
+    });
+    expect(menuTrigger("see &wor-3", 10)).toBeNull();
+    expect(menuTrigger("make && test", 7, conversations)).toBeNull();
+    expect(menuTrigger("R&D", 3, conversations)).toBeNull();
+    expect(menuTrigger("you & me", 6, conversations)).toBeNull();
   });
 });
 

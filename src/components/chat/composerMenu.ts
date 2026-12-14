@@ -8,13 +8,18 @@ import { ComposerReference } from "./composerReferences";
 export type MenuTrigger =
   | { kind: "slash"; query: string; start: number }
   | { kind: "mention"; query: string; start: number }
-  | { kind: "issue"; query: string; start: number };
+  | { kind: "issue"; query: string; start: number }
+  | { kind: "conversation"; query: string; start: number };
 
 /**
- * Which completion menu the caret is in: a `/command`, an `@path`, an unclosed `@"path` token or,
- * when Linear is connected, a `#issue` token.
+ * Which completion menu the caret is in: a `/command`, an `@path`, an unclosed `@"path` token, a
+ * `#issue` token when Linear is connected or a `&task` token when other tasks may have conversations.
  */
-export function menuTrigger(text: string, caret: number, issues = false): MenuTrigger | null {
+export function menuTrigger(
+  text: string,
+  caret: number,
+  { issues = false, conversations = false } = {}
+): MenuTrigger | null {
   const before = text.slice(0, caret);
   const slash = /(^|\s)\/(\S*)$/.exec(before);
   if (slash) return { kind: "slash", query: slash[2], start: caret - slash[2].length - 1 };
@@ -25,6 +30,13 @@ export function menuTrigger(text: string, caret: number, issues = false): MenuTr
   }
   const issue = issues ? /(^|\s)#([^\s#]*)$/.exec(before) : null;
   if (issue) return { kind: "issue", query: issue[2], start: caret - issue[2].length - 1 };
+  const conversation = conversations ? /(^|\s)&([^\s&]*)$/.exec(before) : null;
+  if (conversation)
+    return {
+      kind: "conversation",
+      query: conversation[2],
+      start: caret - conversation[2].length - 1,
+    };
   return null;
 }
 
@@ -231,7 +243,7 @@ export function describeStashedDraft(draft: StashedDraft): MenuOption {
   const attachments = [
     countLabel(draft.images.length, "image"),
     countLabel(draft.pastes.length, "pasted text"),
-    countLabel(draft.references.length, "issue"),
+    countLabel(draft.references.length, "reference"),
     countLabel(draft.quotes.length, "quote"),
   ].filter(Boolean);
   return {

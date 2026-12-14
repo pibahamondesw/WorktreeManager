@@ -1,4 +1,5 @@
 import { ChatEntry } from "./chatEntries";
+import { referencesAsLabels } from "./composerReferences";
 
 export interface ConversationTurn {
   rowKey: string;
@@ -13,7 +14,12 @@ export function conversationTurns(rows: readonly ChatEntry[]): ConversationTurn[
   rows.forEach((row, rowIndex) => {
     if (row.kind !== "item") return;
     if (row.item.kind === "user")
-      turns.push({ rowKey: row.id, rowIndex, prompt: row.item.text, reply: null });
+      turns.push({
+        rowKey: row.id,
+        rowIndex,
+        prompt: referencesAsLabels(row.item.text),
+        reply: null,
+      });
     else if (row.item.kind === "assistant" && turns.length > 0) turns.at(-1)!.reply = row.item.text;
   });
   return turns;

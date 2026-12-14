@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ChatItem, HistoryAction, RewindPreview } from "../../services/chat";
 import { Button } from "../ui/Button";
 import { Modal } from "../ui/Modal";
+import { referencesAsLabels } from "./composerReferences";
 
 interface HistoryDialogProps {
   item: ChatItem;
@@ -75,7 +76,7 @@ export function HistoryDialog({
           {action === "both" && " The original conversation stays in Conversations."}
         </p>
         <p className="text-sm text-text-primary whitespace-pre-wrap select-text max-h-24 overflow-y-auto">
-          {item.text}
+          {referencesAsLabels(item.text)}
         </p>
         {!item.checkpoint && (
           <p className="text-xs text-text-muted">

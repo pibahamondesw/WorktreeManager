@@ -44,7 +44,14 @@ import {
   seededMessage,
 } from "./firstPrompt";
 import { closeTaskSessions } from "./taskSessions";
-import { ChatTab, chatShell, chatTabClose, chatTabs, MAIN_TAB } from "./chat";
+import {
+  ChatTab,
+  chatConversationDigest,
+  chatShell,
+  chatTabClose,
+  chatTabs,
+  MAIN_TAB,
+} from "./chat";
 import { VaultAgent, VAULT_AGENT_LABELS } from "./vault";
 import {
   SETUP_STAGES,
@@ -1274,6 +1281,31 @@ export class Operations {
       task.agent ?? null,
       task.members.map((member) => member.path)
     );
+  }
+
+  /**
+   * A task's conversation as a digest, for another task's agent to read on demand. Its agent is
+   * the one of the open tab holding it, else the task's, unless `agent` names it.
+   */
+  async readTaskConversation(id: string, conversationId: string, agent?: string) {
+    const task = this.liveTask(id);
+    agent ??=
+      (await this.listTaskChatTabs(id)).find((tab) => tab.conversationId === conversationId)
+        ?.agent ?? task.agent;
+    if (!agent)
+      throw new OperationError(
+        "invalid_params",
+        "No open tab holds this conversation; name its agent with --agent."
+      );
+    const digest = await chatConversationDigest(
+      id,
+      agent,
+      task.members.map((member) => member.path),
+      conversationId
+    ).catch((error: unknown) => {
+      throw new OperationError("chat_failed", String(error));
+    });
+    return { taskId: id, agent, conversationId, digest };
   }
 
   /** Closes a chat tab and stops its agent; the conversation stays in the agent's history. */

@@ -1888,6 +1888,28 @@ pub async fn chat_sessions<R: Runtime>(
     blocking(move || adapter.sessions(&cwd, current.as_deref())).await
 }
 
+/// A task's conversation as another task's agent reads it on demand, through `wtm task conversation`.
+#[tauri::command]
+pub async fn chat_conversation_digest<R: Runtime>(
+    app: AppHandle<R>,
+    task_id: String,
+    agent: String,
+    folders: Vec<String>,
+    conversation_id: String,
+) -> Result<String, String> {
+    let adapter = Agents::of(&app).get(&agent)?;
+    let cwd = primary_folder(&folders)?;
+    let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let fork = conversation_store(&app)?.fork_of(&task_id, &conversation_id, &cwd);
+    blocking(move || {
+        let mut items = adapter.history(&cwd, &conversation_id, fork.as_ref())?;
+        questions::QuestionLog::new(&app_data).restore(&conversation_id, None, &mut items);
+        handoff::reference_digest(&agent, &items)
+            .ok_or_else(|| format!("Conversation {conversation_id} has no messages"))
+    })
+    .await
+}
+
 /// A live session owns its transcript, so it is renamed through its own process rather than by
 /// resuming the same conversation concurrently.
 #[tauri::command]

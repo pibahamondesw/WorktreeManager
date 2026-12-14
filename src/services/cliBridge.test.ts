@@ -415,6 +415,33 @@ it("sends a task chat message as typed and rejects invalid chat requests", async
     data: { tab: "a1", closed: true },
   });
   expect(await call("task.tabs", { id: "t1", tab: "a1" })).toMatchObject({ ok: false });
+  invokeCommand.mockResolvedValueOnce("<referenced_conversation>…");
+  expect(
+    await call("task.conversation", { id: "t1", conversation: "c1", agent: "codex" })
+  ).toMatchObject({
+    ok: true,
+    data: {
+      taskId: "t1",
+      agent: "codex",
+      conversationId: "c1",
+      digest: "<referenced_conversation>…",
+    },
+  });
+  expect(invokeCommand.mock.lastCall).toMatchObject([
+    "chat_conversation_digest",
+    { agent: "codex", conversationId: "c1" },
+  ]);
+  invokeCommand
+    .mockResolvedValueOnce([{ id: "a1", agent: "codex", conversationId: "c3" }])
+    .mockResolvedValueOnce("digest");
+  expect(await call("task.conversation", { id: "t1", conversation: "c3" })).toMatchObject({
+    ok: true,
+    data: { agent: "codex", conversationId: "c3" },
+  });
+  invokeCommand.mockRejectedValueOnce("Conversation c2 has no messages");
+  expect(
+    await call("task.conversation", { id: "t1", conversation: "c2", agent: "codex" })
+  ).toMatchObject({ ok: false, error: { code: "chat_failed" } });
   invokeCommand
     .mockResolvedValueOnce([{ id: "main", agent: "claude", conversationId: "c1" }])
     .mockResolvedValueOnce({ id: "s1", command: "ls", status: "completed", exitCode: 0 });

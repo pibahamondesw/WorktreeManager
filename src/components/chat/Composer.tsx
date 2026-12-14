@@ -28,8 +28,13 @@ import {
 import { ChatQuote, QuoteLocation, quoteExcerpt, quoteOrigin, withQuotes } from "./chatQuotes";
 import {
   ComposerReference,
+  conversationReference,
   issueReference,
-  referenceLabel,
+  linkedReferences,
+  referenceLink,
+  referenceLinks,
+  SentReferenceContext,
+  splitReferenceContext,
   withReference,
   withReferences,
 } from "./composerReferences";
@@ -76,6 +81,8 @@ import { useAgentCatalog } from "../../hooks/useAgentCatalog";
 import { useFileDrop } from "../../hooks/useFileDrop";
 import { IssueSearchState, useLinearIssueSearch } from "../../hooks/useLinearIssueSearch";
 import { useLinear } from "../../contexts/useLinear";
+import { useWorkspaceTasks } from "../../contexts/useWorkspaceTasks";
+import { taskIdentifier, useConversationSearch } from "../../hooks/useConversationSearch";
 import { AgentId } from "../../types";
 import { bindingById, matches } from "../../shortcuts/catalog";
 import { IS_WINDOWS } from "../../platform";
@@ -124,6 +131,7 @@ export interface ComposerQuotes {
 }
 
 interface ComposerProps {
+  taskId: string;
   memoryKey: string;
   agent: AgentId;
   status: ChatStatus;
@@ -149,7 +157,12 @@ const PICKER_LABEL: Record<Picker, string> = {
 const isPasteInlineShortcut = (event: KeyboardEvent) =>
   bindingById.get("chat.pasteInline")!.defaults.some((value) => matches(event, value));
 
-const TRIGGER_LABEL = { slash: "Commands", mention: "Files", issue: "Linear issues" };
+const TRIGGER_LABEL = {
+  slash: "Commands",
+  mention: "Files",
+  issue: "Linear issues",
+  conversation: "Other tasks' conversations",
+};
 
 const ISSUE_SEARCH_EMPTY: Record<IssueSearchState, string> = {
   loading: "Searching Linear…",
@@ -161,6 +174,7 @@ const labelFor = (options: { id: string; label: string }[], id: string | null) =
   options.find((option) => option.id === id)?.label ?? id;
 
 export function Composer({
+  taskId,
   memoryKey,
   agent,
   status,
@@ -196,6 +210,7 @@ export function Composer({
   const editId = queuedEdit?.id ?? null;
   const [shownEditId, setShownEditId] = useState<string | null>(null);
   const [setAside, setSetAside] = useState<ComposerDraft | null>(null);
+  const [editedContext, setEditedContext] = useState<SentReferenceContext>({});
   const [offeredSeedKey, setOfferedSeedKey] = useState<string | null>(null);
   if (seed && seed.key !== offeredSeedKey) {
     setOfferedSeedKey(seed.key);
@@ -207,7 +222,9 @@ export function Composer({
   }
   if (editId !== shownEditId) {
     setShownEditId(editId);
-    const restored = queuedEdit ? { ...EMPTY_DRAFT, text: queuedEdit.text } : setAside;
+    const edited = queuedEdit ? splitReferenceContext(queuedEdit.text) : null;
+    setEditedContext(edited?.sent ?? {});
+    const restored = edited ? { ...EMPTY_DRAFT, text: edited.text } : setAside;
     if (queuedEdit && !setAside) setSetAside({ text, images, pastes, references });
     if (!queuedEdit) setSetAside(null);
     if (restored) {
@@ -231,25 +248,39 @@ export function Composer({
   const canAttachText = ready && !queuedEdit;
   const attachedTexts = canAttachText ? pastes : [];
   const quoted = canAttachText ? quotes.items : [];
-  const referenced = canAttachText ? references : [];
+  const referenced = canAttachText ? linkedReferences(text, references) : [];
   const hasContext = Boolean(
-    attached.length || attachedTexts.length || quoted.length || referenced.length
+    attached.length || attachedTexts.length || quoted.length || referenceLinks(text).length
   );
   const sendable = Boolean(text.trim() || hasContext);
   const shellCommand = queuedEdit || hasContext ? null : shellCommandOf(text);
   const linearConnected = useLinear() !== null;
+  const otherTasks = useWorkspaceTasks().some((task) => task.id !== taskId);
   const trigger =
     picker || dismissed === text || shellCommand !== null
       ? null
-      : menuTrigger(text, caret, linearConnected && canAttachText);
+      : menuTrigger(text, caret, {
+          issues: linearConnected && canAttachText,
+          conversations: otherTasks && canAttachText,
+        });
   const mentionQuery = trigger?.kind === "mention" ? trigger.query : null;
   const issueSearch = useLinearIssueSearch(trigger?.kind === "issue" ? trigger.query : null);
+  const conversationSearch = useConversationSearch(
+    trigger?.kind === "conversation" ? trigger.query : null,
+    taskId
+  );
   const foldersKey = folders.join("\n");
 
   const keepEditText = queuedEdit?.keepText;
   useEffect(() => {
     if (keepEditText) keepEditText(text);
-    else promptMemory.saveDraft(memoryKey, { text, images, pastes, references });
+    else
+      promptMemory.saveDraft(memoryKey, {
+        text,
+        images,
+        pastes,
+        references: linkedReferences(text, references),
+      });
   }, [memoryKey, text, images, pastes, references, keepEditText]);
 
   useEffect(() => promptMemory.saveStashed(memoryKey, stashed), [memoryKey, stashed]);
@@ -302,15 +333,32 @@ export function Composer({
               label: issue.identifier,
               description: [issue.title, issue.stateName].filter(Boolean).join(" · "),
             }))
-          : [];
+          : trigger?.kind === "conversation"
+            ? conversationSearch.conversations.map((conversation) => ({
+                id: conversation.id,
+                label: taskIdentifier(conversation.task),
+                description: [
+                  conversation.title ??
+                    (conversation.ordinal ? `chat ${conversation.ordinal}` : undefined),
+                  conversation.task.linearIssueTitle,
+                  describeAgent(conversation.agent, catalog).label,
+                ]
+                  .filter(Boolean)
+                  .join(" · "),
+              }))
+            : [];
   const menuOpen = picker !== null || (trigger !== null && !midMessageSlashWithoutMatches);
   const activeIndex = Math.min(active, Math.max(0, options.length - 1));
 
-  /** `#` is common in prose (`PR #42`), so Enter only picks an issue the user chose or is typing the identifier of. */
+  /**
+   * `#` and `&` are common in prose (`PR #42`), so Enter only picks an option the user chose, or
+   * one whose label starts with what follows the trigger; the menu highlights only that option.
+   */
   const picksOnEnter = (option: MenuOption) =>
-    trigger?.kind !== "issue" ||
+    (trigger?.kind !== "issue" && trigger?.kind !== "conversation") ||
     browsed ||
-    (trigger.query !== "" && option.label.toLowerCase().startsWith(trigger.query.toLowerCase()));
+    option.label.toLowerCase().startsWith(trigger.query.toLowerCase());
+  const enterPicks = !!options[activeIndex] && picksOnEnter(options[activeIndex]);
 
   const focus = (nextCaret?: number) =>
     requestAnimationFrame(() => editorRef.current?.focus(nextCaret));
@@ -373,8 +421,7 @@ export function Composer({
     update(`/review ${choice} `);
   };
 
-  const draftIsEmpty =
-    !text.trim() && !images.length && !pastes.length && !references.length && !quotes.items.length;
+  const draftIsEmpty = !text.trim() && !images.length && !pastes.length && !quotes.items.length;
 
   const stashDraft = () => {
     const draft = {
@@ -382,7 +429,7 @@ export function Composer({
       text,
       images,
       pastes,
-      references,
+      references: linkedReferences(text, references),
       quotes: quotes.items,
     };
     setStashed((current) => [...current, draft]);
@@ -434,9 +481,24 @@ export function Composer({
       update(next.text, next.caret);
     } else if (trigger?.kind === "issue") {
       const issue = issueSearch.issues.find((candidate) => candidate.id === option.id);
-      if (issue) setReferences((current) => withReference(current, issueReference(issue)));
-      update(`${text.slice(0, trigger.start)}${text.slice(caret)}`, trigger.start);
+      if (issue) insertReference(trigger.start, issueReference(issue));
+    } else if (trigger?.kind === "conversation") {
+      const conversation = conversationSearch.conversations.find(
+        (candidate) => candidate.id === option.id
+      );
+      if (conversation)
+        insertReference(
+          trigger.start,
+          conversationReference(conversation, describeAgent(conversation.agent, catalog).label)
+        );
     }
+  };
+
+  /** Replaces the typed trigger with the reference's link, which the editor shows as a chip. */
+  const insertReference = (start: number, reference: ComposerReference) => {
+    setReferences((current) => withReference(current, reference));
+    const link = `${referenceLink(reference)} `;
+    update(`${text.slice(0, start)}${link}${text.slice(caret)}`, start + link.length);
   };
 
   const attach = async (files: File[]) => {
@@ -510,7 +572,11 @@ export function Composer({
   };
   const saveEdit = (steer: boolean) => {
     const message = text.trim();
-    if (queuedEdit && message && ready) void finishEdit(queuedEdit, { text: message, steer });
+    if (queuedEdit && message && ready)
+      void finishEdit(queuedEdit, {
+        text: withReferences(message, references, editedContext),
+        steer,
+      });
   };
   const cancelEdit = () => queuedEdit && void finishEdit(queuedEdit, {});
 
@@ -568,7 +634,7 @@ export function Composer({
         )
       );
       await actions.send(
-        withTextAttachments(withReferences(withQuotes(message, quoted), referenced), sentTexts),
+        withTextAttachments(withQuotes(withReferences(message, referenced), quoted), sentTexts),
         attached.map(({ mediaType, data }) => ({ mediaType, data }))
       );
     } catch (e) {
@@ -630,7 +696,7 @@ export function Composer({
         return;
       }
       if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
-        if (options[activeIndex] && (e.key === "Tab" || picksOnEnter(options[activeIndex]))) {
+        if (options[activeIndex] && (e.key === "Tab" || enterPicks)) {
           e.preventDefault();
           pick(options[activeIndex]);
           return;
@@ -670,7 +736,7 @@ export function Composer({
       ? `Starting ${agentLabel}…`
       : busy
         ? `${agentLabel} is working — messages you send now run after this turn${descriptor.capabilities.steer ? " unless you steer them" : ""} (Esc to stop)`
-        : `Message ${agentLabel} — / for commands, ! to run a shell command, @ for files${linearConnected ? ", # for Linear issues" : ""}${canAttach ? ", paste images" : ""}`;
+        : `Message ${agentLabel} — / for commands, ! to run a shell command, @ for files${linearConnected ? ", # for Linear issues" : ""}${otherTasks ? ", & for other tasks' conversations" : ""}${canAttach ? ", paste images" : ""}`;
 
   return (
     <div
@@ -684,16 +750,23 @@ export function Composer({
           <OptionMenu
             label={picker ? PICKER_LABEL[picker] : TRIGGER_LABEL[trigger!.kind]}
             options={options}
-            active={activeIndex}
+            active={enterPicks ? activeIndex : -1}
             numbered={picker !== null}
             empty={
               trigger?.kind === "mention"
                 ? "No matching files"
                 : trigger?.kind === "issue"
                   ? ISSUE_SEARCH_EMPTY[issueSearch.state]
-                  : undefined
+                  : trigger?.kind === "conversation"
+                    ? conversationSearch.loading
+                      ? "Loading conversations…"
+                      : "No matching conversations"
+                    : undefined
             }
-            onHover={setActive}
+            onHover={(index) => {
+              setActive(index);
+              setBrowsed(true);
+            }}
             onPick={pick}
           />
         )}
@@ -773,19 +846,6 @@ export function Composer({
                   onShow={showQuote(quote)}
                   onRemove={() =>
                     quotes.change((current) => current.filter((q) => q.id !== quote.id))
-                  }
-                />
-              ))}
-            </ul>
-          )}
-          {referenced.length > 0 && (
-            <ul aria-label="References" className="flex flex-wrap gap-2 px-3 pt-2">
-              {referenced.map((reference) => (
-                <ReferenceChip
-                  key={reference.id}
-                  reference={reference}
-                  onRemove={() =>
-                    setReferences((current) => current.filter((r) => r.id !== reference.id))
                   }
                 />
               ))}
@@ -1033,35 +1093,6 @@ function QuoteChip({
       <button
         type="button"
         aria-label={`Remove quote “${excerpt}”`}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={onRemove}
-        className="h-4 w-4 shrink-0 flex items-center justify-center rounded-full text-text-secondary hover:text-text-primary cursor-pointer"
-      >
-        <CloseIcon size={8} />
-      </button>
-    </li>
-  );
-}
-
-function ReferenceChip({
-  reference,
-  onRemove,
-}: {
-  reference: ComposerReference;
-  onRemove: () => void;
-}) {
-  const label = referenceLabel(reference);
-  return (
-    <li
-      title={reference.status ? `${label} (${reference.status})` : label}
-      className="flex min-w-0 max-w-full items-center gap-1 rounded-md border border-border pl-1.5 pr-1 py-1 text-xs text-text-secondary"
-    >
-      <span className="min-w-0 max-w-80 truncate">
-        <span className="font-mono text-text-muted">{reference.identifier}</span> {reference.title}
-      </span>
-      <button
-        type="button"
-        aria-label={`Remove ${reference.identifier}`}
         onMouseDown={(e) => e.preventDefault()}
         onClick={onRemove}
         className="h-4 w-4 shrink-0 flex items-center justify-center rounded-full text-text-secondary hover:text-text-primary cursor-pointer"

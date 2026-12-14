@@ -14,6 +14,6 @@ it("labels tasks by issue or branch and opens conversations in them", () => {
   expect(links.label("t1")).toBe("WOR-1");
   expect(links.label("t2")).toBe("feature/t2");
   expect(links.label("gone")).toBeNull();
-  expect(links.open({ taskId: "t2", agent: "codex", tab: "a1", conversationId: "th1" })).toBe(true);
+  expect(links.open({ taskId: "t2", agent: "codex", conversationId: "th1" })).toBe(true);
   expect(open).toHaveBeenCalledWith({ taskId: "t2", agent: "codex", conversationId: "th1" });
 });
