@@ -33,6 +33,7 @@ import {
   withReference,
   withReferences,
 } from "./composerReferences";
+import { ImageViewer } from "./ImageViewer";
 import { MenuOption, OptionMenu } from "./OptionMenu";
 import { ComposerEditor, ComposerEditorHandle } from "./ComposerEditor";
 import {
@@ -188,6 +189,7 @@ export function Composer({
   const [recall, setRecall] = useState<number | null>(null);
   const [images, setImages] = useState<ImageAttachment[]>(savedDraft.images);
   const [pastes, setPastes] = useState<TextAttachment[]>(savedDraft.pastes);
+  const [previewedImageId, setPreviewedImageId] = useState<string | null>(null);
   const [stashed, setStashed] = useState<StashedDraft[]>(() => promptMemory.stashed(memoryKey));
   const [references, setReferences] = useState<ComposerReference[]>(savedDraft.references);
   const pasteInlineRef = useRef(false);
@@ -225,6 +227,7 @@ export function Composer({
     : controls;
   const canAttach = ready && !queuedEdit && acceptsImages(controls);
   const attached = canAttach ? images : [];
+  const previewedImage = attached.find((image) => image.id === previewedImageId);
   const canAttachText = ready && !queuedEdit;
   const attachedTexts = canAttachText ? pastes : [];
   const quoted = canAttachText ? quotes.items : [];
@@ -704,12 +707,20 @@ export function Composer({
             <ul aria-label="Attached images" className="flex flex-wrap gap-2 px-3 pt-2">
               {attached.map((image) => (
                 <li key={image.id} className="relative group">
-                  <img
-                    src={image.url}
-                    alt={image.name}
+                  <button
+                    type="button"
+                    aria-label={`Preview ${image.name}`}
                     title={image.name}
-                    className="h-14 w-14 rounded-md object-cover border border-border"
-                  />
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setPreviewedImageId(image.id)}
+                    className="block rounded-md cursor-zoom-in focus-visible:outline focus-visible:outline-accent"
+                  >
+                    <img
+                      src={image.url}
+                      alt={image.name}
+                      className="h-14 w-14 rounded-md object-cover border border-border"
+                    />
+                  </button>
                   <button
                     type="button"
                     aria-label={`Remove ${image.name}`}
@@ -722,6 +733,13 @@ export function Composer({
                 </li>
               ))}
             </ul>
+          )}
+          {previewedImage && (
+            <ImageViewer
+              src={previewedImage.url}
+              name={previewedImage.name}
+              onClose={() => setPreviewedImageId(null)}
+            />
           )}
           {attachedTexts.length > 0 && (
             <ul aria-label="Attached text" className="flex flex-wrap gap-2 px-3 pt-2">
