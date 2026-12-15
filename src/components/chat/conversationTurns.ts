@@ -1,5 +1,11 @@
+import { ChatItem } from "../../services/chat";
 import { ChatEntry } from "./chatEntries";
 import { referencesAsLabels } from "./composerReferences";
+
+function userPrompt(item: ChatItem) {
+  if (item.text || !item.images?.length) return referencesAsLabels(item.text);
+  return item.images.length === 1 ? "Image" : `${item.images.length} images`;
+}
 
 export interface ConversationTurn {
   rowKey: string;
@@ -14,12 +20,7 @@ export function conversationTurns(rows: readonly ChatEntry[]): ConversationTurn[
   rows.forEach((row, rowIndex) => {
     if (row.kind !== "item") return;
     if (row.item.kind === "user")
-      turns.push({
-        rowKey: row.id,
-        rowIndex,
-        prompt: referencesAsLabels(row.item.text),
-        reply: null,
-      });
+      turns.push({ rowKey: row.id, rowIndex, prompt: userPrompt(row.item), reply: null });
     else if (row.item.kind === "assistant" && turns.length > 0) turns.at(-1)!.reply = row.item.text;
   });
   return turns;

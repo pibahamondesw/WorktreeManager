@@ -59,6 +59,8 @@ export interface ChatItem {
   /** The subagents the pane places on this command, from its chat's record. */
   subagentLaunches?: SubagentLaunch[];
   exitCode?: number;
+  /** Saved copies of the images a user message sent. */
+  images?: string[];
 }
 
 /** A conversation running in a task's chat tab. */

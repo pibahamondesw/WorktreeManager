@@ -83,6 +83,7 @@ fn without_detail(item: &ChatItem) -> ChatItem {
         limit_resets_at: item.limit_resets_at,
         subagent_launch: item.subagent_launch.clone(),
         exit_code: item.exit_code,
+        images: item.images.clone(),
     }
 }
 
