@@ -546,6 +546,27 @@ fn watch_unanswered(
     }
 }
 
+/// Hands the provider what its agent raised outside stdio, until the session ends.
+fn watch_side_channel(
+    shared: &Mutex<Shared>,
+    signals: &std::sync::mpsc::Receiver<()>,
+    conversation: &dyn Fn(String),
+    notify: &Notify,
+) {
+    loop {
+        let signal = signals.recv_timeout(PENDING_CHECK_MAX);
+        let mut state = shared.lock().unwrap();
+        if !state.snapshot.status.is_live() {
+            return;
+        }
+        if signal.is_ok() {
+            let mut out = ProviderOutput::default();
+            state.provider.poll(&mut out);
+            state.commit(out, conversation, notify);
+        }
+    }
+}
+
 /// Sends each batch of streaming deltas once its window closes, until the session ends.
 fn flush_live_batches(shared: &Mutex<Shared>, wake: &Condvar) {
     let mut state = shared.lock().unwrap();
@@ -713,6 +734,16 @@ impl ChatSession {
             thread::spawn(move || {
                 watch_unanswered(&shared, resolution.timeout, &*remember, &notify)
             });
+        }
+
+        let side_channel = session.shared.lock().unwrap().provider.side_channel();
+        if let Some(signals) = side_channel {
+            let (shared, remember, notify) = (
+                session.shared.clone(),
+                session.remember.clone(),
+                session.notify.clone(),
+            );
+            thread::spawn(move || watch_side_channel(&shared, &signals, &*remember, &notify));
         }
 
         if let Some(enabled) = idle_compaction {
@@ -2224,6 +2255,14 @@ pub(crate) mod tests {
         assert!(release.is_err());
         Echo.steer("now", &mut out).unwrap();
         assert_eq!(out.writes, ["now"]);
+    }
+
+    #[test]
+    fn agents_without_a_side_channel_raise_nothing_outside_stdio() {
+        let mut out = ProviderOutput::default();
+        assert!(Echo.side_channel().is_none());
+        Echo.poll(&mut out);
+        assert!(out.events.is_empty());
     }
 
     fn idle_after_turn(context_tokens: u64) -> (Shared, SystemTime) {

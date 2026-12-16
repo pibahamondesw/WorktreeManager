@@ -130,11 +130,6 @@ impl QueuedMessage {
 }
 
 const UNANSWERED_MESSAGE: &str = "No one answered in time, so this was denied.";
-/// Leads a message that steered a turn; transcripts hide it since it starts with `<`.
-const STEER_TAG: &str = "<steer>";
-const STEER_CONTEXT: &str = "<steer>The user interrupted your previous turn to send the message \
-below. A tool may have been cut off midway: check the current state of the work first, then \
-resume it following the message.</steer>";
 /// Claude's own trace of an interrupted turn, kept out of the errors it reports.
 const DIAGNOSTIC_PREFIX: &str = "[ede_diagnostic]";
 /// The note Claude Code records in the transcript where a turn was interrupted.

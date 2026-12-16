@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use super::super::{shell, ChatSession, SessionSetup};
 use super::transcript::Transcript;
 use super::*;
+use crate::commands::agents::permission::PendingResolution;
 
 const CWD: &str = "/workspace/sample-project";
 
@@ -22,6 +23,7 @@ impl AcpHooks for FixedId {
 
 struct Replayed {
     snapshot: ChatSnapshot,
+    asked: Vec<PendingRequest>,
     agent_ids: Vec<(String, String)>,
     completed_turns: usize,
     interrupted: bool,
@@ -30,6 +32,9 @@ struct Replayed {
 fn record(replayed: &mut Replayed, pending: &mut VecDeque<Value>, out: ProviderOutput) {
     for event in &out.events {
         replayed.snapshot.apply(event);
+        if let ChatEvent::Pending { request } = event {
+            replayed.asked.push(request.clone());
+        }
     }
     pending.extend(written(&out));
     replayed.agent_ids.extend(out.agent_ids);
@@ -75,6 +80,7 @@ fn prompt_input(params: &Value) -> (String, Vec<ChatImage>) {
 fn replay(recording: &str, provider: &mut AcpProvider) -> Replayed {
     let mut replayed = Replayed {
         snapshot: ChatSnapshot::new(1),
+        asked: Vec::new(),
         agent_ids: Vec::new(),
         completed_turns: 0,
         interrupted: false,
@@ -101,6 +107,17 @@ fn replay(recording: &str, provider: &mut AcpProvider) -> Replayed {
                 provider.send(&text, &images, &mut out).unwrap();
             }
             Some("session/cancel") => provider.interrupt(&mut out),
+            None if message["result"]["outcome"].is_object() => {
+                let decision = match message["result"]["outcome"]["optionId"].as_str() {
+                    Some("once") => "allow",
+                    Some("always") => "allowAlways",
+                    _ => "deny",
+                };
+                let request = format!("agent-{}", message["id"]);
+                provider
+                    .respond(&request, &decided(decision), &replayed.snapshot, &mut out)
+                    .unwrap();
+            }
             _ => {}
         }
         record(&mut replayed, &mut pending, out);
@@ -116,10 +133,19 @@ fn replay(recording: &str, provider: &mut AcpProvider) -> Replayed {
             assert_eq!(sent["params"]["prompt"], params["prompt"]);
         } else if message["method"].is_string() {
             assert_eq!(&sent["params"], params);
+        } else if message["result"].is_object() {
+            assert_eq!(sent["result"], message["result"]);
         }
     }
     assert!(pending.is_empty(), "unexpected writes: {pending:?}");
     replayed
+}
+
+fn decided(decision: &str) -> ChatResponse {
+    ChatResponse {
+        decision: Some(decision.into()),
+        ..Default::default()
+    }
 }
 
 fn items_of(snapshot: &ChatSnapshot, kind: ItemKind) -> Vec<&ChatItem> {
@@ -220,6 +246,39 @@ fn recorded_tool_calls_become_commands_file_changes_reads_subagents_and_todos() 
         &mut provider,
     );
     let snapshot = &replayed.snapshot;
+    let asked: Vec<_> = replayed
+        .asked
+        .iter()
+        .map(|request| (request.title.as_str(), request.format))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            ("Apply file changes", DetailFormat::Diff),
+            ("Run command", DetailFormat::Text),
+            ("Allow task?", DetailFormat::Text),
+        ]
+    );
+    assert_eq!(
+        replayed.asked[1].detail.as_deref(),
+        Some("$ python3 -c \"import greeter; print(greeter.greet('World'))\"")
+    );
+    let PendingKind::Approval { decisions, .. } = &replayed.asked[0].kind else {
+        panic!("not an approval");
+    };
+    let decisions: Vec<_> = decisions
+        .iter()
+        .map(|decision| (decision.id.as_str(), decision.label.as_str()))
+        .collect();
+    assert_eq!(
+        decisions,
+        [
+            ("allow", "Allow once"),
+            ("allowAlways", "Always allow"),
+            ("deny", "Reject")
+        ]
+    );
+    assert!(snapshot.pending.is_empty());
     let read = snapshot
         .item("call-b6a15991-8420-48fc-9f15-f6a723909676")
         .unwrap();
@@ -840,14 +899,19 @@ fn what_acp_lacks_is_refused_or_reported_unsupported() {
         .is_err());
     provider.refresh_usage(&mut out).unwrap();
     assert_eq!(provider.controls.usage, Some(PlanUsage::default()));
-    let answer = provider.unattended_response(PendingDefault::Deny);
-    assert_eq!(answer.decision, None);
 }
 
 fn fake_agent(resume: Option<&str>) -> ChatSession {
+    let provider = AcpProvider::new("/tmp".into(), resume.map(String::from));
+    fake_session(provider, None)
+}
+
+fn fake_session(
+    provider: AcpProvider,
+    pending_resolution: Option<PendingResolution>,
+) -> ChatSession {
     let mut command = Command::new("/usr/bin/python3");
     command.args(["-u", "-c", include_str!("fixtures/fake_agent.py")]);
-    let provider = AcpProvider::new("/tmp".into(), resume.map(String::from));
     ChatSession::spawn(
         command,
         Box::new(provider),
@@ -856,7 +920,7 @@ fn fake_agent(resume: Option<&str>) -> ChatSession {
             turns: Default::default(),
             remember: Arc::new(drop),
             notify: Arc::new(|_| {}),
-            pending_resolution: None,
+            pending_resolution,
             questions: None,
             idle_compaction: None,
         },
@@ -958,4 +1022,709 @@ fn a_replayed_conversation_folds_into_the_items_it_showed() {
             (ItemKind::Assistant, "msg_agent".to_string()),
         ]
     );
+}
+
+fn permission_request(id: u64, options: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+        "sessionId": "ses",
+        "toolCall": { "toolCallId": "call", "title": "deploy", "kind": "other", "rawInput": { "target": "prod" } },
+        "options": options,
+    } })
+}
+
+fn opencode_options() -> Value {
+    json!([
+        { "optionId": "once", "kind": "allow_once", "name": "Allow once" },
+        { "optionId": "always", "kind": "allow_always", "name": "Always allow" },
+        { "optionId": "reject", "kind": "reject_once", "name": "Reject" },
+    ])
+}
+
+fn asking(options: Value) -> (AcpProvider, ChatSnapshot) {
+    let (mut provider, mut snapshot) = ready();
+    send(&mut provider, &mut snapshot, "go");
+    feed(
+        &mut provider,
+        &mut snapshot,
+        permission_request(70, options),
+    );
+    (provider, snapshot)
+}
+
+fn respond(
+    provider: &mut AcpProvider,
+    snapshot: &mut ChatSnapshot,
+    id: &str,
+    response: &ChatResponse,
+) -> Result<ProviderOutput, String> {
+    let mut out = ProviderOutput::default();
+    provider.respond(id, response, snapshot, &mut out)?;
+    for event in &out.events {
+        snapshot.apply(event);
+    }
+    Ok(out)
+}
+
+fn outcome(out: &ProviderOutput) -> Value {
+    written(out)[0]["result"]["outcome"].clone()
+}
+
+#[test]
+fn a_permission_request_waits_for_the_option_the_user_picks() {
+    let (mut provider, mut snapshot) = asking(opencode_options());
+    let request = snapshot.pending[0].clone();
+    assert_eq!(request.id, "agent-70");
+    assert_eq!(request.title, "Allow deploy?");
+    assert_eq!(
+        request.detail.as_deref(),
+        Some("{\n  \"target\": \"prod\"\n}")
+    );
+    let answer = respond(
+        &mut provider,
+        &mut snapshot,
+        "agent-70",
+        &decided("allowAlways"),
+    )
+    .unwrap();
+    assert_eq!(
+        written(&answer)[0],
+        json!({ "jsonrpc": "2.0", "id": 70, "result": { "outcome": { "outcome": "selected", "optionId": "always" } } })
+    );
+    assert!(snapshot.pending.is_empty());
+}
+
+#[test]
+fn a_rejection_picks_the_agents_reject_option_and_a_late_answer_is_refused() {
+    let (mut provider, mut snapshot) = asking(opencode_options());
+    let answer = respond(&mut provider, &mut snapshot, "agent-70", &decided("deny")).unwrap();
+    assert_eq!(
+        outcome(&answer),
+        json!({ "outcome": "selected", "optionId": "reject" })
+    );
+    let late = respond(&mut provider, &mut snapshot, "agent-70", &decided("allow"));
+    assert_eq!(
+        late.err().as_deref(),
+        Some("That request is no longer pending")
+    );
+}
+
+fn unattended_outcome(default: PendingDefault, options: Value) -> Value {
+    let (mut provider, mut snapshot) = asking(options);
+    let response = provider.unattended_response(default);
+    outcome(&respond(&mut provider, &mut snapshot, "agent-70", &response).unwrap())
+}
+
+#[test]
+fn an_unattended_allow_picks_allow_once_never_allow_always() {
+    assert_eq!(
+        unattended_outcome(PendingDefault::Allow, opencode_options()),
+        json!({ "outcome": "selected", "optionId": "once" })
+    );
+}
+
+#[test]
+fn an_unattended_allow_without_an_allow_once_option_rejects() {
+    let options = json!([
+        { "optionId": "forever", "kind": "allow_always", "name": "Always" },
+        { "optionId": "no", "kind": "reject_once", "name": "No" },
+    ]);
+    assert_eq!(
+        unattended_outcome(PendingDefault::Allow, options),
+        json!({ "outcome": "selected", "optionId": "no" })
+    );
+}
+
+#[test]
+fn an_unattended_deny_without_reject_once_cancels_instead_of_rejecting_always() {
+    let options = json!([
+        { "optionId": "yes", "kind": "allow_once", "name": "Yes" },
+        { "optionId": "never", "kind": "reject_always", "name": "Never" },
+    ]);
+    assert_eq!(
+        unattended_outcome(PendingDefault::Deny, options),
+        json!({ "outcome": "cancelled" })
+    );
+}
+
+#[test]
+fn options_of_a_repeated_or_unknown_kind_keep_the_agents_id() {
+    let options = json!([
+        { "optionId": "once", "kind": "allow_once", "name": "Allow once" },
+        { "optionId": "session", "kind": "allow_once", "name": "Allow this session" },
+        { "optionId": "ask", "kind": "custom" },
+        { "optionId": "deny", "name": "No kind" },
+        { "kind": "reject_once", "name": "Missing id" },
+    ]);
+    let (_, snapshot) = asking(options);
+    let PendingKind::Approval { decisions, .. } = &snapshot.pending[0].kind else {
+        panic!("not an approval");
+    };
+    let decisions: Vec<_> = decisions
+        .iter()
+        .map(|decision| (decision.id.as_str(), decision.label.as_str()))
+        .collect();
+    assert_eq!(
+        decisions,
+        [
+            ("allow", "Allow once"),
+            ("option:session", "Allow this session"),
+            ("option:ask", "ask"),
+            ("option:deny", "No kind")
+        ]
+    );
+}
+
+#[test]
+fn interrupting_cancels_the_requests_still_pending() {
+    let (mut provider, mut snapshot) = asking(opencode_options());
+    let mut out = ProviderOutput::default();
+    provider.interrupt(&mut out);
+    for event in &out.events {
+        snapshot.apply(event);
+    }
+    let writes = written(&out);
+    assert_eq!(writes[0]["method"], "session/cancel");
+    assert_eq!(writes[1]["id"], 70);
+    assert_eq!(
+        writes[1]["result"]["outcome"],
+        json!({ "outcome": "cancelled" })
+    );
+    assert!(snapshot.pending.is_empty());
+    let mut again = ProviderOutput::default();
+    provider.interrupt(&mut again);
+    assert!(again.writes.is_empty());
+
+    let late = feed(
+        &mut provider,
+        &mut snapshot,
+        permission_request(71, opencode_options()),
+    );
+    assert_eq!(
+        written(&late)[0],
+        json!({ "jsonrpc": "2.0", "id": 71, "result": { "outcome": { "outcome": "cancelled" } } })
+    );
+    assert!(snapshot.pending.is_empty());
+}
+
+#[test]
+fn hook_requests_raised_while_the_turn_is_cancelled_are_cancelled_at_once() {
+    let (mut provider, mut snapshot, hook) = hooked();
+    provider.interrupt(&mut ProviderOutput::default());
+    hook.raise(HookRequest::Question {
+        id: "q1".into(),
+        questions: color_question(),
+    });
+    poll(&mut provider, &mut snapshot);
+    assert!(snapshot.pending.is_empty());
+    assert_eq!(
+        hook.answers(),
+        [("q1".to_string(), HookAnswer::Question(None))]
+    );
+}
+
+#[derive(Default)]
+struct HookState {
+    watched: Option<String>,
+    wake: Option<Wake>,
+    requests: Vec<HookRequest>,
+    answers: Vec<(String, HookAnswer)>,
+}
+
+#[derive(Clone, Default)]
+struct OutOfBand(Arc<std::sync::Mutex<HookState>>);
+
+impl OutOfBand {
+    fn raise(&self, request: HookRequest) {
+        let mut state = self.0.lock().unwrap();
+        state.requests.push(request);
+        state.wake.as_ref().unwrap().wake();
+    }
+
+    fn answers(&self) -> Vec<(String, HookAnswer)> {
+        self.0.lock().unwrap().answers.clone()
+    }
+}
+
+impl AcpHooks for OutOfBand {
+    fn last_user_message_id(&self, _: &str) -> Option<String> {
+        None
+    }
+
+    fn watch(&mut self, session_id: &str, wake: Wake) {
+        let mut state = self.0.lock().unwrap();
+        state.watched = Some(session_id.into());
+        state.wake = Some(wake);
+    }
+
+    fn requests(&mut self) -> Vec<HookRequest> {
+        std::mem::take(&mut self.0.lock().unwrap().requests)
+    }
+
+    fn answer(&mut self, id: &str, answer: HookAnswer) {
+        self.0.lock().unwrap().answers.push((id.into(), answer));
+    }
+}
+
+fn color_question() -> Vec<Question> {
+    vec![Question {
+        id: "color".into(),
+        header: "Color".into(),
+        question: "Which color?".into(),
+        options: vec![QuestionOption {
+            label: "Red".into(),
+            description: None,
+        }],
+        allow_other: false,
+        multi_select: false,
+        secret: false,
+    }]
+}
+
+fn hooked() -> (AcpProvider, ChatSnapshot, OutOfBand) {
+    let hook = OutOfBand::default();
+    let provider = AcpProvider::new("/wt".into(), None).with_hooks(Box::new(hook.clone()));
+    let (mut provider, mut snapshot) = ready_provider(provider);
+    send(&mut provider, &mut snapshot, "go");
+    (provider, snapshot, hook)
+}
+
+fn poll(provider: &mut AcpProvider, snapshot: &mut ChatSnapshot) {
+    let mut out = ProviderOutput::default();
+    provider.poll(&mut out);
+    for event in &out.events {
+        snapshot.apply(event);
+    }
+}
+
+#[test]
+fn hook_requests_are_shown_and_answered_through_the_hook() {
+    let (mut provider, mut snapshot, hook) = hooked();
+    assert_eq!(hook.0.lock().unwrap().watched.as_deref(), Some("ses"));
+    let child = permission_request(0, opencode_options())["params"].clone();
+    hook.raise(HookRequest::Permission {
+        id: "per_1".into(),
+        request: child,
+    });
+    hook.raise(HookRequest::Question {
+        id: "que_1".into(),
+        questions: color_question(),
+    });
+    poll(&mut provider, &mut snapshot);
+    let ids: Vec<_> = snapshot
+        .pending
+        .iter()
+        .map(|request| request.id.as_str())
+        .collect();
+    assert_eq!(ids, ["hook-per_1", "hook-que_1"]);
+    assert!(matches!(
+        snapshot.pending[1].kind,
+        PendingKind::Question { .. }
+    ));
+
+    let answers = ChatResponse {
+        answers: HashMap::from([("color".to_string(), vec!["Red".to_string()])]),
+        ..Default::default()
+    };
+    let out = respond(&mut provider, &mut snapshot, "hook-que_1", &answers).unwrap();
+    assert!(out.writes.is_empty());
+    respond(
+        &mut provider,
+        &mut snapshot,
+        "hook-per_1",
+        &decided("allow"),
+    )
+    .unwrap();
+    assert_eq!(
+        hook.answers(),
+        [
+            (
+                "que_1".to_string(),
+                HookAnswer::Question(Some(answers.answers))
+            ),
+            (
+                "per_1".to_string(),
+                HookAnswer::Permission(Some("once".into()))
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_declined_or_unattended_question_gets_no_answers() {
+    let (mut provider, mut snapshot, hook) = hooked();
+    for id in ["q1", "q2"] {
+        hook.raise(HookRequest::Question {
+            id: id.into(),
+            questions: color_question(),
+        });
+    }
+    poll(&mut provider, &mut snapshot);
+    respond(&mut provider, &mut snapshot, "hook-q1", &decided("deny")).unwrap();
+    let unattended = provider.unattended_response(PendingDefault::Allow);
+    respond(&mut provider, &mut snapshot, "hook-q2", &unattended).unwrap();
+    assert_eq!(
+        hook.answers(),
+        [
+            ("q1".to_string(), HookAnswer::Question(None)),
+            ("q2".to_string(), HookAnswer::Question(None)),
+        ]
+    );
+}
+
+#[test]
+fn hook_requests_left_when_the_turn_ends_are_cancelled() {
+    let (mut provider, mut snapshot, hook) = hooked();
+    hook.raise(HookRequest::Question {
+        id: "q1".into(),
+        questions: color_question(),
+    });
+    poll(&mut provider, &mut snapshot);
+    feed(
+        &mut provider,
+        &mut snapshot,
+        response(3, json!({ "stopReason": "end_turn" })),
+    );
+    assert!(snapshot.pending.is_empty());
+    assert_eq!(
+        hook.answers(),
+        [("q1".to_string(), HookAnswer::Question(None))]
+    );
+}
+
+#[test]
+fn hooks_raise_nothing_outside_acp_unless_they_say_so() {
+    let mut hooks = FixedId("msg");
+    assert!(hooks.requests().is_empty());
+    hooks.answer("q1", HookAnswer::Question(None));
+}
+
+#[test]
+fn a_held_message_released_without_steering_keeps_waiting_for_the_turn() {
+    let (mut provider, mut snapshot) = ready();
+    send(&mut provider, &mut snapshot, "go");
+    send(&mut provider, &mut snapshot, "later");
+    let held = items_of(&snapshot, ItemKind::User)[1].id.clone();
+    provider
+        .hold_queued(&held, &mut ProviderOutput::default())
+        .unwrap();
+    let mut out = ProviderOutput::default();
+    provider
+        .release_queued(&held, &QueuedEdit::default(), &mut out)
+        .unwrap();
+    assert!(out.writes.is_empty());
+    let next = feed(
+        &mut provider,
+        &mut snapshot,
+        response(3, json!({ "stopReason": "end_turn" })),
+    );
+    assert_eq!(prompt_texts(&next), ["later"]);
+}
+
+#[test]
+fn providers_without_hooks_have_nothing_to_poll() {
+    let (mut provider, mut snapshot) = ready();
+    assert!(provider.side_channel().is_none());
+    poll(&mut provider, &mut snapshot);
+    assert!(snapshot.pending.is_empty());
+}
+
+fn steer(provider: &mut AcpProvider, snapshot: &mut ChatSnapshot, text: &str) -> ProviderOutput {
+    let mut out = ProviderOutput::default();
+    provider.steer(text, &mut out).unwrap();
+    for event in &out.events {
+        snapshot.apply(event);
+    }
+    out
+}
+
+fn cancelled(id: u64) -> Value {
+    response(id, json!({ "stopReason": "cancelled" }))
+}
+
+fn prompt_texts(out: &ProviderOutput) -> Vec<String> {
+    written(out)
+        .iter()
+        .filter(|write| write["method"] == "session/prompt")
+        .flat_map(|write| write["params"]["prompt"].as_array().unwrap().clone())
+        .map(|block| block["text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn user_status<'a>(snapshot: &'a ChatSnapshot, text: &str) -> Option<&'a str> {
+    snapshot
+        .items
+        .iter()
+        .rfind(|item| item.kind == ItemKind::User && item.text == text)
+        .and_then(|item| item.status.as_deref())
+}
+
+#[test]
+fn a_steer_cancels_the_turn_and_runs_next_told_to_resume() {
+    let (mut provider, mut snapshot) = ready();
+    let first = steer(&mut provider, &mut snapshot, "go");
+    assert!(first.starts_turn);
+    send(&mut provider, &mut snapshot, "later");
+    let cut = steer(&mut provider, &mut snapshot, "use rebase");
+    assert_eq!(written(&cut)[0]["method"], "session/cancel");
+    assert_eq!(user_status(&snapshot, "use rebase"), Some(STEERED));
+    let second = steer(&mut provider, &mut snapshot, "and squash");
+    assert!(second.writes.is_empty());
+
+    let resumed = feed(&mut provider, &mut snapshot, cancelled(3));
+    assert!(resumed.interrupted && resumed.starts_turn);
+    assert_eq!(prompt_texts(&resumed), [STEER_CONTEXT, "use rebase"]);
+    assert_eq!(written(&resumed)[1]["method"], "session/cancel");
+    assert_eq!(user_status(&snapshot, "use rebase"), Some(STEERED));
+
+    let resumed = feed(&mut provider, &mut snapshot, cancelled(4));
+    assert_eq!(prompt_texts(&resumed), [STEER_CONTEXT, "and squash"]);
+    let last = feed(
+        &mut provider,
+        &mut snapshot,
+        response(5, json!({ "stopReason": "end_turn" })),
+    );
+    assert_eq!(prompt_texts(&last), ["later"]);
+    assert_eq!(user_status(&snapshot, "later"), None);
+}
+
+#[test]
+fn a_queued_message_steers_once_and_a_steer_after_the_turn_runs_plainly() {
+    let (mut provider, mut snapshot) = ready();
+    send(&mut provider, &mut snapshot, "go");
+    send(&mut provider, &mut snapshot, "/review");
+    let queued = items_of(&snapshot, ItemKind::User)[1].id.clone();
+    let mut out = ProviderOutput::default();
+    provider.steer_queued(&queued, &mut out).unwrap();
+    assert_eq!(written(&out)[0]["method"], "session/cancel");
+    assert!(provider.steer_queued(&queued, &mut out).is_err());
+    let next = feed(&mut provider, &mut snapshot, cancelled(3));
+    assert_eq!(prompt_texts(&next), ["/review"]);
+
+    send(&mut provider, &mut snapshot, "and then");
+    let queued = items_of(&snapshot, ItemKind::User)[2].id.clone();
+    provider.steer_queued(&queued, &mut out).unwrap();
+    let after = feed(
+        &mut provider,
+        &mut snapshot,
+        response(4, json!({ "stopReason": "end_turn" })),
+    );
+    assert_eq!(prompt_texts(&after), ["and then"]);
+}
+
+#[test]
+fn a_held_message_waits_until_released_with_its_edit() {
+    let (mut provider, mut snapshot) = ready();
+    send(&mut provider, &mut snapshot, "go");
+    send(&mut provider, &mut snapshot, "use merge");
+    send(&mut provider, &mut snapshot, "then push");
+    let held = items_of(&snapshot, ItemKind::User)[1].id.clone();
+    assert_eq!(
+        provider.hold_queued(&held, &mut ProviderOutput::default()),
+        Ok("use merge".to_string())
+    );
+    let next = feed(
+        &mut provider,
+        &mut snapshot,
+        response(3, json!({ "stopReason": "end_turn" })),
+    );
+    assert_eq!(prompt_texts(&next), ["then push"]);
+
+    let edit = QueuedEdit {
+        text: Some("use rebase".into()),
+        steer: true,
+    };
+    let mut out = ProviderOutput::default();
+    provider.release_queued(&held, &edit, &mut out).unwrap();
+    for event in &out.events {
+        snapshot.apply(event);
+    }
+    assert_eq!(written(&out)[0]["method"], "session/cancel");
+    assert_eq!(user_status(&snapshot, "use rebase"), Some(STEERED));
+    let resumed = feed(&mut provider, &mut snapshot, cancelled(4));
+    assert_eq!(prompt_texts(&resumed), [STEER_CONTEXT, "use rebase"]);
+}
+
+#[test]
+fn a_message_released_while_idle_runs_at_once_and_unqueuing_returns_its_context() {
+    let (mut provider, mut snapshot) = ready();
+    send(&mut provider, &mut snapshot, "go");
+    provider.add_context("<context>ran ls</context>".into());
+    send(&mut provider, &mut snapshot, "keep");
+    send(&mut provider, &mut snapshot, "drop");
+    let users = items_of(&snapshot, ItemKind::User);
+    let (keep, drop) = (users[1].id.clone(), users[2].id.clone());
+    provider
+        .hold_queued(&keep, &mut ProviderOutput::default())
+        .unwrap();
+    provider
+        .unqueue(&drop, &mut ProviderOutput::default())
+        .unwrap();
+    assert!(provider
+        .hold_queued(&drop, &mut ProviderOutput::default())
+        .is_err());
+    assert!(provider
+        .release_queued(
+            &drop,
+            &QueuedEdit::default(),
+            &mut ProviderOutput::default()
+        )
+        .is_err());
+    feed(
+        &mut provider,
+        &mut snapshot,
+        response(3, json!({ "stopReason": "end_turn" })),
+    );
+    assert_eq!(snapshot.status, ChatStatus::Idle);
+    let mut out = ProviderOutput::default();
+    provider
+        .release_queued(&keep, &QueuedEdit::default(), &mut out)
+        .unwrap();
+    assert_eq!(prompt_texts(&out), ["<context>ran ls</context>", "keep"]);
+    assert!(out.starts_turn);
+}
+
+#[test]
+fn steering_needs_an_open_session() {
+    let mut provider = AcpProvider::new("/wt".into(), None);
+    let mut out = ProviderOutput::default();
+    assert_eq!(
+        provider.steer("go", &mut out).err().as_deref(),
+        Some(NOT_READY)
+    );
+}
+
+#[test]
+fn a_replayed_steer_hides_its_note_and_marks_the_message_after_its_context() {
+    let (mut provider, mut snapshot) = ready();
+    send(&mut provider, &mut snapshot, "go");
+    let context = shell::context(&ChatItem::new("row", ItemKind::Shell, "ls"));
+    provider.add_context(context.clone());
+    steer(&mut provider, &mut snapshot, "use rebase");
+    let resumed = feed(&mut provider, &mut snapshot, cancelled(3));
+    assert_eq!(
+        prompt_texts(&resumed),
+        [context.as_str(), STEER_CONTEXT, "use rebase"]
+    );
+
+    let mut transcript = Transcript::default();
+    for text in prompt_texts(&resumed) {
+        transcript.user_chunk(&json!({
+            "sessionUpdate": "user_message_chunk", "messageId": "msg_1",
+            "content": { "type": "text", "text": text },
+        }));
+    }
+    let items = transcript.take_items();
+    let rows: Vec<_> = items
+        .iter()
+        .map(|item| (item.kind, item.id.as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (ItemKind::Shell, "msg_1-context"),
+            (ItemKind::User, "msg_1")
+        ]
+    );
+    assert_eq!(items[1].status.as_deref(), Some(STEERED));
+    assert_eq!(items[1].text, "use rebase");
+}
+
+fn generation_of(session: &ChatSession) -> u64 {
+    session.shared.lock().unwrap().snapshot.generation
+}
+
+fn asked(session: &ChatSession) -> PendingRequest {
+    wait(session, |snapshot| !snapshot.pending.is_empty()).pending[0].clone()
+}
+
+#[test]
+fn a_fake_agent_runs_what_the_user_approves() {
+    let session = fake_agent(None);
+    wait(&session, |snapshot| snapshot.status == ChatStatus::Idle);
+    session.send("ask", &[]).unwrap();
+    let request = asked(&session);
+    assert_eq!(request.detail.as_deref(), Some("$ rm -rf build"));
+    session
+        .respond(&request.id, &decided("allow"), generation_of(&session))
+        .unwrap();
+    idle_with(&session, "permission: once");
+    session.terminate();
+}
+
+#[test]
+fn a_fake_agent_is_told_of_a_rejection_and_late_answers_are_refused() {
+    let session = fake_agent(None);
+    wait(&session, |snapshot| snapshot.status == ChatStatus::Idle);
+    session.send("ask", &[]).unwrap();
+    let request = asked(&session);
+    let generation = generation_of(&session);
+    let earlier = session.respond(&request.id, &decided("allow"), generation - 1);
+    assert_eq!(
+        earlier.err().as_deref(),
+        Some("That request belongs to an earlier chat session")
+    );
+    session
+        .respond(&request.id, &decided("deny"), generation)
+        .unwrap();
+    idle_with(&session, "permission: reject");
+    let late = session.respond(&request.id, &decided("allow"), generation);
+    assert_eq!(
+        late.err().as_deref(),
+        Some("That request is no longer pending")
+    );
+    session.terminate();
+}
+
+#[test]
+fn a_fake_agent_gets_the_default_when_no_one_answers_in_time() {
+    let resolution = PendingResolution {
+        timeout: Duration::from_millis(20),
+        default: PendingDefault::Allow,
+    };
+    let session = fake_session(AcpProvider::new("/tmp".into(), None), Some(resolution));
+    wait(&session, |snapshot| snapshot.status == ChatStatus::Idle);
+    session.send("ask", &[]).unwrap();
+    let snapshot = idle_with(&session, "permission: once");
+    assert_eq!(snapshot.unanswered.len(), 1);
+    assert_eq!(snapshot.unanswered[0].resolution, PendingDefault::Allow);
+    session.terminate();
+}
+
+#[test]
+fn a_fake_agent_is_cancelled_and_resumed_by_a_steer() {
+    let session = fake_agent(None);
+    wait(&session, |snapshot| snapshot.status == ChatStatus::Idle);
+    session.send("wait", &[]).unwrap();
+    wait(&session, |snapshot| {
+        snapshot.items.iter().any(|item| item.text == "waiting")
+    });
+    assert!(session.steer("use rebase").unwrap());
+    let snapshot = idle_with(
+        &session,
+        &format!("small build: {STEER_CONTEXT} use rebase"),
+    );
+    assert_eq!(user_status(&snapshot, "use rebase"), Some(STEERED));
+    session.terminate();
+}
+
+#[test]
+fn a_fake_agent_session_shows_what_the_hook_raises_outside_acp() {
+    let hook = OutOfBand::default();
+    let provider = AcpProvider::new("/tmp".into(), None).with_hooks(Box::new(hook.clone()));
+    let session = fake_session(provider, None);
+    wait(&session, |snapshot| snapshot.status == ChatStatus::Idle);
+    hook.raise(HookRequest::Question {
+        id: "que_1".into(),
+        questions: color_question(),
+    });
+    let request = asked(&session);
+    assert_eq!(request.id, "hook-que_1");
+    session
+        .respond(&request.id, &decided("deny"), generation_of(&session))
+        .unwrap();
+    assert_eq!(
+        hook.answers(),
+        [("que_1".to_string(), HookAnswer::Question(None))]
+    );
+    session.terminate();
 }

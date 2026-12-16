@@ -16,6 +16,7 @@ struct Segment {
     /// A user message's text and images so far.
     text: String,
     images: usize,
+    steered: bool,
 }
 
 impl Segment {
@@ -26,6 +27,7 @@ impl Segment {
             item,
             text: String::new(),
             images: 0,
+            steered: false,
         }
     }
 }
@@ -83,6 +85,11 @@ impl Transcript {
             }
         };
         match content["text"].as_str() {
+            Some(text) if text.starts_with(STEER_TAG) => {
+                segment.steered = true;
+                self.open = Some(segment);
+                return events;
+            }
             Some(text) => {
                 if !segment.text.is_empty() {
                     segment.text.push('\n');
@@ -92,7 +99,10 @@ impl Transcript {
             None => segment.images += 1,
         }
         let text = user_display_text(&segment.text, segment.images);
-        let item = ChatItem::new(&segment.item, ItemKind::User, text);
+        let mut item = ChatItem::new(&segment.item, ItemKind::User, text);
+        if segment.steered {
+            item.status = Some(STEERED.into());
+        }
         self.open = Some(segment);
         events.push(self.upsert(item));
         events
@@ -259,7 +269,7 @@ fn text_output(state: &Value) -> Option<String> {
     (!text.is_empty()).then(|| text.join("\n"))
 }
 
-fn diffs(state: &Value) -> Vec<&Value> {
+pub(super) fn diffs(state: &Value) -> Vec<&Value> {
     state["content"]
         .as_array()
         .into_iter()
@@ -268,7 +278,7 @@ fn diffs(state: &Value) -> Vec<&Value> {
         .collect()
 }
 
-fn unified_diff(diff: &Value) -> String {
+pub(super) fn unified_diff(diff: &Value) -> String {
     let path = diff["path"].as_str().unwrap_or_default();
     let lines = |key: &str, sign: char| -> String {
         diff[key]
@@ -289,7 +299,7 @@ fn location(state: &Value) -> Option<String> {
     state["locations"][0]["path"].as_str().map(String::from)
 }
 
-fn input_detail(input: &Value) -> Option<String> {
+pub(super) fn input_detail(input: &Value) -> Option<String> {
     input
         .as_object()
         .filter(|fields| !fields.is_empty())
