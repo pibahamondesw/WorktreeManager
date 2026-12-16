@@ -172,10 +172,14 @@ pub struct Agents {
 
 impl Default for Agents {
     fn default() -> Self {
-        let mut agents = Self::new(user_claude(), user_codex());
-        agents.adapters.extend(development_agents());
-        agents
+        let mut adapters = user_agents();
+        adapters.extend(development_agents());
+        Self::with_adapters(adapters)
     }
+}
+
+fn user_agents() -> Vec<Arc<dyn AgentAdapter>> {
+    vec![Arc::new(user_claude()), Arc::new(user_codex())]
 }
 
 #[cfg(debug_assertions)]
@@ -221,6 +225,7 @@ impl Agents {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn new(claude: claude::Claude, codex: codex::Codex) -> Self {
         Self::with_adapters(vec![Arc::new(claude), Arc::new(codex)])
     }
@@ -237,6 +242,10 @@ impl Agents {
             .ok_or_else(|| format!("Unknown agent: {agent}"))
     }
 
+    pub(crate) fn adapters(&self) -> &[Arc<dyn AgentAdapter>] {
+        &self.adapters
+    }
+
     pub(crate) fn catalog(&self) -> Vec<AgentDescriptor> {
         self.adapters
             .iter()
@@ -251,6 +260,13 @@ pub async fn agents_catalog<R: Runtime>(app: AppHandle<R>) -> Result<Vec<AgentDe
     tauri::async_runtime::spawn_blocking(move || agents.catalog())
         .await
         .map_err(|_| "Could not read the agent catalog".into())
+}
+
+/// The agent's display name, or its id when no adapter knows it.
+pub fn agent_label(agent: &str) -> &str {
+    Agents::default()
+        .get(agent)
+        .map_or(agent, |adapter| adapter.label())
 }
 
 pub fn launch_spec(agent: &str, ctx: &LaunchContext) -> Result<LaunchSpec, String> {
@@ -285,8 +301,26 @@ mod tests {
     }
 
     #[test]
+    fn agents_are_named_by_their_adapter_label() {
+        assert_eq!(agent_label("claude"), "Claude Code");
+        assert_eq!(agent_label("codex"), "Codex");
+        assert_eq!(agent_label("gemini"), "gemini");
+    }
+
+    #[test]
     fn default_agents_run_their_cli_from_the_user_home() {
         assert_eq!(user_claude().home(), user_home().as_deref());
+    }
+
+    #[test]
+    fn default_agents_list_the_user_agents_first() {
+        let agents = Agents::default();
+        let ids: Vec<_> = agents
+            .adapters()
+            .iter()
+            .map(|adapter| adapter.id())
+            .collect();
+        assert_eq!(ids[..2], ["claude", "codex"]);
     }
 
     #[test]

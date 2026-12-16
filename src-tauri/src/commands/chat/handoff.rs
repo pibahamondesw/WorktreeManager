@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::model::{user_display_text, ChatItem, ItemKind};
+use crate::commands::agents::agent_label;
 
 const MAX_CHAIN: usize = 8;
 const MAX_DIGEST_CHARS: usize = 60_000;
@@ -110,14 +111,6 @@ impl HandoffStore {
     }
 }
 
-pub fn product(agent: &str) -> &str {
-    match agent {
-        "claude" => "Claude Code",
-        "codex" => "Codex",
-        other => other,
-    }
-}
-
 /// Follows `link` back through the conversations it continues, loading each one's own items.
 /// A conversation that cannot be read still leaves its divider, so the chain stays explicit.
 pub fn resolve(
@@ -182,12 +175,12 @@ fn carried_items(segments: &[(HandoffLink, Vec<ChatItem>)], agent: &str) -> Vec<
         let mut divider = ChatItem::new(
             format!("handoff:{}", link.conversation_id),
             ItemKind::Handoff,
-            format!("Continued in {}", product(next)),
+            format!("Continued in {}", agent_label(next)),
         );
         divider.detail = Some(format!(
             "Earlier messages are from {}. {} received them as a summary, without reasoning or raw tool output.",
-            product(&link.agent),
-            product(next)
+            agent_label(&link.agent),
+            agent_label(next)
         ));
         carried.push(divider);
     }
@@ -220,7 +213,7 @@ fn render_turn(items: &[ChatItem]) -> String {
         }
     };
     for item in items.iter().filter(|item| item.parent.is_none()) {
-        let speaker = product(item.origin.as_deref().unwrap_or_default());
+        let speaker = agent_label(item.origin.as_deref().unwrap_or_default());
         match item.kind {
             ItemKind::User => {
                 let message = user_display_text(&item.text, item.images.len());
@@ -393,8 +386,8 @@ fn sources(items: &[ChatItem]) -> String {
         .iter()
         .filter_map(|item| item.origin.as_deref())
         .fold(Vec::<&str>::new(), |mut sources, agent| {
-            if !sources.contains(&product(agent)) {
-                sources.push(product(agent));
+            if !sources.contains(&agent_label(agent)) {
+                sources.push(agent_label(agent));
             }
             sources
         })
