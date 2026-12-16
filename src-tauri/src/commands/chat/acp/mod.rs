@@ -17,6 +17,7 @@ use super::preferences::ModelSelection;
 use super::sent_images;
 use crate::commands::agents::permission::PendingDefault;
 use config::AgentConfig;
+pub use transcript::replayed_items;
 use transcript::Transcript;
 
 const PROTOCOL_VERSION: u64 = 1;
@@ -105,6 +106,12 @@ impl AcpProvider {
     /// A conversation the user picked fails instead of starting a new one when it can't resume.
     pub fn pinned(mut self) -> Self {
         self.pinned = true;
+        self
+    }
+
+    /// Sends `handoff` ahead of the first message: the digest of the conversation it continues.
+    pub fn continuing(mut self, handoff: Option<String>) -> Self {
+        self.context.extend(handoff);
         self
     }
 
@@ -414,14 +421,7 @@ impl ChatProvider for AcpProvider {
     }
 
     fn start(&mut self, out: &mut ProviderOutput) {
-        let params = json!({
-            "protocolVersion": PROTOCOL_VERSION,
-            "clientCapabilities": {
-                "fs": { "readTextFile": false, "writeTextFile": false },
-                "terminal": false,
-            },
-        });
-        self.call(out, Call::Initialize, "initialize", params);
+        self.call(out, Call::Initialize, "initialize", initialize_params());
     }
 
     fn handle_line(&mut self, line: &str, _snapshot: &ChatSnapshot, out: &mut ProviderOutput) {
@@ -528,6 +528,16 @@ impl ChatProvider for AcpProvider {
     fn unattended_response(&self, _: PendingDefault) -> ChatResponse {
         ChatResponse::default()
     }
+}
+
+pub fn initialize_params() -> Value {
+    json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "clientCapabilities": {
+            "fs": { "readTextFile": false, "writeTextFile": false },
+            "terminal": false,
+        },
+    })
 }
 
 fn fail(out: &mut ProviderOutput, message: String) {

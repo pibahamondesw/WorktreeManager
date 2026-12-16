@@ -28,7 +28,10 @@ type Saver = (args: { name: string; hash: string; steps: StepEdit[] }) => unknow
 function mockBackend(save: Saver = () => ({ status: "saved", entry: {} }), steps = STEPS) {
   vi.mocked(invoke).mockImplementation(async (command, args) => {
     if (command === "agents_catalog") {
-      return [{ id: "claude", label: "Claude", installed: true, capabilities: {} }];
+      return [
+        { id: "claude", label: "Claude", installed: true, capabilities: { headless: true } },
+        { id: "opencode", label: "OpenCode", installed: true, capabilities: { headless: false } },
+      ];
     }
     if (command === "automation_steps_source") return { hash: "h1", steps };
     if (command === "automation_steps_save") return save(args as Parameters<Saver>[0]);
@@ -66,6 +69,7 @@ it("configures an agent step and saves every step with its source", async () => 
   const { onSaved } = await renderEditor();
   expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   await screen.findByRole("option", { name: "Claude" });
+  expect(settings().queryByRole("option", { name: "OpenCode" })).not.toBeInTheDocument();
 
   fireEvent.change(settings().getByLabelText("Agent"), { target: { value: "claude" } });
   fireEvent.change(settings().getByLabelText("Model"), { target: { value: "opus" } });

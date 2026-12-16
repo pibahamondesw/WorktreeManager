@@ -5,6 +5,7 @@
 
 pub mod claude;
 pub mod codex;
+pub mod opencode;
 pub mod permission;
 #[cfg(debug_assertions)]
 pub mod replay;
@@ -179,7 +180,11 @@ impl Default for Agents {
 }
 
 fn user_agents() -> Vec<Arc<dyn AgentAdapter>> {
-    vec![Arc::new(user_claude()), Arc::new(user_codex())]
+    vec![
+        Arc::new(user_claude()),
+        Arc::new(user_codex()),
+        Arc::new(opencode::OpenCode::new("opencode")),
+    ]
 }
 
 #[cfg(debug_assertions)]
@@ -320,7 +325,7 @@ mod tests {
             .iter()
             .map(|adapter| adapter.id())
             .collect();
-        assert_eq!(ids[..2], ["claude", "codex"]);
+        assert_eq!(ids[..3], ["claude", "codex", "opencode"]);
     }
 
     #[test]

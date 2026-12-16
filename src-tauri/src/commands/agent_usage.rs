@@ -45,6 +45,19 @@ pub(crate) trait UsageSource: Send {
     fn read(&self, file: &UsageFile, now: i64) -> Result<CachedUsage, String>;
 }
 
+/// The source of an agent that reports no plan usage.
+pub(crate) struct NoUsage;
+
+impl UsageSource for NoUsage {
+    fn latest(&self) -> Result<Option<UsageFile>, String> {
+        Ok(None)
+    }
+
+    fn read(&self, _file: &UsageFile, _now: i64) -> Result<CachedUsage, String> {
+        Err("This agent records no usage".into())
+    }
+}
+
 pub(crate) struct UsageMemo {
     file: UsageFile,
     snapshot: CachedUsage,

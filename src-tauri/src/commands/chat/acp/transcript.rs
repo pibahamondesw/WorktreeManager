@@ -208,6 +208,22 @@ impl Transcript {
     }
 }
 
+/// The items a `session/load` replays, from the session updates it sent.
+pub fn replayed_items(updates: &[Value]) -> Vec<ChatItem> {
+    let mut transcript = Transcript::default();
+    for update in updates {
+        match update["sessionUpdate"].as_str() {
+            Some("user_message_chunk") => transcript.user_chunk(update),
+            Some("agent_message_chunk") => transcript.agent_chunk(update, ItemKind::Assistant),
+            Some("agent_thought_chunk") => transcript.agent_chunk(update, ItemKind::Reasoning),
+            Some("tool_call" | "tool_call_update") => transcript.tool_call(update),
+            _ => Vec::new(),
+        };
+    }
+    transcript.close();
+    transcript.take_items()
+}
+
 pub(super) fn todos(entries: &Value) -> Vec<TodoItem> {
     entries
         .as_array()

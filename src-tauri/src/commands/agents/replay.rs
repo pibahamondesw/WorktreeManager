@@ -22,7 +22,7 @@ use super::{
     LaunchSpec,
 };
 use crate::commands::agent_alerts::AlertHooks;
-use crate::commands::agent_usage::{CachedUsage, UsageFile, UsageSource};
+use crate::commands::agent_usage::{NoUsage, UsageSource};
 use crate::commands::chat::claude::ClaudeProvider;
 use crate::commands::chat::{ChatItem, Launch, SessionList};
 
@@ -151,18 +151,6 @@ impl AgentAdapter for Replay {
 
     fn usage_source(&self) -> Box<dyn UsageSource> {
         Box::new(NoUsage)
-    }
-}
-
-struct NoUsage;
-
-impl UsageSource for NoUsage {
-    fn latest(&self) -> Result<Option<UsageFile>, String> {
-        Ok(None)
-    }
-
-    fn read(&self, _file: &UsageFile, _now: i64) -> Result<CachedUsage, String> {
-        Err("The replay agent records no usage".into())
     }
 }
 
@@ -775,7 +763,7 @@ mod tests {
     fn records_no_usage() {
         let usage = Replay::from_env().usage_source();
         assert_eq!(usage.latest(), Ok(None));
-        let file = UsageFile {
+        let file = crate::commands::agent_usage::UsageFile {
             path: PathBuf::from("/tmp/usage"),
             modified: std::time::UNIX_EPOCH,
             len: 0,

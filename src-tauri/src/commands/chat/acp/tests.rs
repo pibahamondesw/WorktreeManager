@@ -934,3 +934,28 @@ fn a_fake_agent_resumes_a_conversation_with_its_history() {
     idle_with(&session, "small build: next");
     session.terminate();
 }
+
+#[test]
+fn a_replayed_conversation_folds_into_the_items_it_showed() {
+    let updates = [
+        json!({ "sessionUpdate": "user_message_chunk", "messageId": "msg_user", "content": { "type": "text", "text": "List the files" } }),
+        json!({ "sessionUpdate": "agent_thought_chunk", "messageId": "prt_thought", "content": { "type": "text", "text": "Listing" } }),
+        json!({ "sessionUpdate": "tool_call", "toolCallId": "call_ls", "title": "ls", "kind": "execute", "status": "pending", "rawInput": {} }),
+        json!({ "sessionUpdate": "tool_call_update", "toolCallId": "call_ls", "status": "completed", "rawInput": { "command": "ls" }, "rawOutput": { "output": "notes.txt" } }),
+        json!({ "sessionUpdate": "usage_update", "used": 10, "size": 100 }),
+        json!({ "sessionUpdate": "agent_message_chunk", "messageId": "msg_agent", "content": { "type": "text", "text": "notes.txt" } }),
+    ];
+    let items: Vec<_> = replayed_items(&updates)
+        .into_iter()
+        .map(|item| (item.kind, item.id))
+        .collect();
+    assert_eq!(
+        items,
+        [
+            (ItemKind::User, "msg_user".to_string()),
+            (ItemKind::Reasoning, "prt_thought".to_string()),
+            (ItemKind::Command, "call_ls".to_string()),
+            (ItemKind::Assistant, "msg_agent".to_string()),
+        ]
+    );
+}

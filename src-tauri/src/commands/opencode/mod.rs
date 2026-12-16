@@ -2,7 +2,7 @@
 //! webview of the main window.
 
 mod activity;
-mod server;
+pub(crate) mod server;
 mod view;
 
 use std::collections::HashSet;

@@ -166,7 +166,7 @@ fn listening_port(line: &str) -> Option<u16> {
 
 /// Peer worktrees of the task are readable and writable without a prompt; OpenCode has no
 /// multi-root workspaces, so they are allowed as external directories.
-fn task_config(peers: &[PathBuf]) -> Value {
+pub(crate) fn task_config(peers: &[PathBuf]) -> Value {
     let rules: serde_json::Map<String, Value> = peers
         .iter()
         .map(|peer| (format!("{}/**", peer.display()), json!("allow")))
