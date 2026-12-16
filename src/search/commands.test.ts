@@ -127,6 +127,12 @@ describe("buildCommands", () => {
       ])
     );
     expect(ids({ agents: [] }).some((id) => id.startsWith("open-claude"))).toBe(false);
+    const inactive = {
+      ...AGENT_CATALOG[0],
+      id: "opencode",
+      capabilities: { ...AGENT_CATALOG[0].capabilities, headless: false },
+    };
+    expect(ids({ agents: [...AGENT_CATALOG, inactive] })).not.toContain("open-opencode:t-1");
     expect(all.filter((id) => id.startsWith("open-pr:t-1:")).length).toBe(2);
   });
 

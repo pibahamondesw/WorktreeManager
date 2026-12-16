@@ -270,7 +270,7 @@ export function buildCommands({
       });
     }
 
-    for (const agent of agents)
+    for (const agent of agents.filter(({ capabilities }) => capabilities.headless))
       commands.push({
         id: `open-${agent.id}:${task.id}`,
         label: `Open in ${agent.label} · ${label}`,
