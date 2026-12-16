@@ -819,6 +819,8 @@ pub struct ProviderOutput {
     pub kept: Vec<String>,
     /// The turn it starts is an idle compaction the app asked for.
     pub idle_compaction: bool,
+    /// Sent user messages and the ids the agent's history replays them under.
+    pub agent_ids: Vec<(String, String)>,
 }
 
 impl ProviderOutput {

@@ -1,0 +1,936 @@
+use std::collections::VecDeque;
+use std::process::Command;
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use super::super::{shell, ChatSession, SessionSetup};
+use super::transcript::Transcript;
+use super::*;
+
+const CWD: &str = "/workspace/sample-project";
+
+struct FixedId(&'static str);
+
+impl AcpHooks for FixedId {
+    fn last_user_message_id(&self, _: &str) -> Option<String> {
+        Some(self.0.into())
+    }
+}
+
+struct Replayed {
+    snapshot: ChatSnapshot,
+    agent_ids: Vec<(String, String)>,
+    completed_turns: usize,
+    interrupted: bool,
+}
+
+fn record(replayed: &mut Replayed, pending: &mut VecDeque<Value>, out: ProviderOutput) {
+    for event in &out.events {
+        replayed.snapshot.apply(event);
+    }
+    pending.extend(written(&out));
+    replayed.agent_ids.extend(out.agent_ids);
+    replayed.completed_turns += usize::from(out.completes_turn);
+    replayed.interrupted |= out.interrupted;
+}
+
+fn written(out: &ProviderOutput) -> Vec<Value> {
+    out.writes
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn setting(params: &Value) -> ChatSetting {
+    let value = params["value"].as_str().unwrap().to_string();
+    match params["configId"].as_str().unwrap() {
+        "model" => ChatSetting::Model(value),
+        "effort" => ChatSetting::Effort(value),
+        _ => ChatSetting::Mode(value),
+    }
+}
+
+fn prompt_input(params: &Value) -> (String, Vec<ChatImage>) {
+    let blocks = params["prompt"].as_array().unwrap();
+    let text = blocks
+        .iter()
+        .filter_map(|block| block["text"].as_str())
+        .collect::<String>();
+    let images = blocks
+        .iter()
+        .filter(|block| block["type"] == "image")
+        .map(|block| ChatImage {
+            media_type: block["mimeType"].as_str().unwrap().into(),
+            data: block["data"].as_str().unwrap().into(),
+        })
+        .collect();
+    (text, images)
+}
+
+/// Plays a recorded conversation: the client side is what the provider must write, given the
+/// user's actions it implies, and the agent side is fed back to it.
+fn replay(recording: &str, provider: &mut AcpProvider) -> Replayed {
+    let mut replayed = Replayed {
+        snapshot: ChatSnapshot::new(1),
+        agent_ids: Vec::new(),
+        completed_turns: 0,
+        interrupted: false,
+    };
+    let mut pending = VecDeque::new();
+    for line in recording.lines() {
+        let entry: Value = serde_json::from_str(line).unwrap();
+        let message = &entry["msg"];
+        let mut out = ProviderOutput::default();
+        if entry["dir"] == "in" {
+            provider.handle_line(&message.to_string(), &replayed.snapshot, &mut out);
+            record(&mut replayed, &mut pending, out);
+            continue;
+        }
+        let params = &message["params"];
+        match message["method"].as_str() {
+            Some("session/list") => continue,
+            Some("initialize") => provider.start(&mut out),
+            Some("session/set_config_option") => {
+                provider.configure(&setting(params), &mut out).unwrap()
+            }
+            Some("session/prompt") => {
+                let (text, images) = prompt_input(params);
+                provider.send(&text, &images, &mut out).unwrap();
+            }
+            Some("session/cancel") => provider.interrupt(&mut out),
+            _ => {}
+        }
+        record(&mut replayed, &mut pending, out);
+        let sent = pending
+            .pop_front()
+            .unwrap_or_else(|| panic!("nothing written for {message}"));
+        assert_eq!(
+            (&sent["method"], &sent["id"]),
+            (&message["method"], &message["id"]),
+            "{sent}"
+        );
+        if message["method"] == "session/prompt" {
+            assert_eq!(sent["params"]["prompt"], params["prompt"]);
+        } else if message["method"].is_string() {
+            assert_eq!(&sent["params"], params);
+        }
+    }
+    assert!(pending.is_empty(), "unexpected writes: {pending:?}");
+    replayed
+}
+
+fn items_of(snapshot: &ChatSnapshot, kind: ItemKind) -> Vec<&ChatItem> {
+    snapshot
+        .items
+        .iter()
+        .filter(|item| item.kind == kind)
+        .collect()
+}
+
+#[test]
+fn a_recorded_turn_streams_its_reply_and_publishes_the_agent_configuration() {
+    let mut provider = AcpProvider::new(CWD.into(), None);
+    let replayed = replay(include_str!("fixtures/01-basic-turn.jsonl"), &mut provider);
+    let snapshot = &replayed.snapshot;
+    assert_eq!(snapshot.status, ChatStatus::Idle);
+    assert_eq!(replayed.completed_turns, 1);
+    let user = items_of(snapshot, ItemKind::User);
+    assert_eq!(user[0].text, "Reply with exactly: pong");
+    let reply = snapshot.item("msg_27dc797dc001yy27FLQ9x7E8UK").unwrap();
+    assert_eq!(
+        (reply.kind, reply.text.as_str()),
+        (ItemKind::Assistant, "pong")
+    );
+    assert_eq!(items_of(snapshot, ItemKind::TurnSummary).len(), 1);
+    let controls = &snapshot.controls;
+    assert_eq!(
+        controls.model.as_deref(),
+        Some("opencode/deepseek-v4.1-flash-free")
+    );
+    assert_eq!(controls.models.len(), 11);
+    assert_eq!(controls.efforts(), ["low", "high", "max", "default"]);
+    assert_eq!(controls.effort.as_deref(), Some("low"));
+    let modes: Vec<_> = controls.modes.iter().map(|mode| mode.id.as_str()).collect();
+    assert_eq!(
+        (modes, controls.mode.as_deref()),
+        (vec!["build", "plan"], Some("build"))
+    );
+    assert_eq!(
+        controls.context,
+        Some(ContextUsage {
+            used: 17389,
+            max: 200000
+        })
+    );
+    let skill = controls
+        .commands
+        .iter()
+        .find(|c| c.name == "sample-skill")
+        .unwrap();
+    assert_eq!(
+        skill.action,
+        CommandAction::Insert {
+            text: "/sample-skill ".into()
+        }
+    );
+    let names: Vec<_> = controls.commands.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(&names[..3], ["clear", "model", "effort"]);
+}
+
+#[test]
+fn a_loaded_session_replays_its_history_with_the_agent_message_ids() {
+    let mut provider = AcpProvider::new(CWD.into(), Some("ses_d823807c3ffe57eRAeEALRTpuW".into()))
+        .with_hooks(Box::new(FixedId("msg_user_3")));
+    let replayed = replay(
+        include_str!("fixtures/03-session-load-replay.jsonl"),
+        &mut provider,
+    );
+    let snapshot = &replayed.snapshot;
+    let ids: Vec<_> = snapshot
+        .items
+        .iter()
+        .map(|item| (item.kind, item.id.as_str()))
+        .collect();
+    assert_eq!(
+        &ids[..4],
+        [
+            (ItemKind::User, "msg_27dc7f84f001Q3flMpYyTt5k1u"),
+            (ItemKind::Assistant, "msg_27dc7f85a001sDXcaEiRAFEohV"),
+            (ItemKind::User, "msg_27dc80591001HMo01h7mURm80I"),
+            (ItemKind::Assistant, "msg_27dc805940013OWNv0qMA7mUZ6"),
+        ]
+    );
+    assert_eq!(snapshot.items[0].text, "Reply with exactly: one");
+    let sent = &items_of(snapshot, ItemKind::User)[2];
+    assert_eq!(sent.text, "Reply with exactly: three");
+    assert_eq!(
+        replayed.agent_ids,
+        [(sent.id.clone(), "msg_user_3".to_string())]
+    );
+}
+
+#[test]
+fn recorded_tool_calls_become_commands_file_changes_reads_subagents_and_todos() {
+    let mut provider = AcpProvider::new(CWD.into(), None);
+    let replayed = replay(
+        include_str!("fixtures/04-tool-calls-with-permissions.jsonl"),
+        &mut provider,
+    );
+    let snapshot = &replayed.snapshot;
+    let read = snapshot
+        .item("call-b6a15991-8420-48fc-9f15-f6a723909676")
+        .unwrap();
+    assert_eq!(read.kind, ItemKind::Tool);
+    assert_eq!(
+        read.read_path.as_deref(),
+        Some("/workspace/sample-project/greeter.py")
+    );
+    let edit = snapshot
+        .item("call-7d4662ab-a0c6-4b5f-8866-c862e4aa9c45")
+        .unwrap();
+    assert_eq!(
+        (
+            edit.kind,
+            edit.text.as_str(),
+            edit.title.as_deref(),
+            edit.status.as_deref()
+        ),
+        (
+            ItemKind::FileChange,
+            "/workspace/sample-project/greeter.py",
+            Some("Edited 1 file"),
+            Some("completed")
+        )
+    );
+    assert!(edit
+        .detail
+        .as_deref()
+        .unwrap()
+        .contains("+    return f\"Hello, {name}\""));
+    let command = snapshot
+        .item("call-41aa684a-1f25-4b41-815e-be4ec9278adf")
+        .unwrap();
+    assert_eq!(command.kind, ItemKind::Command);
+    assert_eq!(
+        command.title.as_deref(),
+        Some("python3 -c \"import greeter; print(greeter.greet('World'))\"")
+    );
+    assert_eq!(command.detail.as_deref(), Some("Hello, World\n"));
+    let subagent = snapshot
+        .item("call-b39410e4-ca06-47af-9add-421864368e08")
+        .unwrap();
+    assert_eq!(
+        (
+            subagent.kind,
+            subagent.title.as_deref(),
+            subagent.status.as_deref()
+        ),
+        (
+            ItemKind::Agent,
+            Some("List directory files"),
+            Some("inProgress")
+        )
+    );
+    let todos: Vec<_> = snapshot
+        .controls
+        .todos
+        .iter()
+        .map(|t| (t.text.as_str(), t.status.as_str()))
+        .collect();
+    assert_eq!(
+        todos,
+        [
+            ("read", "completed"),
+            ("edit", "completed"),
+            ("run", "completed")
+        ]
+    );
+    assert_eq!(snapshot.status, ChatStatus::Busy);
+}
+
+#[test]
+fn requests_for_client_methods_get_an_error_instead_of_a_hang() {
+    let (mut provider, snapshot) = ready();
+    let mut out = ProviderOutput::default();
+    let request =
+        json!({ "jsonrpc": "2.0", "id": 7, "method": "fs/write_text_file", "params": {} });
+    provider.handle_line(&request.to_string(), &snapshot, &mut out);
+    assert_eq!(written(&out)[0]["id"], 7);
+    assert_eq!(written(&out)[0]["error"]["code"], METHOD_NOT_FOUND);
+}
+
+#[test]
+fn a_recorded_cancel_ends_the_turn_interrupted_and_images_reach_the_agent() {
+    let mut provider = AcpProvider::new(CWD.into(), None);
+    let replayed = replay(
+        include_str!("fixtures/07-cancel-image-compact.jsonl"),
+        &mut provider,
+    );
+    let snapshot = &replayed.snapshot;
+    assert!(replayed.interrupted);
+    assert_eq!(
+        items_of(snapshot, ItemKind::Notice)[0].text,
+        INTERRUPTED_NOTICE
+    );
+    let thought = snapshot.item("prt_27dd3cbf8001eYnByLGq2k2bTj").unwrap();
+    assert_eq!(thought.kind, ItemKind::Reasoning);
+    assert_eq!(thought.status.as_deref(), Some("completed"));
+    assert!(thought
+        .text
+        .starts_with("The user wants me to run sleep 60."));
+    let image_message = &items_of(snapshot, ItemKind::User)[1];
+    assert_eq!(image_message.images.len(), 1);
+    assert_eq!(replayed.completed_turns, 4);
+    assert_eq!(snapshot.status, ChatStatus::Idle);
+}
+
+fn feed(provider: &mut AcpProvider, snapshot: &mut ChatSnapshot, message: Value) -> ProviderOutput {
+    let mut out = ProviderOutput::default();
+    provider.handle_line(&message.to_string(), snapshot, &mut out);
+    for event in &out.events {
+        snapshot.apply(event);
+    }
+    out
+}
+
+fn response(id: u64, result: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+}
+
+fn update(update: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "ses", "update": update } })
+}
+
+fn capabilities() -> Value {
+    json!({ "agentCapabilities": { "loadSession": true, "sessionCapabilities": { "resume": {} } } })
+}
+
+fn options(model: &str) -> Value {
+    json!({ "configOptions": [{
+        "id": "model", "category": "model", "type": "select", "currentValue": model,
+        "options": [{ "group": "fast", "name": "Fast", "options": [{ "value": "a", "name": "A" }] }, { "value": "b" }],
+    }, {
+        "id": "effort", "category": "thought_level", "type": "select", "currentValue": "low",
+        "options": [{ "value": "low" }, { "value": "high" }],
+    }] })
+}
+
+fn started(provider: &mut AcpProvider, init: Value) -> (ChatSnapshot, ProviderOutput) {
+    let mut snapshot = ChatSnapshot::new(1);
+    provider.start(&mut ProviderOutput::default());
+    let out = feed(provider, &mut snapshot, response(1, init));
+    (snapshot, out)
+}
+
+fn ready() -> (AcpProvider, ChatSnapshot) {
+    ready_provider(AcpProvider::new("/wt".into(), None))
+}
+
+fn ready_provider(mut provider: AcpProvider) -> (AcpProvider, ChatSnapshot) {
+    let (mut snapshot, _) = started(&mut provider, capabilities());
+    let mut result = options("a");
+    result["sessionId"] = json!("ses");
+    feed(&mut provider, &mut snapshot, response(2, result));
+    (provider, snapshot)
+}
+
+fn send(provider: &mut AcpProvider, snapshot: &mut ChatSnapshot, text: &str) -> ProviderOutput {
+    let mut out = ProviderOutput::default();
+    provider.send(text, &[], &mut out).unwrap();
+    for event in &out.events {
+        snapshot.apply(event);
+    }
+    out
+}
+
+#[test]
+fn grouped_models_publish_efforts_only_for_the_selected_one() {
+    let (_, snapshot) = ready();
+    let controls = &snapshot.controls;
+    let models: Vec<_> = controls
+        .models
+        .iter()
+        .map(|m| (m.id.as_str(), m.label.as_str(), m.efforts.len()))
+        .collect();
+    assert_eq!(models, [("a", "A", 2), ("b", "b", 0)]);
+    assert!(controls.modes.is_empty());
+}
+
+#[test]
+fn settings_go_to_the_option_that_offers_them_and_unknown_values_are_refused() {
+    let (mut provider, _) = ready();
+    let mut out = ProviderOutput::default();
+    provider
+        .configure(&ChatSetting::Effort("high".into()), &mut out)
+        .unwrap();
+    assert_eq!(
+        written(&out)[0]["params"],
+        json!({ "sessionId": "ses", "configId": "effort", "value": "high" })
+    );
+    let refused = provider.configure(&ChatSetting::Model("missing".into()), &mut out);
+    assert_eq!(refused, Err("The agent does not offer missing".into()));
+    assert!(provider
+        .configure(&ChatSetting::Mode("plan".into()), &mut out)
+        .is_err());
+    assert!(provider.configure(&ChatSetting::Hooks, &mut out).is_err());
+}
+
+#[test]
+fn a_rejected_setting_is_shown_as_an_error() {
+    let (mut provider, mut snapshot) = ready();
+    provider
+        .configure(
+            &ChatSetting::Model("b".into()),
+            &mut ProviderOutput::default(),
+        )
+        .unwrap();
+    let error =
+        json!({ "jsonrpc": "2.0", "id": 3, "error": { "code": 1, "message": "No such model" } });
+    feed(&mut provider, &mut snapshot, error);
+    assert_eq!(
+        items_of(&snapshot, ItemKind::Error)[0].text,
+        "No such model"
+    );
+}
+
+#[test]
+fn agents_with_session_modes_change_them_with_set_mode() {
+    let (mut provider, mut snapshot) = ready();
+    let modes = json!({ "modes": { "currentModeId": "ask", "availableModes": [
+        { "id": "ask", "name": "Ask", "description": "Asks first" }, { "id": "code", "name": "Code" },
+    ] } });
+    provider.config.adopt(&modes);
+    feed(
+        &mut provider,
+        &mut snapshot,
+        update(json!({ "sessionUpdate": "current_mode_update", "currentModeId": "code" })),
+    );
+    assert_eq!(snapshot.controls.mode.as_deref(), Some("code"));
+    assert_eq!(snapshot.controls.modes[0].description, "Asks first");
+    let mut out = ProviderOutput::default();
+    provider
+        .configure(&ChatSetting::Mode("ask".into()), &mut out)
+        .unwrap();
+    assert_eq!(written(&out)[0]["method"], "session/set_mode");
+    assert_eq!(written(&out)[0]["params"]["modeId"], "ask");
+    feed(&mut provider, &mut snapshot, response(3, json!({})));
+    assert_eq!(snapshot.controls.mode.as_deref(), Some("ask"));
+}
+
+#[test]
+fn an_agent_id_names_only_the_first_message_the_hook_returns_it_for() {
+    let hooked = AcpProvider::new("/wt".into(), None).with_hooks(Box::new(FixedId("msg_1")));
+    let (mut provider, mut snapshot) = ready_provider(hooked);
+    let end_turn = json!({ "stopReason": "end_turn" });
+    send(&mut provider, &mut snapshot, "first");
+    let first = feed(&mut provider, &mut snapshot, response(3, end_turn.clone()));
+    assert_eq!(first.agent_ids.len(), 1);
+    send(&mut provider, &mut snapshot, "/unknown");
+    let second = feed(&mut provider, &mut snapshot, response(4, end_turn));
+    assert!(second.agent_ids.is_empty());
+}
+
+#[test]
+fn the_remembered_model_and_effort_apply_once_the_session_opens() {
+    let mut provider = AcpProvider::new("/wt".into(), None);
+    provider.restore_selection(ModelSelection {
+        model: Some("b".into()),
+        effort: Some("high".into()),
+    });
+    let (mut snapshot, _) = started(&mut provider, capabilities());
+    let mut result = options("a");
+    result["sessionId"] = json!("ses");
+    let out = feed(&mut provider, &mut snapshot, response(2, result));
+    assert_eq!(written(&out)[0]["params"]["value"], "b");
+    let mut switched = options("b");
+    switched["configOptions"][0]["options"] = json!([{ "value": "a" }, { "value": "b" }]);
+    let out = feed(&mut provider, &mut snapshot, response(3, switched));
+    assert_eq!(written(&out)[0]["params"]["configId"], "effort");
+    assert_eq!(written(&out)[0]["params"]["value"], "high");
+    let out = feed(&mut provider, &mut snapshot, response(4, options("b")));
+    assert!(out.writes.is_empty());
+}
+
+#[test]
+fn a_message_sent_during_a_turn_waits_and_runs_after_it_unless_removed() {
+    let (mut provider, mut snapshot) = ready();
+    send(&mut provider, &mut snapshot, "first");
+    let second = send(&mut provider, &mut snapshot, "second");
+    assert!(second.writes.is_empty());
+    let queued = items_of(&snapshot, ItemKind::User)[1].clone();
+    assert_eq!(queued.status.as_deref(), Some(QUEUED));
+    send(&mut provider, &mut snapshot, "third");
+    let third = items_of(&snapshot, ItemKind::User)[2].id.clone();
+    provider
+        .unqueue(&third, &mut ProviderOutput::default())
+        .unwrap();
+    assert!(provider
+        .unqueue(&third, &mut ProviderOutput::default())
+        .is_err());
+    let out = feed(
+        &mut provider,
+        &mut snapshot,
+        response(3, json!({ "stopReason": "end_turn" })),
+    );
+    assert!(out.completes_turn && out.starts_turn);
+    assert_eq!(written(&out)[0]["params"]["prompt"][0]["text"], "second");
+    let users = items_of(&snapshot, ItemKind::User);
+    assert_eq!(
+        (
+            users.last().unwrap().id.as_str(),
+            users.last().unwrap().status.as_ref()
+        ),
+        (queued.id.as_str(), None)
+    );
+    assert_eq!(snapshot.status, ChatStatus::Busy);
+}
+
+#[test]
+fn stop_reasons_and_failed_prompts_end_the_turn_with_an_error() {
+    for (message, text) in [
+        (
+            json!({ "result": { "stopReason": "max_tokens" } }),
+            "The agent stopped: it reached its output token limit",
+        ),
+        (
+            json!({ "result": { "stopReason": "max_turn_requests" } }),
+            "The agent stopped: it reached its request limit for one turn",
+        ),
+        (
+            json!({ "result": { "stopReason": "refusal" } }),
+            "The agent refused to continue",
+        ),
+        (
+            json!({ "error": { "code": -32603, "message": "Service failure" } }),
+            "Service failure",
+        ),
+    ] {
+        let hooked = AcpProvider::new("/wt".into(), None).with_hooks(Box::new(FixedId("msg")));
+        let (mut provider, mut snapshot) = ready_provider(hooked);
+        send(&mut provider, &mut snapshot, "go");
+        let mut reply = message.clone();
+        reply["id"] = json!(3);
+        let out = feed(&mut provider, &mut snapshot, reply);
+        assert_eq!(items_of(&snapshot, ItemKind::Error)[0].text, text);
+        assert_eq!(out.agent_ids.is_empty(), message["error"].is_object());
+        assert_eq!(snapshot.status, ChatStatus::Idle);
+    }
+}
+
+#[test]
+fn interrupting_cancels_only_a_running_turn() {
+    let (mut provider, mut snapshot) = ready();
+    let mut out = ProviderOutput::default();
+    provider.interrupt(&mut out);
+    assert!(out.writes.is_empty());
+    send(&mut provider, &mut snapshot, "go");
+    provider.interrupt(&mut out);
+    assert_eq!(
+        written(&out)[0],
+        json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": "ses" } })
+    );
+}
+
+#[test]
+fn context_goes_ahead_of_the_message_and_replays_as_its_rows() {
+    let (mut provider, mut snapshot) = ready();
+    let mut row = ChatItem::new("row", ItemKind::Shell, "ls").with_detail(Some("a.txt".into()));
+    row.exit_code = Some(0);
+    let context = shell::context(&row);
+    provider.add_context(context.clone());
+    let out = send(&mut provider, &mut snapshot, "look");
+    let prompt = &written(&out)[0]["params"]["prompt"];
+    assert_eq!(prompt[0]["text"], context);
+    assert_eq!(prompt[1]["text"], "look");
+
+    let mut transcript = Transcript::default();
+    let chunk =
+        |text: &str| json!({ "messageId": "msg_u", "content": { "type": "text", "text": text } });
+    transcript.user_chunk(&chunk(&context));
+    transcript.user_chunk(&chunk("look"));
+    transcript.user_chunk(&chunk("again"));
+    transcript.user_chunk(&json!({ "messageId": "msg_u", "content": { "type": "image" } }));
+    transcript.user_chunk(&json!({ "messageId": "msg_u", "content": { "type": "resource" } }));
+    let items = transcript.take_items();
+    assert_eq!(
+        (items[0].kind, items[0].text.as_str(), items[0].exit_code),
+        (ItemKind::Shell, "ls", Some(0))
+    );
+    assert_eq!(
+        (items[1].id.as_str(), items[1].text.as_str()),
+        ("msg_u", "look\nagain\n[1 image]")
+    );
+}
+
+#[test]
+fn agent_text_after_a_tool_call_starts_a_new_item_of_the_same_message() {
+    let (mut provider, mut snapshot) = ready();
+    send(&mut provider, &mut snapshot, "go");
+    let chunk = |text: &str| {
+        update(
+            json!({ "sessionUpdate": "agent_message_chunk", "messageId": "m", "content": { "type": "text", "text": text } }),
+        )
+    };
+    feed(&mut provider, &mut snapshot, chunk("Before"));
+    feed(
+        &mut provider,
+        &mut snapshot,
+        update(
+            json!({ "sessionUpdate": "tool_call", "toolCallId": "t", "title": "search", "kind": "search", "status": "failed", "rawInput": { "query": "x" } }),
+        ),
+    );
+    feed(&mut provider, &mut snapshot, chunk("After"));
+    feed(
+        &mut provider,
+        &mut snapshot,
+        update(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "image" } })),
+    );
+    feed(
+        &mut provider,
+        &mut snapshot,
+        update(
+            json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Anonymous" } }),
+        ),
+    );
+    feed(
+        &mut provider,
+        &mut snapshot,
+        update(json!({ "sessionUpdate": "tool_call_update" })),
+    );
+    let texts: Vec<_> = snapshot.items[1..]
+        .iter()
+        .map(|item| (item.id.as_str(), item.text.as_str()))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            ("m", "Before"),
+            ("t", ""),
+            ("m-2", "After"),
+            ("message-1", "Anonymous")
+        ]
+    );
+    let tool = snapshot.item("t").unwrap();
+    assert_eq!(tool.status.as_deref(), Some("failed"));
+    assert!(tool.detail.as_deref().unwrap().contains("\"query\": \"x\""));
+}
+
+#[test]
+fn tool_calls_without_details_keep_their_titles() {
+    let (mut provider, mut snapshot) = ready();
+    send(&mut provider, &mut snapshot, "go");
+    feed(
+        &mut provider,
+        &mut snapshot,
+        update(
+            json!({ "sessionUpdate": "tool_call", "toolCallId": "e", "kind": "delete", "title": "remove", "locations": [{ "path": "/wt/a" }] }),
+        ),
+    );
+    feed(
+        &mut provider,
+        &mut snapshot,
+        update(json!({ "sessionUpdate": "tool_call", "toolCallId": "n", "kind": "move" })),
+    );
+    feed(
+        &mut provider,
+        &mut snapshot,
+        update(
+            json!({ "sessionUpdate": "tool_call", "toolCallId": "d", "kind": "edit", "content": [
+        { "type": "diff", "path": "/wt/a", "newText": "x" }, { "type": "diff", "path": "/wt/b", "oldText": "y" },
+    ] }),
+        ),
+    );
+    let edit = |id| snapshot.item(id).unwrap();
+    assert_eq!(
+        (edit("e").text.as_str(), edit("e").title.as_deref()),
+        ("/wt/a", Some("Edited 1 file"))
+    );
+    assert_eq!(
+        (edit("n").text.as_str(), edit("n").title.as_deref()),
+        ("", Some("Tool"))
+    );
+    assert_eq!(edit("d").title.as_deref(), Some("Edited 2 files"));
+    assert_eq!(
+        edit("d").detail.as_deref(),
+        Some("--- /wt/a\n+++ /wt/a\n+x\n--- /wt/b\n+++ /wt/b\n-y\n")
+    );
+}
+
+#[test]
+fn plans_usage_and_updates_for_other_sessions() {
+    let (mut provider, mut snapshot) = ready();
+    feed(
+        &mut provider,
+        &mut snapshot,
+        update(
+            json!({ "sessionUpdate": "plan", "entries": [{ "content": "step", "status": "in_progress" }, { "status": "pending" }, { "content": "next" }] }),
+        ),
+    );
+    let todos: Vec<_> = snapshot
+        .controls
+        .todos
+        .iter()
+        .map(|t| (t.text.as_str(), t.status.as_str()))
+        .collect();
+    assert_eq!(todos, [("step", "in_progress"), ("next", "pending")]);
+    feed(
+        &mut provider,
+        &mut snapshot,
+        update(json!({ "sessionUpdate": "usage_update", "used": 5 })),
+    );
+    assert_eq!(snapshot.controls.context, None);
+    let other = json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "other", "update": { "sessionUpdate": "plan", "entries": [] } } });
+    feed(&mut provider, &mut snapshot, other);
+    feed(
+        &mut provider,
+        &mut snapshot,
+        update(json!({ "sessionUpdate": "session_info_update" })),
+    );
+    feed(
+        &mut provider,
+        &mut snapshot,
+        json!({ "jsonrpc": "2.0", "method": "$/progress" }),
+    );
+    feed(
+        &mut provider,
+        &mut snapshot,
+        json!({ "jsonrpc": "2.0", "id": 99, "result": {} }),
+    );
+    let out = feed(&mut provider, &mut snapshot, json!("not an object"));
+    provider.handle_line("{garbage", &snapshot, &mut ProviderOutput::default());
+    assert!(out.events.is_empty());
+    assert_eq!(snapshot.controls.todos.len(), 2);
+}
+
+#[test]
+fn sending_needs_an_open_session_and_images_need_an_agent_that_takes_them() {
+    let mut provider = AcpProvider::new("/wt".into(), None);
+    let mut out = ProviderOutput::default();
+    assert_eq!(provider.send("hi", &[], &mut out), Err(NOT_READY.into()));
+    assert_eq!(
+        provider.configure(&ChatSetting::Model("a".into()), &mut out),
+        Err(NOT_READY.into())
+    );
+    let (mut provider, _) = ready();
+    let image = ChatImage {
+        media_type: "image/png".into(),
+        data: "aGk=".into(),
+    };
+    assert_eq!(
+        provider.send("", &[image], &mut out),
+        Err("This agent does not accept images".into())
+    );
+}
+
+#[test]
+fn a_failed_initialize_fails_the_session() {
+    let mut provider = AcpProvider::new("/wt".into(), None);
+    let mut snapshot = ChatSnapshot::new(1);
+    provider.start(&mut ProviderOutput::default());
+    let error = json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": 1, "message": "Unsupported protocol" } });
+    feed(&mut provider, &mut snapshot, error);
+    assert_eq!(
+        snapshot.status,
+        ChatStatus::Failed {
+            message: "Unsupported protocol".into()
+        }
+    );
+}
+
+fn session_error(id: u64) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": 1, "message": "Session not found" } })
+}
+
+#[test]
+fn a_failed_resume_starts_a_new_session_unless_the_conversation_was_picked() {
+    let mut provider = AcpProvider::new("/wt".into(), Some("gone".into()));
+    let (mut snapshot, out) = started(&mut provider, capabilities());
+    assert_eq!(written(&out)[0]["method"], "session/load");
+    let out = feed(&mut provider, &mut snapshot, session_error(2));
+    assert_eq!(written(&out)[0]["method"], "session/new");
+
+    let mut provider = AcpProvider::new("/wt".into(), Some("gone".into())).pinned();
+    let (mut snapshot, _) = started(&mut provider, capabilities());
+    feed(&mut provider, &mut snapshot, session_error(2));
+    assert_eq!(
+        snapshot.status,
+        ChatStatus::Failed {
+            message: "Session not found".into()
+        }
+    );
+}
+
+#[test]
+fn agents_that_cannot_load_resume_without_history_or_refuse_a_picked_conversation() {
+    let resume_only = json!({ "agentCapabilities": { "sessionCapabilities": { "resume": {} } } });
+    let mut provider = AcpProvider::new("/wt".into(), Some("ses".into()));
+    let (mut snapshot, out) = started(&mut provider, resume_only);
+    assert_eq!(written(&out)[0]["method"], "session/resume");
+    let out = feed(&mut provider, &mut snapshot, response(2, json!({})));
+    assert_eq!(out.conversation.as_deref(), Some("ses"));
+    assert!(!out
+        .events
+        .iter()
+        .any(|event| matches!(event, ChatEvent::Items { .. })));
+
+    let mut provider = AcpProvider::new("/wt".into(), Some("ses".into())).pinned();
+    let (snapshot, _) = started(&mut provider, json!({}));
+    assert_eq!(
+        snapshot.status,
+        ChatStatus::Failed {
+            message: "This agent cannot resume conversations".into()
+        }
+    );
+
+    let mut provider = AcpProvider::new("/wt".into(), Some("ses".into()));
+    let (_, out) = started(&mut provider, json!({}));
+    assert_eq!(written(&out)[0]["method"], "session/new");
+}
+
+#[test]
+fn what_acp_lacks_is_refused_or_reported_unsupported() {
+    let (mut provider, snapshot) = ready();
+    let mut out = ProviderOutput::default();
+    assert!(provider.compact(None, &mut out).is_err());
+    assert!(provider
+        .respond("1", &ChatResponse::default(), &snapshot, &mut out)
+        .is_err());
+    provider.refresh_usage(&mut out).unwrap();
+    assert_eq!(provider.controls.usage, Some(PlanUsage::default()));
+    let answer = provider.unattended_response(PendingDefault::Deny);
+    assert_eq!(answer.decision, None);
+}
+
+fn fake_agent(resume: Option<&str>) -> ChatSession {
+    let mut command = Command::new("/usr/bin/python3");
+    command.args(["-u", "-c", include_str!("fixtures/fake_agent.py")]);
+    let provider = AcpProvider::new("/tmp".into(), resume.map(String::from));
+    ChatSession::spawn(
+        command,
+        Box::new(provider),
+        SessionSetup {
+            generation: 1,
+            turns: Default::default(),
+            remember: Arc::new(drop),
+            notify: Arc::new(|_| {}),
+            pending_resolution: None,
+            questions: None,
+            idle_compaction: None,
+        },
+    )
+    .unwrap()
+}
+
+fn wait(session: &ChatSession, condition: impl Fn(&ChatSnapshot) -> bool) -> ChatSnapshot {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let snapshot = session.shared.lock().unwrap().snapshot.clone();
+        if condition(&snapshot) {
+            return snapshot;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "condition not reached: {snapshot:?}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn idle_with(session: &ChatSession, text: &str) -> ChatSnapshot {
+    wait(session, |snapshot| {
+        snapshot.status == ChatStatus::Idle && snapshot.items.iter().any(|item| item.text == text)
+    })
+}
+
+fn configure(session: &ChatSession, setting: ChatSetting) {
+    session
+        .with_provider(|provider, _, out| provider.configure(&setting, out))
+        .unwrap();
+}
+
+#[test]
+fn a_fake_agent_holds_a_conversation_and_follows_model_and_mode_changes() {
+    let session = fake_agent(None);
+    wait(&session, |snapshot| snapshot.status == ChatStatus::Idle);
+    session.send("hello", &[]).unwrap();
+    let snapshot = idle_with(&session, "small build: hello");
+    assert_eq!(
+        snapshot.item("call_1").unwrap().detail.as_deref(),
+        Some("README.md")
+    );
+    assert_eq!(
+        snapshot.controls.context,
+        Some(ContextUsage {
+            used: 100,
+            max: 1000
+        })
+    );
+    assert_eq!(session.conversation().as_deref(), Some("ses_fake"));
+
+    configure(&session, ChatSetting::Model("large".into()));
+    let snapshot = wait(&session, |snapshot| {
+        snapshot.controls.model.as_deref() == Some("large")
+    });
+    assert_eq!(snapshot.controls.efforts(), ["low", "high"]);
+    configure(&session, ChatSetting::Mode("plan".into()));
+    wait(&session, |snapshot| {
+        snapshot.controls.mode.as_deref() == Some("plan")
+    });
+    session.send("again", &[]).unwrap();
+    idle_with(&session, "large plan: again");
+    session.terminate();
+}
+
+#[test]
+fn a_fake_agent_resumes_a_conversation_with_its_history() {
+    let session = fake_agent(Some("ses_fake"));
+    let snapshot = wait(&session, |snapshot| snapshot.status == ChatStatus::Idle);
+    let ids: Vec<_> = snapshot.items.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(ids, ["msg_user_1", "msg_agent_1"]);
+    session.send("next", &[]).unwrap();
+    idle_with(&session, "small build: next");
+    session.terminate();
+}
