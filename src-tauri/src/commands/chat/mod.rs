@@ -4,6 +4,8 @@
 //! attaching again returns a snapshot plus live events from the same generation. Separate from
 //! `terminal` on purpose — this layer speaks structured events, not a byte stream.
 
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod acp;
 mod automation_tabs;
 pub mod changes;
 mod checkpoint_git;
@@ -409,6 +411,11 @@ impl Shared {
         }
         for id in out.kept {
             self.keep_question(&id);
+        }
+        for (item_id, agent_id) in out.agent_ids {
+            if let Err(error) = self.turns.alias(&item_id, &agent_id) {
+                log::warn!("could not bind checkpoints to the agent's message id: {error}");
+            }
         }
         if let Some(background_agents) = out.background_agents {
             let before = self.activity();
@@ -3215,6 +3222,49 @@ pub(crate) mod tests {
         });
         shared.commit(fork, &drop, &notify);
         assert_eq!(fixture.store.find_turn("fork", "user-1"), Some(first));
+    }
+
+    #[test]
+    fn agent_message_ids_share_the_checkpoints_of_the_messages_they_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = checkpoints::tests::Fixture::new(1);
+        let mut shared = checkpoint_session(&fixture, Box::new(Echo));
+        let notify: Notify = Arc::new(|_| {});
+        let alias = |item: &str, agent: &str| ProviderOutput {
+            agent_ids: vec![(item.into(), agent.into())],
+            ..Default::default()
+        };
+        let mut sent = ProviderOutput {
+            starts_turn: true,
+            ..Default::default()
+        };
+        sent.upsert(ChatItem::new("sent", ItemKind::User, "hi"));
+        shared.commit(sent, &drop, &notify);
+        shared.commit(alias("sent", "during"), &drop, &notify);
+        std::fs::write(fixture.file(0, "file.txt"), "changed by the turn").unwrap();
+        let ended = ProviderOutput {
+            completes_turn: true,
+            ..alias("sent", "after")
+        };
+        shared.commit(ended, &drop, &notify);
+
+        let store = &fixture.store;
+        let turn = store.find_turn("conv", "sent").unwrap();
+        for agent in ["during", "after"] {
+            assert_eq!(store.find("conv", agent), store.find("conv", "sent"));
+            assert_eq!(store.find_turn("conv", agent).as_ref(), Some(&turn));
+        }
+        shared.commit(alias("unknown", "none"), &drop, &notify);
+        assert_eq!(store.find("conv", "none"), None);
+
+        let directory = fixture.dir.join("app-data/chat-checkpoints");
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o555)).unwrap();
+        shared.commit(alias("sent", "unwritable"), &drop, &notify);
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(store.find("conv", "unwritable"), None);
+        shared.turns.disable_checkpoints();
+        shared.commit(alias("sent", "disabled"), &drop, &notify);
+        assert_eq!(store.find("conv", "disabled"), None);
     }
 
     #[test]

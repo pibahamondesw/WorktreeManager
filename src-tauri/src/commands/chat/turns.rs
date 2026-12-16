@@ -156,6 +156,26 @@ impl TurnTracker {
         }
     }
 
+    /// Gives `alias`, the id the agent's history replays the sent message `item_id` under, the
+    /// checkpoints of that message, so a resumed conversation rewinds and shows changes by it.
+    pub fn alias(&mut self, item_id: &str, alias: &str) -> Result<(), String> {
+        let Some((checkpoints, conversation)) = self.store() else {
+            return Ok(());
+        };
+        let turn_open = self.turn_messages.iter().any(|id| id == item_id);
+        if let Some(checkpoint) = checkpoints.find(conversation, item_id) {
+            checkpoints.bind(conversation, alias, &checkpoint)?;
+        }
+        if !turn_open {
+            if let Some(turn) = checkpoints.find_turn(conversation, item_id) {
+                checkpoints.bind_turn(conversation, alias, &turn)?;
+            }
+            return Ok(());
+        }
+        self.turn_messages.push(alias.to_string());
+        Ok(())
+    }
+
     /// Annotates a resumed conversation's history with the checkpoints saved for it.
     pub fn restore_history(&mut self, items: &mut [ChatItem]) {
         if let Some((checkpoints, conversation)) = self.store() {
