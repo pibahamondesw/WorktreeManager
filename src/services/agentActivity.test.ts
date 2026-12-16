@@ -511,4 +511,16 @@ describe("alert settings", () => {
     });
     expect(embeddedSurface(notification.target)).toEqual({ kind: "opencode" });
   });
+
+  it("reopens the chat or terminal of an agent that shares the embedded OpenCode id", () => {
+    const target = { taskId: "t1", agent: "opencode" };
+    expect(embeddedSurface({ ...target, surface: "chat" })).toEqual({
+      kind: "chat",
+      agent: "opencode",
+    });
+    expect(embeddedSurface({ ...target, surface: "terminal" })).toEqual({
+      kind: "terminal",
+      agent: "opencode",
+    });
+  });
 });

@@ -10,7 +10,8 @@ export type AgentActivityState = "working" | "waiting" | "done";
 /** Where the agent runs: an embedded surface, or outside the app (Cursor, a terminal). */
 export type AgentSurfaceKind = "chat" | "terminal" | "editor" | "opencode" | "external";
 
-/** Agents whose activity is tracked: the CLI agents, and OpenCode embedded. */
+/** Agents whose activity is tracked: the CLI agents, and OpenCode embedded. The surface tells an
+ * `opencode` chat or terminal apart from the embedded OpenCode web, which share the id. */
 type ActivityAgent = AgentId | "opencode";
 
 export interface AgentActivity {
@@ -400,7 +401,7 @@ export function embeddedSurface(
   target: Pick<NotificationTarget, "surface" | "agent">
 ): TaskSurface | null {
   if (target.surface === "opencode") return { kind: "opencode" };
-  if ((target.surface === "chat" || target.surface === "terminal") && target.agent !== "opencode")
+  if (target.surface === "chat" || target.surface === "terminal")
     return { kind: target.surface, agent: target.agent };
   if (target.surface === "editor") return { kind: "editor" };
   return null;

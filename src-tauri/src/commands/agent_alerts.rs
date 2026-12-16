@@ -2,6 +2,7 @@
 //! and "done" through `wtm agent event`, plus the sounds, system notifications and Dock badge
 //! the app shows for them.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(not(windows))]
@@ -228,11 +229,8 @@ pub enum HooksState {
     },
 }
 
-#[derive(Serialize)]
-pub struct AgentHooksStatus {
-    claude: HooksState,
-    codex: HooksState,
-}
+/// Hook state of every agent that alerts through hooks, by agent id.
+pub type AgentHooksStatus = BTreeMap<&'static str, HooksState>;
 
 fn hooks_state(root: &Value, hooks: &AlertHooks, target: &str) -> HooksState {
     if let Some(target) = other_app_target(root, target) {
@@ -281,10 +279,12 @@ fn installed_state<R: Runtime>(app: &AppHandle<R>, agents: &Agents, agent: &str)
 #[tauri::command]
 pub fn agent_hooks_status<R: Runtime>(app: AppHandle<R>) -> AgentHooksStatus {
     let agents = Agents::of(&app);
-    AgentHooksStatus {
-        claude: installed_state(&app, &agents, "claude"),
-        codex: installed_state(&app, &agents, "codex"),
-    }
+    agents
+        .adapters()
+        .iter()
+        .filter(|adapter| !adapter.alert_hooks().specs.is_empty())
+        .map(|adapter| (adapter.id(), installed_state(&app, &agents, adapter.id())))
+        .collect()
 }
 
 #[tauri::command]
@@ -697,6 +697,29 @@ mod tests {
         .is_err());
     }
 
+    #[cfg(debug_assertions)]
+    #[test]
+    fn hooks_status_lists_only_agents_that_alert_through_hooks() {
+        use super::super::agents::{claude::Claude, replay::Replay};
+        use std::sync::Arc;
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+        let home = std::env::temp_dir().join(format!("wtm-alerts-{}", uuid::Uuid::new_v4()));
+        let agents = Agents::with_adapters(vec![
+            Arc::new(Claude::new("claude", Some(home))),
+            Arc::new(Replay::new("/missing-test-agent".into(), None)),
+        ]);
+        let app = mock_builder()
+            .manage(agents)
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let status = agent_hooks_status(app.handle().clone());
+        assert_eq!(status.keys().collect::<Vec<_>>(), [&"claude"]);
+        assert_eq!(
+            serde_json::to_value(status).unwrap(),
+            json!({ "claude": { "state": "missing" } })
+        );
+    }
+
     #[test]
     fn commands_install_report_and_remove_hooks_in_each_agent_config() {
         use super::super::agents::{claude::Claude, codex::Codex};
@@ -711,8 +734,11 @@ mod tests {
             .build(mock_context(noop_assets()))
             .unwrap();
         let status = || {
-            let status = agent_hooks_status(app.handle().clone());
-            (status.claude, status.codex)
+            let mut status = agent_hooks_status(app.handle().clone());
+            (
+                status.remove("claude").unwrap(),
+                status.remove("codex").unwrap(),
+            )
         };
         assert_eq!(status(), (HooksState::Missing, HooksState::Missing));
         assert_eq!(
