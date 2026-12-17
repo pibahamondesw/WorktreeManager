@@ -155,7 +155,7 @@ fn read_cursor_worktrees(root: &Path) -> Result<Option<Scripts>, String> {
 
 /// Identifies an exact script from an exact source, so an approval stops applying when either
 /// changes.
-fn fingerprint(source: &str, phase: &str, script: &Option<String>) -> Option<String> {
+pub(crate) fn fingerprint(source: &str, phase: &str, script: &Option<String>) -> Option<String> {
     let script = script.as_ref()?;
     let mut hash = Sha256::new();
     for part in [source, phase, script] {

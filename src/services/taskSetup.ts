@@ -18,12 +18,24 @@ export interface DetectedStep {
   stage: DetectedStage;
   status: "pending" | "running" | "completed" | "skipped" | "error";
   message?: string;
+  /** What a pending step runs, for the user to review before approving it. */
+  commands?: string[];
 }
 export interface DetectedSetupPlan {
   worktreePath: string;
   steps: DetectedStep[];
+  /** Approval key for the plan's exact commands; null when it runs nothing. */
+  approvalHash: string | null;
 }
-export type SetupStatus = "pending" | "running" | "completed" | "skipped" | "error" | "cancelled";
+/** `waiting` holds code from the checkout until the user approves it in the app. */
+export type SetupStatus =
+  | "pending"
+  | "running"
+  | "completed"
+  | "skipped"
+  | "error"
+  | "cancelled"
+  | "waiting";
 
 export interface RepoSetupState {
   repoId: string;

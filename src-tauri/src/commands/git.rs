@@ -167,6 +167,9 @@ pub struct WorktreeAddResult {
     /// Set when the worktree could not be based on a freshly fetched remote branch, so the
     /// caller can tell the user their new branch may be behind origin.
     pub warning: Option<String>,
+    /// True only for a new branch started from the default branch: any other checkout holds
+    /// contents the user has not necessarily seen, so its setup waits for confirmation.
+    pub from_default_branch: bool,
 }
 
 fn exclude_generated_files(worktree_path: &str) -> Result<(), String> {
@@ -336,6 +339,7 @@ fn worktree_add_blocking(
         return Ok(WorktreeAddResult {
             output: format!("Worktree already exists at {}", worktree_path),
             warning: None,
+            from_default_branch: false,
         });
     }
 
@@ -358,6 +362,7 @@ fn worktree_add_blocking(
         .unwrap_or_else(|| format!("origin/{}", default_branch));
 
     // 3. Resolve the start point, degrading to local refs when the remote one is unavailable
+    let explicit_base = base.is_some();
     let start_point = match base {
         Some(base) if ref_resolves(&repo_path, &base) => Some(base),
         Some(base) => return Err(format!("The base {base} does not exist in {repo_path}")),
@@ -376,6 +381,7 @@ fn worktree_add_blocking(
         ),
     })?;
 
+    let default_start = !explicit_base && start_point != "HEAD";
     let warning = match (&fetch_error, start_point == remote_start) {
         (None, true) => None,
         (Some(err), _) => Some(format!(
@@ -396,10 +402,14 @@ fn worktree_add_blocking(
             )
         })
     };
-    let finish = |output: String, warning: Option<String>| {
+    let finish = |output: String, warning: Option<String>, from_default_branch: bool| {
         exclude_generated_files(&worktree_path)?;
         remember_checkout(cache_root, &repo_path, &worktree_path);
-        Ok(WorktreeAddResult { output, warning })
+        Ok(WorktreeAddResult {
+            output,
+            warning,
+            from_default_branch,
+        })
     };
 
     let branch_exists =
@@ -417,7 +427,7 @@ fn worktree_add_blocking(
         } else {
             warning
         };
-        return finish(output, warning);
+        return finish(output, warning, default_start && !branch_exists);
     }
 
     // 4. Create worktree with new branch based on the resolved start point
@@ -436,7 +446,11 @@ fn worktree_add_blocking(
         .map_err(|e| format!("Failed to execute git: {}", e))?;
 
     if output.status.success() {
-        return finish(String::from_utf8_lossy(&output.stdout).to_string(), warning);
+        return finish(
+            String::from_utf8_lossy(&output.stdout).to_string(),
+            warning,
+            default_start,
+        );
     }
 
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -463,6 +477,7 @@ fn worktree_add_blocking(
         finish(
             String::from_utf8_lossy(&output2.stdout).to_string(),
             existing_branch_warning(),
+            false,
         )
     } else {
         Err(String::from_utf8_lossy(&output2.stderr).to_string())
@@ -1000,7 +1015,10 @@ mod tests {
             resolve_manual_worktree_blocking(root.clone(), base.clone(), "feature".into(), vec![])
                 .unwrap();
         assert_eq!(reused.path, first.path);
-        worktree_add_blocking(root.clone(), reused.path, reused.branch_name, None, None).unwrap();
+        let added =
+            worktree_add_blocking(root.clone(), reused.path, reused.branch_name, None, None)
+                .unwrap();
+        assert!(!added.from_default_branch);
         assert_eq!(std::fs::read_to_string(local).unwrap(), "keep");
         let owned =
             resolve_manual_worktree_blocking(root, base, "feature".into(), vec![first.path])
@@ -1164,7 +1182,7 @@ mod tests {
             "ahead of develop",
         ]);
         let path = repo.0.join("based").to_string_lossy().into_owned();
-        worktree_add_blocking(
+        let added = worktree_add_blocking(
             root.clone(),
             path.clone(),
             "based".into(),
@@ -1172,6 +1190,7 @@ mod tests {
             None,
         )
         .unwrap();
+        assert!(!added.from_default_branch);
         let head = |reference: &str| {
             let output = git_command()
                 .args(["-C", &root, "rev-parse", reference])
@@ -1199,6 +1218,22 @@ mod tests {
     }
 
     #[test]
+    fn a_branch_started_from_head_is_not_reported_as_from_the_default_branch() {
+        let repo = TestRepo::new();
+        repo.git(&["branch", "-m", "trunk"]);
+        let path = repo.0.join("from-head").to_string_lossy().into_owned();
+        let added = worktree_add_blocking(
+            repo.0.to_string_lossy().into_owned(),
+            path,
+            "from-head".into(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(!added.from_default_branch);
+    }
+
+    #[test]
     fn removal_does_not_claim_to_delete_an_unregistered_directory() {
         let repo = TestRepo::new();
         let other = repo.0.join("ordinary-folder");
@@ -1221,7 +1256,7 @@ mod tests {
             }
             let worktree = repo.0.join("linked worktree");
             let path = worktree.to_str().unwrap();
-            worktree_add_blocking(
+            let added = worktree_add_blocking(
                 repo.0.to_str().unwrap().into(),
                 path.into(),
                 "feature".into(),
@@ -1229,6 +1264,7 @@ mod tests {
                 None,
             )
             .unwrap();
+            assert_eq!(added.from_default_branch, !existing_branch);
             assert!(worktree.join(".git").is_file());
             for file in [
                 ".vscode/tasks.json",
@@ -1274,12 +1310,12 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    fn add_through_checkout_cache(repo: &TestRepo, branch: &str) -> PathBuf {
+    fn add_through_checkout_cache(repo: &TestRepo, branch: &str) -> (PathBuf, bool) {
         let root = repo.0.to_string_lossy().into_owned();
         let cache = repo.0.join("checkout-cache");
         let add = |name: &str| {
             let path = repo.0.join("worktrees").join(name);
-            worktree_add_blocking(
+            let added = worktree_add_blocking(
                 root.clone(),
                 path.to_string_lossy().into_owned(),
                 name.into(),
@@ -1287,7 +1323,7 @@ mod tests {
                 Some(&cache),
             )
             .unwrap();
-            path
+            (path, added.from_default_branch)
         };
         add("cached");
         let entry = std::fs::read_dir(cache.read_dir().unwrap().next().unwrap().unwrap().path())
@@ -1297,7 +1333,7 @@ mod tests {
             .unwrap()
             .path();
         std::fs::write(entry.join("files/from-cache"), "marker").unwrap();
-        let worktree = add(branch);
+        let (worktree, from_default_branch) = add(branch);
         assert!(worktree.join("from-cache").exists());
         let tracked_changes = git_command()
             .args([
@@ -1310,14 +1346,15 @@ mod tests {
             .output()
             .unwrap();
         assert!(tracked_changes.status.success() && tracked_changes.stdout.is_empty());
-        worktree
+        (worktree, from_default_branch)
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn creation_clones_new_branches_from_cached_checkouts() {
         let repo = TestRepo::new();
-        let worktree = add_through_checkout_cache(&repo, "feature");
+        let (worktree, from_default_branch) = add_through_checkout_cache(&repo, "feature");
+        assert!(from_default_branch);
         assert!(ref_resolves(repo.0.to_str().unwrap(), "refs/heads/feature"));
         assert!(worktree.join(".git").is_file());
     }
@@ -1327,7 +1364,8 @@ mod tests {
     fn creation_clones_existing_branches_from_cached_checkouts() {
         let repo = TestRepo::new();
         repo.git(&["branch", "existing"]);
-        add_through_checkout_cache(&repo, "existing");
+        let (_, from_default_branch) = add_through_checkout_cache(&repo, "existing");
+        assert!(!from_default_branch);
     }
 
     #[test]

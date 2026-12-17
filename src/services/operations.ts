@@ -70,8 +70,10 @@ import {
 import {
   PhaseScript,
   ResolvedScripts,
+  SCRIPT_SOURCE_LABELS,
   ScriptSource,
   approveScripts,
+  isHashApproved,
   isScriptTrusted,
   phaseScript,
   scriptEnv,
@@ -189,8 +191,17 @@ export interface DeleteOptions {
   approveTeardown?: boolean;
 }
 
-/** How a repository's setup should run again after the task exists. */
-export type SetupRetry = "retry" | "detected";
+/** How a repository's setup should run again after the task exists; the `approve` choices trust
+ * the shown repository script or detected setup before running it. */
+export type SetupRetry = "retry" | "detected" | "approve" | "approve-detected";
+
+interface RepoSetupRun {
+  choice: SetupRetry;
+  /** Setup runs on its own only for a new branch from the default branch. */
+  checkoutConfirmed: boolean;
+  progress?: (message: string) => void;
+  detectedPlan?: DetectedSetupPlan | null;
+}
 
 const TEARDOWN_TIMEOUT_SECS = 300;
 
@@ -208,6 +219,47 @@ function repoScriptsResolution(
     (resolved) => ({ resolved }),
     (error) => ({ error: typeof error === "string" ? error : "Could not read setup scripts." })
   );
+}
+
+async function setupScriptTrusted(member: TaskMember, script: PhaseScript, approve: boolean) {
+  if (approve && script.hash) await approveScripts(member.localPath, [script.hash]);
+  return isScriptTrusted(member.localPath, script);
+}
+
+async function detectedSetupTrusted(
+  member: TaskMember,
+  { approvalHash }: DetectedSetupPlan,
+  approve: boolean
+) {
+  if (!approvalHash) return true;
+  if (approve) await approveScripts(member.localPath, [approvalHash]);
+  return isHashApproved(member.localPath, approvalHash);
+}
+
+/** The commands a detected plan runs, grouped under their stage in the order they run. */
+function detectedSetupCommands(plan: DetectedSetupPlan | null) {
+  const groups = (plan?.steps ?? [])
+    .filter((step) => step.commands?.length)
+    .map((step) => [`# ${SETUP_STAGES[step.stage]}`, ...step.commands!].join("\n"));
+  return groups.length ? groups.join("\n\n") : undefined;
+}
+
+function awaitSetupApproval(
+  task: Task,
+  member: TaskMember,
+  warnings: OperationWarning[],
+  steps: SetupSteps,
+  {
+    stage,
+    source,
+    message,
+    details,
+  }: { stage: "script" | "detected"; source?: ScriptSource; message: string; details?: string }
+) {
+  planRepoSetup(task.id, member.repoId, [stage], source);
+  warnings.push({ stage, repoId: member.repoId, message });
+  steps.push({ stage, status: "waiting" });
+  updateSetupStep(task.id, member.repoId, stage, "waiting", warnings, details);
 }
 
 function scriptStatus(code: number | null): SetupStatus {
@@ -675,7 +727,7 @@ export class Operations {
     progress: (message: string) => void = () => {},
     onReady?: TaskReady
   ): Promise<OperationResult<Task>> {
-    const { task, workspace, editor, warnings, vault } = await this.enqueue(async () => {
+    const created = await this.enqueue(async () => {
       const workspace = this.workspace(input.workspaceId);
       const editor = this.getEditor();
       const repos = input.repoIds
@@ -748,6 +800,14 @@ export class Operations {
           }
         );
       }
+      const defaultCheckouts = new Set(
+        members
+          .filter((_, index) => {
+            const result = results[index];
+            return result.status === "fulfilled" && result.value.fromDefaultBranch;
+          })
+          .map((member) => member.repoId)
+      );
       results.forEach((result, index) => {
         if (result.status === "fulfilled" && result.value.warning)
           warnings.push({
@@ -786,8 +846,9 @@ export class Operations {
         );
       }
       initializeTaskSetup(task, warnings);
-      return { task, workspace, editor, warnings, vault: this.getState().vault };
+      return { task, workspace, editor, warnings, vault: this.getState().vault, defaultCheckouts };
     });
+    const { task, workspace, editor, warnings, vault, defaultCheckouts } = created;
     const setup: NonNullable<OperationResult<Task>["setup"]> = task.members.map((member) => ({
       repoId: member.repoId,
       steps: [],
@@ -844,9 +905,12 @@ export class Operations {
             resolutions.get(member.repoId)!,
             warnings,
             setup[index].steps,
-            progress,
-            "retry",
-            detectedPlans.get(member.repoId)
+            {
+              choice: "retry",
+              checkoutConfirmed: defaultCheckouts.has(member.repoId),
+              progress,
+              detectedPlan: detectedPlans.get(member.repoId),
+            }
           )
         )
       );
@@ -877,7 +941,9 @@ export class Operations {
 
   /**
    * Prepare one repository after its worktree exists: its declared setup script when there is
-   * one, otherwise the detected Doppler, Node and Python steps.
+   * one, otherwise the detected Doppler, Node and Python steps. Code from the checkout waits for
+   * the user: any setup on a checkout that did not start from the default branch, and an
+   * unapproved repository script anywhere.
    */
   private async runRepoSetup(
     task: Task,
@@ -885,13 +951,13 @@ export class Operations {
     resolution: RepoScriptsResolution,
     warnings: OperationWarning[],
     steps: SetupSteps,
-    progress: (message: string) => void = () => undefined,
-    choice: SetupRetry = "retry",
-    detectedPlan?: DetectedSetupPlan | null
+    { choice, checkoutConfirmed, progress = () => undefined, detectedPlan }: RepoSetupRun
   ) {
     const workspace = this.getState().workspaces.find((item) => item.id === task.workspaceId);
     const script =
-      choice === "detected" ? null : this.setupScript(member.repoId, workspace, resolution);
+      choice === "detected" || choice === "approve-detected"
+        ? null
+        : this.setupScript(member.repoId, workspace, resolution);
     if (script && "error" in script) {
       planRepoSetup(task.id, member.repoId, ["script"], "worktreemanager");
       warnings.push({ stage: "script", repoId: member.repoId, message: script.error });
@@ -899,8 +965,44 @@ export class Operations {
       updateSetupStep(task.id, member.repoId, "script", "error", warnings, script.error);
       return;
     }
+    const plan = script
+      ? null
+      : detectedPlan === undefined
+        ? await this.prepareDetectedSetup(task, member, warnings)
+        : detectedPlan;
+    if (!checkoutConfirmed) {
+      const message =
+        "This checkout does not start from the default branch; review it before its setup runs.";
+      awaitSetupApproval(
+        task,
+        member,
+        warnings,
+        steps,
+        script
+          ? { stage: "script", source: script.source, message, details: script.script }
+          : { stage: "detected", message, details: detectedSetupCommands(plan) }
+      );
+      return;
+    }
     if (!script) {
-      await this.runDetectedSetup(task, member, warnings, steps, progress, detectedPlan);
+      if (plan && !(await detectedSetupTrusted(member, plan, choice === "approve-detected"))) {
+        awaitSetupApproval(task, member, warnings, steps, {
+          stage: "detected",
+          message: "Review the detected setup before it runs.",
+          details: detectedSetupCommands(plan),
+        });
+        return;
+      }
+      await this.runDetectedSetup(task, member, warnings, steps, progress, plan);
+      return;
+    }
+    if (!(await setupScriptTrusted(member, script, choice === "approve"))) {
+      awaitSetupApproval(task, member, warnings, steps, {
+        stage: "script",
+        source: script.source,
+        message: `Review the setup script from ${SCRIPT_SOURCE_LABELS[script.source]} before it runs.`,
+        details: script.script,
+      });
       return;
     }
     planRepoSetup(task.id, member.repoId, ["script"], script.source);
@@ -935,20 +1037,22 @@ export class Operations {
     updateSetupStep(task.id, member.repoId, "script", status, warnings, message);
   }
 
+  private prepareDetectedSetup(task: Task, member: TaskMember, warnings: OperationWarning[]) {
+    planRepoSetup(task.id, member.repoId, ["detected"]);
+    updateSetupStep(task.id, member.repoId, "detected", "running", warnings);
+    return this.lifecycle.prepareDetectedSetup(member.path).catch(() => null);
+  }
+
   private async runDetectedSetup(
     task: Task,
     member: TaskMember,
     warnings: OperationWarning[],
     steps: SetupSteps,
     progress: (message: string) => void,
-    preparedPlan?: DetectedSetupPlan | null
+    plan: DetectedSetupPlan | null
   ) {
     planRepoSetup(task.id, member.repoId, ["detected"]);
     updateSetupStep(task.id, member.repoId, "detected", "running", warnings);
-    const plan =
-      preparedPlan === undefined
-        ? await this.lifecycle.prepareDetectedSetup(member.path).catch(() => null)
-        : preparedPlan;
     if (!plan) {
       warnings.push({
         stage: "detected",
@@ -1001,7 +1105,9 @@ export class Operations {
   }
 
   /**
-   * Run one repository's setup again: re-read its scripts or fall back to detected setup.
+   * Run one repository's setup again: re-read its scripts or fall back to detected setup. Reruns
+   * are the user's request in the app, so they confirm the checkout; repository scripts still need
+   * approval.
    */
   async rerunRepoSetup(
     taskId: string,
@@ -1021,7 +1127,10 @@ export class Operations {
       const resolution = await repoScriptsResolution(this.lifecycle, member.path);
       if ("resolved" in resolution && !resolution.resolved.present)
         throw new OperationError("not_found", "The worktree no longer exists.");
-      await this.runRepoSetup(task, member, resolution, warnings, steps, undefined, choice);
+      await this.runRepoSetup(task, member, resolution, warnings, steps, {
+        choice,
+        checkoutConfirmed: true,
+      });
       return { data: { repoId, steps }, warnings };
     } finally {
       const previous = getTaskSetup(taskId)?.warnings ?? [];

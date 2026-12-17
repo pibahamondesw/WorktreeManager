@@ -166,7 +166,9 @@ Omit repoIds to include all repositories. Creation waits for setup and does not
 open editors or modify Linear. Warnings indicate setup steps needing attention.
 Repositories declare setup and teardown scripts in .worktreemanager.toml (or
 Conductor, Superset or Cursor config); without one the app detects Doppler, Node
-and Python. Setup scripts run automatically; repository teardown needs app approval.
+and Python and installs without lifecycle scripts once its commands are approved.
+Approvals happen in the app, once per repository and again when the commands
+change; setup on a checkout not started from the default branch always waits.
 
 Examples:
   wtm
