@@ -1,9 +1,16 @@
+use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::mpsc::Receiver;
+use std::time::Instant;
 
 use super::*;
 use crate::commands::agents::permission::PermissionPolicy;
+use crate::commands::chat::test_support::{
+    ChatEvent, ChatProvider, ChatResponse, ChatSnapshot, PendingKind, ProviderOutput,
+};
 use crate::commands::chat::ItemKind;
 
 const LOADED_SESSION: &str = "ses_d823807c3ffe57eRAeEALRTpuW";
@@ -366,7 +373,7 @@ fn the_hook_reads_the_recent_messages_of_the_session() {
     );
     let opencode = fake.adapter();
     let found = opencode.with_server(&fake.work(), |api| {
-        let hook = SessionApi(Api {
+        let hook = SessionApi::new(Api {
             port: api.port,
             password: api.password.clone(),
         });
@@ -383,7 +390,7 @@ fn the_hook_reads_the_recent_messages_of_the_session() {
 
 #[test]
 fn the_hook_gives_no_id_without_an_answer() {
-    let hook = SessionApi(Api::new().unwrap());
+    let hook = SessionApi::new(Api::new().unwrap());
     assert_eq!(hook.last_user_message_id(LOADED_SESSION), None);
 }
 
@@ -449,7 +456,6 @@ fn opencode_stays_out_of_the_composer_and_renames_archives_rewinds_and_compacts(
 
 #[test]
 fn a_picked_conversation_that_cannot_load_fails_instead_of_starting_a_new_one() {
-    use crate::commands::chat::test_support::{ChatSnapshot, ProviderOutput};
     let fake = Fake::new("pinned", "1.18.31");
     let request = ChatRequest {
         resume: Some("ses_gone".into()),
@@ -538,7 +544,7 @@ fn http_errors_name_the_status_without_the_password() {
 }
 
 fn session_api(api: &Api) -> SessionApi {
-    SessionApi(Api {
+    SessionApi::new(Api {
         port: api.port,
         password: api.password.clone(),
     })
@@ -555,7 +561,7 @@ fn the_open_conversation_is_renamed_through_its_own_process_and_compacts_with_a_
     assert_eq!(patch["path"], "/session/ses_live");
     assert_eq!(patch["body"], json!({ "title": "Live" }));
     assert_eq!(
-        SessionApi(Api::new().unwrap()).compact_command(),
+        SessionApi::new(Api::new().unwrap()).compact_command(),
         Some("/compact")
     );
 }
@@ -602,7 +608,7 @@ fn summaries_a_compaction_left_replay_as_compactions() {
             "prt_reasoning".to_string()
         ]))
     );
-    assert!(SessionApi(Api::new().unwrap())
+    assert!(SessionApi::new(Api::new().unwrap())
         .summaries("ses_1")
         .is_empty());
 }
@@ -642,7 +648,6 @@ fn forking(tag: &str, copies: Value) -> Fake {
 
 /// The prompt of the first message the forked chat sends, once its conversation is loaded.
 fn first_prompt(launch: Launch) -> (Vec<Value>, Value) {
-    use crate::commands::chat::test_support::{ChatSnapshot, ProviderOutput};
     let mut provider = launch.provider;
     let snapshot = ChatSnapshot::new(1);
     let mut out = ProviderOutput::default();
@@ -775,4 +780,370 @@ fn a_fork_opencode_refuses_fails_with_its_status() {
         error,
         "Cannot rewind the OpenCode conversation: HTTP status client error (409 Conflict)"
     );
+}
+
+const MAIN_SESSION: &str = "ses_main";
+const DEADLINE: Duration = Duration::from_secs(20);
+
+/// A running fake `opencode acp` whose provider follows `MAIN_SESSION`.
+struct Following {
+    child: Child,
+    provider: Box<dyn ChatProvider>,
+    signals: Receiver<()>,
+    snapshot: ChatSnapshot,
+    resolved: Vec<String>,
+}
+
+impl Following {
+    fn start(fake: &Fake) -> Self {
+        fake.write("agent.jsonl", "");
+        fake.write(
+            "session-info.json",
+            &json!({
+                "ses_child": { "id": "ses_child", "parentID": MAIN_SESSION },
+                "ses_grandchild": { "id": "ses_grandchild", "parentID": "ses_child" },
+                "ses_other": { "id": "ses_other" },
+                "ses_other_child": { "id": "ses_other_child", "parentID": "ses_other" },
+            })
+            .to_string(),
+        );
+        let mut launch = fake
+            .adapter()
+            .chat_launch(chat_request(&fake.work(), Vec::new()))
+            .unwrap();
+        let child = launch
+            .command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut provider = launch.provider;
+        let snapshot = ChatSnapshot::new(1);
+        let mut out = ProviderOutput::default();
+        provider.start(&mut out);
+        for answer in [
+            json!({ "jsonrpc": "2.0", "id": 1, "result": { "agentCapabilities": {} } }),
+            json!({ "jsonrpc": "2.0", "id": 2, "result": { "sessionId": MAIN_SESSION } }),
+        ] {
+            provider.handle_line(&answer.to_string(), &snapshot, &mut out);
+        }
+        let signals = provider.side_channel().unwrap();
+        Self {
+            child,
+            provider,
+            signals,
+            snapshot,
+            resolved: Vec::new(),
+        }
+    }
+
+    /// The requests raised until `count` have been, in order.
+    fn pending(&mut self, count: usize) -> Vec<(String, PendingKind, String)> {
+        let mut pending = Vec::new();
+        self.poll_until(|event| {
+            if let ChatEvent::Pending { request } = event {
+                pending.push((request.id, request.kind, request.title));
+            }
+            pending.len() >= count
+        });
+        pending
+    }
+
+    fn resolved(&mut self, id: &str) {
+        if !self.resolved.iter().any(|resolved| resolved == id) {
+            self.poll_until(
+                |event| matches!(event, ChatEvent::Resolved { id: resolved } if resolved == id),
+            );
+        }
+    }
+
+    fn poll_until(&mut self, mut done: impl FnMut(ChatEvent) -> bool) {
+        let started = Instant::now();
+        loop {
+            assert!(started.elapsed() < DEADLINE, "timed out polling the hooks");
+            if self
+                .signals
+                .recv_timeout(Duration::from_millis(100))
+                .is_err()
+            {
+                continue;
+            }
+            let mut out = ProviderOutput::default();
+            self.provider.poll(&mut out);
+            for event in &out.events {
+                if let ChatEvent::Resolved { id } = event {
+                    self.resolved.push(id.clone());
+                }
+            }
+            if out.events.into_iter().any(&mut done) {
+                return;
+            }
+        }
+    }
+
+    fn respond(&mut self, id: &str, response: ChatResponse) {
+        let mut out = ProviderOutput::default();
+        self.provider
+            .respond(id, &response, &self.snapshot, &mut out)
+            .unwrap();
+    }
+}
+
+impl Drop for Following {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn http_request(id: &str, session: &str, extra: Value) -> Value {
+    let mut request = json!({ "id": id, "sessionID": session });
+    request
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    request
+}
+
+fn bash_permission(id: &str, session: &str) -> Value {
+    http_request(
+        id,
+        session,
+        json!({
+            "permission": "bash",
+            "patterns": ["ls -1"],
+            "metadata": { "command": "ls -1" },
+            "tool": { "messageID": "msg_1", "callID": "call_1" },
+        }),
+    )
+}
+
+fn color_question(id: &str, session: &str) -> Value {
+    http_request(
+        id,
+        session,
+        json!({ "questions": [
+            {
+                "question": "Which color do you prefer?",
+                "header": "Color",
+                "options": [{ "label": "Red", "description": "Warm" }, { "label": "Blue" }],
+            },
+            { "question": "Which sizes?", "header": "Size", "options": [], "multiple": true, "custom": false },
+        ] }),
+    )
+}
+
+fn posts_until(fake: &Fake, count: usize) -> Vec<(String, Value)> {
+    let started = Instant::now();
+    loop {
+        let posts: Vec<(String, Value)> = fake
+            .records("requests.jsonl")
+            .into_iter()
+            .filter(|request| request["method"] == "POST")
+            .map(|request| {
+                (
+                    request["path"].as_str().unwrap().to_string(),
+                    request["body"].clone(),
+                )
+            })
+            .collect();
+        if posts.len() >= count {
+            return posts;
+        }
+        assert!(started.elapsed() < DEADLINE, "only {posts:?} were posted");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn subagent_permissions_and_questions_are_raised_and_answered_over_http() {
+    let fake = Fake::new("requests", "1.18.31");
+    fake.write(
+        "permissions.json",
+        &json!([
+            bash_permission("per_own", MAIN_SESSION),
+            bash_permission("per_other", "ses_other_child"),
+            bash_permission("per_unknown", "ses_unknown"),
+            bash_permission("per_child", "ses_child"),
+        ])
+        .to_string(),
+    );
+    fake.write(
+        "questions.json",
+        &json!([
+            color_question("que_other", "ses_other"),
+            color_question("que_main", MAIN_SESSION),
+        ])
+        .to_string(),
+    );
+    let mut following = Following::start(&fake);
+    let pending = following.pending(2);
+    assert_eq!(pending[0].0, "hook-per_child");
+    assert_eq!(pending[0].2, "Run command");
+    assert_eq!(pending[1].0, "hook-que_main");
+    let PendingKind::Question { questions } = &pending[1].1 else {
+        panic!("{:?} is not a question", pending[1].1);
+    };
+    let shapes: Vec<_> = questions
+        .iter()
+        .map(|question| {
+            (
+                question.id.as_str(),
+                question.header.as_str(),
+                question.options.len(),
+                question.allow_other,
+                question.multi_select,
+            )
+        })
+        .collect();
+    assert_eq!(
+        shapes,
+        [
+            ("0", "Color", 2, true, false),
+            ("1", "Size", 0, false, true)
+        ]
+    );
+    assert_eq!(questions[0].options[0].description.as_deref(), Some("Warm"));
+
+    following.respond(
+        "hook-que_main",
+        ChatResponse {
+            answers: HashMap::from([("0".to_string(), vec!["Red".to_string()])]),
+            ..Default::default()
+        },
+    );
+    following.respond(
+        "hook-per_child",
+        ChatResponse {
+            decision: Some("allowAlways".into()),
+            ..Default::default()
+        },
+    );
+    let mut posts = posts_until(&fake, 2);
+    posts.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        posts,
+        [
+            (
+                "/permission/per_child/reply".to_string(),
+                json!({ "reply": "always" })
+            ),
+            (
+                "/question/que_main/reply".to_string(),
+                json!({ "answers": [["Red"], []] })
+            ),
+        ]
+    );
+}
+
+#[test]
+fn requests_raised_while_the_stream_was_down_are_collected_on_reconnect() {
+    let fake = Fake::new("reconnect", "1.18.31");
+    let asked = |kind: &str, request: Value| json!({ "type": kind, "properties": request });
+    fake.write(
+        "events.jsonl",
+        &[
+            asked("question.asked", color_question("que_other", "ses_other")),
+            asked("question.asked", json!({ "id": "que_no_session" })),
+            asked("permission.asked", bash_permission("per_own", MAIN_SESSION)),
+            json!({ "type": "session.idle", "properties": { "sessionID": MAIN_SESSION } }),
+            asked(
+                "permission.asked",
+                http_request(
+                    "per_edit",
+                    "ses_grandchild",
+                    json!({ "permission": "edit", "patterns": ["src/app.rs"], "metadata": { "filepath": "src/app.rs" } }),
+                ),
+            ),
+        ]
+        .map(|event| format!("{event}\n"))
+        .concat(),
+    );
+    let mut following = Following::start(&fake);
+    let first = following.pending(1);
+    assert_eq!(first[0].0, "hook-per_edit");
+    assert_eq!(first[0].2, "Allow edit src/app.rs?");
+
+    fake.write(
+        "permissions.json",
+        &json!([bash_permission("per_later", "ses_child")]).to_string(),
+    );
+    let later = following.pending(1);
+    assert_eq!(later[0].0, "hook-per_later");
+    following.respond("hook-per_later", ChatResponse::default());
+    assert_eq!(
+        posts_until(&fake, 1),
+        [(
+            "/permission/per_later/reply".to_string(),
+            json!({ "reply": "reject" })
+        )]
+    );
+}
+
+#[test]
+fn a_cancelled_question_is_rejected_and_a_cancelled_permission_refused() {
+    use requests::{reply, Kind};
+    assert_eq!(
+        reply(
+            "que_1",
+            Kind::Question { count: 1 },
+            HookAnswer::Question(None)
+        ),
+        ("/question/que_1/reject".to_string(), json!({}))
+    );
+    assert_eq!(
+        reply("per_1", Kind::Permission, HookAnswer::Permission(None)),
+        (
+            "/permission/per_1/reply".to_string(),
+            json!({ "reply": "reject" })
+        )
+    );
+}
+
+#[test]
+fn a_permission_without_patterns_is_titled_by_its_kind() {
+    let request = requests::acp_permission(&json!({ "id": "per_1", "permission": "webfetch" }));
+    assert_eq!(request["toolCall"]["title"], "webfetch");
+    assert_eq!(request["toolCall"]["toolCallId"], "per_1");
+    assert_eq!(request["toolCall"]["kind"], "other");
+}
+
+#[test]
+fn a_request_opencode_settles_on_its_own_is_withdrawn() {
+    let fake = Fake::new("settled", "1.18.31");
+    let event = |kind: &str, properties: Value| json!({ "type": kind, "properties": properties });
+    fake.write(
+        "events.jsonl",
+        &[
+            event(
+                "permission.asked",
+                bash_permission("per_sibling", "ses_child"),
+            ),
+            event("question.rejected", json!({ "sessionID": "ses_child" })),
+            event(
+                "permission.replied",
+                json!({ "sessionID": "ses_other", "requestID": "per_unknown", "reply": "reject" }),
+            ),
+            event(
+                "permission.replied",
+                json!({ "sessionID": "ses_child", "requestID": "per_sibling", "reply": "reject" }),
+            ),
+        ]
+        .map(|event| format!("{event}\n"))
+        .concat(),
+    );
+    let mut following = Following::start(&fake);
+    assert_eq!(following.pending(1)[0].0, "hook-per_sibling");
+    following.resolved("hook-per_sibling");
+    let mut out = ProviderOutput::default();
+    let snapshot = ChatSnapshot::new(1);
+    assert!(following
+        .provider
+        .respond(
+            "hook-per_sibling",
+            &ChatResponse::default(),
+            &snapshot,
+            &mut out
+        )
+        .is_err());
 }

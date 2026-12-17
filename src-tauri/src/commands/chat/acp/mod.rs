@@ -75,6 +75,9 @@ pub enum HookRequest {
         id: String,
         questions: Vec<Question>,
     },
+    /// The agent settled a request it raised without the user, such as a reject that also
+    /// rejected the session's other requests.
+    Withdrawn { id: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -468,6 +471,12 @@ impl AcpProvider {
         });
     }
 
+    fn withdraw(&mut self, id: String, out: &mut ProviderOutput) {
+        if self.asked.remove(&id).is_some() {
+            out.event(ChatEvent::Resolved { id });
+        }
+    }
+
     fn answer(&mut self, from: Asker, answer: HookAnswer, out: &mut ProviderOutput) {
         match from {
             Asker::Agent(id) => out.write(permissions::agent_reply(id, answer)),
@@ -785,6 +794,10 @@ impl ChatProvider for AcpProvider {
             let (id, asked) = match request {
                 HookRequest::Permission { id, request } => (id, permissions::permission(&request)),
                 HookRequest::Question { id, questions } => (id, permissions::question(questions)),
+                HookRequest::Withdrawn { id } => {
+                    self.withdraw(Asker::Hook(id).key(), out);
+                    continue;
+                }
             };
             self.ask(Asker::Hook(id), asked, out);
         }
