@@ -1,27 +1,32 @@
 //! OpenCode. The chat speaks ACP to `opencode acp`; the HTTP API of the same process, on a port
 //! the app picks and behind a password it generates, gives what ACP lacks: the id of a live user
-//! message. Conversations live in the user's own OpenCode database, shared with its terminal, and
-//! are listed over HTTP because ACP lists archived ones too. Its chat stays out of the composer
-//! (`headless: false`) until it supports every chat feature.
+//! message, renaming and the summaries a compaction left. Conversations live in the user's own
+//! OpenCode database, shared with its terminal, so names and archived ones match there. They are
+//! listed, archived, renamed while closed and forked over the HTTP API of a short-lived
+//! `opencode serve`, because ACP lists archived ones too and has no rename, archive or fork at a
+//! message. Its chat stays out of the composer (`headless: false`) until it supports every chat
+//! feature.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
 use super::permission::PermissionMode;
 use super::{
-    AgentAdapter, AgentCapabilities, ChatRequest, ConversationFork, ForkMethod, LaunchContext,
-    LaunchSpec,
+    AgentAdapter, AgentCapabilities, ChatRequest, ConversationFork, ForkLaunch, ForkMethod,
+    ForkRequest, LaunchContext, LaunchSpec,
 };
 use crate::commands::agent_alerts::AlertHooks;
 use crate::commands::agent_usage::{NoUsage, UsageSource};
-use crate::commands::chat::acp::{initialize_params, replayed_items, AcpHooks, AcpProvider};
+use crate::commands::chat::acp::{
+    compactions, initialize_params, replayed_items, AcpHooks, AcpProvider,
+};
 use crate::commands::chat::{
     exchange, truncate, ChatItem, Launch, SessionList, SessionSummary, LIST_LIMIT,
 };
@@ -39,6 +44,7 @@ const HOSTNAME: &str = "127.0.0.1";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 /// How far back the user message of a turn is looked for: each step of a turn is a message.
 const RECENT_MESSAGES: &str = "100";
+const COMPACT_COMMAND: &str = "/compact";
 
 /// Programs whose version was found supported, so the catalog does not probe it again.
 static SUPPORTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
@@ -106,6 +112,30 @@ impl OpenCode {
         command
     }
 
+    /// The chat of `resume`, or of a new conversation, with the HTTP API of its own process.
+    fn launch(
+        &self,
+        cwd: String,
+        extra_dirs: &[String],
+        resume: Option<String>,
+        pinned: bool,
+        handoff: Option<String>,
+    ) -> Result<Launch, String> {
+        let api = Api::new()?;
+        let command = self.command(&["acp"], &cwd, extra_dirs, &api);
+        let mut provider = AcpProvider::new(cwd, resume)
+            .continuing(handoff)
+            .with_hooks(Box::new(SessionApi(api)));
+        if pinned {
+            provider = provider.pinned();
+        }
+        Ok(Launch {
+            command,
+            provider: Box::new(provider),
+            history: Vec::new(),
+        })
+    }
+
     /// Runs `read` against a short-lived `opencode serve` in `cwd`, stopped when it returns.
     fn with_server<T>(
         &self,
@@ -141,16 +171,16 @@ impl AgentAdapter for OpenCode {
 
     fn capabilities(&self) -> AgentCapabilities {
         AgentCapabilities {
-            fork: None,
+            fork: Some(ForkMethod::Relaunch),
             review: false,
-            rename: false,
-            archive: false,
+            rename: true,
+            archive: true,
             models: true,
             effort: true,
             permission_modes: &[PermissionMode::Interactive],
             interrupt: true,
             steer: false,
-            compact: false,
+            compact: true,
             images: true,
             headless: false,
             tool_rules: false,
@@ -162,23 +192,40 @@ impl AgentAdapter for OpenCode {
 
     fn chat_launch(&self, request: ChatRequest) -> Result<Launch, String> {
         self.require_cli()?;
-        let api = Api::new()?;
-        let command = self.command(&["acp"], &request.cwd, &request.extra_dirs, &api);
-        let mut provider = AcpProvider::new(request.cwd, request.resume)
-            .continuing(request.handoff)
-            .with_hooks(Box::new(UserMessageIds(api)));
-        if request.pinned {
-            provider = provider.pinned();
-        }
-        Ok(Launch {
-            command,
-            provider: Box::new(provider),
-            history: Vec::new(),
-        })
+        self.launch(
+            request.cwd,
+            &request.extra_dirs,
+            request.resume,
+            request.pinned,
+            request.handoff,
+        )
     }
 
     fn fork_method(&self) -> ForkMethod {
         ForkMethod::Relaunch
+    }
+
+    /// OpenCode copies the messages before `item_id` into a conversation it names, giving each
+    /// copy a new id; the chat then resumes the copy.
+    fn fork_launch(&self, request: ForkRequest) -> Result<ForkLaunch, String> {
+        self.require_cli()?;
+        let (fork, copied) = self
+            .with_server(request.cwd, |api| {
+                fork(api, request.source, request.item_id)
+            })
+            .map_err(|error| format!("Cannot rewind the OpenCode conversation: {error}"))?;
+        let handoff = request
+            .handoff
+            .filter(|_| copied.is_empty())
+            .map(String::from);
+        let (cwd, dirs) = (request.cwd.to_string(), request.extra_dirs);
+        let launch = self.launch(cwd, dirs, Some(fork.clone()), true, handoff)?;
+        Ok(ForkLaunch {
+            launch,
+            source: request.source.to_string(),
+            conversation: fork,
+            copied,
+        })
     }
 
     fn terminal_launch(&self, ctx: &LaunchContext) -> Result<LaunchSpec, String> {
@@ -198,8 +245,8 @@ impl AgentAdapter for OpenCode {
         })?;
         Ok(SessionList {
             sessions: summaries(&sessions, current),
-            can_rename: false,
-            can_archive: false,
+            can_rename: true,
+            can_archive: true,
         })
     }
 
@@ -217,35 +264,45 @@ impl AgentAdapter for OpenCode {
                 "params": { "sessionId": id, "cwd": cwd, "mcpServers": [] },
             }),
         ];
+        let api = Api::new()?;
         let updates = RefCell::new(Vec::new());
-        exchange(
-            self.command(&["acp"], cwd, &[], &Api::new()?),
-            &lines,
-            |message| {
-                if message["method"] == "session/update" {
-                    updates
-                        .borrow_mut()
-                        .push(message["params"]["update"].clone());
-                    return None;
+        let summaries = RefCell::new(HashSet::new());
+        exchange(self.command(&["acp"], cwd, &[], &api), &lines, |message| {
+            if message["method"] == "session/update" {
+                updates
+                    .borrow_mut()
+                    .push(message["params"]["update"].clone());
+                return None;
+            }
+            (message["id"] == 2).then(|| match message.get("error") {
+                Some(error) => Err(error["message"]
+                    .as_str()
+                    .unwrap_or("OpenCode error")
+                    .to_string()),
+                None => {
+                    summaries.replace(summary_ids(&api, id));
+                    Ok(Value::Null)
                 }
-                (message["id"] == 2).then(|| match message.get("error") {
-                    Some(error) => Err(error["message"]
-                        .as_str()
-                        .unwrap_or("OpenCode error")
-                        .to_string()),
-                    None => Ok(Value::Null),
-                })
-            },
-        )?;
-        Ok(replayed_items(&updates.into_inner()))
+            })
+        })?;
+        Ok(compactions(
+            replayed_items(&updates.into_inner()),
+            &summaries.into_inner(),
+        ))
     }
 
-    fn rename_session(&self, _cwd: &str, _id: &str, _title: &str) -> Result<(), String> {
-        Err("OpenCode conversations cannot be renamed yet".into())
+    fn rename_session(&self, cwd: &str, id: &str, title: &str) -> Result<(), String> {
+        self.require_cli()?;
+        self.with_server(cwd, |api| api.rename(id, title))
+    }
+
+    fn archive_session(&self, cwd: &str, id: &str) -> Result<(), String> {
+        self.require_cli()?;
+        self.with_server(cwd, |api| api.archive(id))
     }
 
     fn live_session_renames_itself(&self) -> bool {
-        false
+        true
     }
 
     fn alert_hooks(&self) -> AlertHooks {
@@ -276,19 +333,57 @@ impl Api {
         })
     }
 
-    fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, String> {
+    /// Errors name the request's status, never its address or password.
+    fn request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> Result<Value, String> {
         let url = reqwest::Url::parse_with_params(
             &format!("http://{HOSTNAME}:{}{path}", self.port),
             query,
         )
         .map_err(|error| error.to_string())?;
-        loopback_client(Some(HTTP_TIMEOUT))
-            .get(url)
-            .basic_auth(USERNAME, Some(&self.password))
+        let mut request = loopback_client(Some(HTTP_TIMEOUT))
+            .request(method, url)
+            .basic_auth(USERNAME, Some(&self.password));
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        request
             .send()
             .and_then(|response| response.error_for_status())
             .and_then(|response| response.json())
             .map_err(|error| error.without_url().to_string())
+    }
+
+    fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, String> {
+        self.request(reqwest::Method::GET, path, query, None)
+    }
+
+    fn messages(&self, session_id: &str) -> Result<Value, String> {
+        self.get(&format!("/session/{session_id}/message"), &[])
+    }
+
+    fn update_session(&self, session_id: &str, change: Value) -> Result<(), String> {
+        let path = format!("/session/{session_id}");
+        self.request(reqwest::Method::PATCH, &path, &[], Some(change))
+            .map(|_| ())
+    }
+
+    fn rename(&self, session_id: &str, title: &str) -> Result<(), String> {
+        self.update_session(session_id, json!({ "title": title }))
+            .map_err(|error| format!("Cannot rename the OpenCode conversation: {error}"))
+    }
+
+    fn archive(&self, session_id: &str) -> Result<(), String> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis() as u64);
+        self.update_session(session_id, json!({ "time": { "archived": now } }))
+            .map_err(|error| format!("Cannot archive the OpenCode conversation: {error}"))
     }
 
     fn healthy(&self) -> bool {
@@ -296,14 +391,84 @@ impl Api {
     }
 }
 
-struct UserMessageIds(Api);
+/// The HTTP API of the process that holds a chat.
+struct SessionApi(Api);
 
-impl AcpHooks for UserMessageIds {
+impl AcpHooks for SessionApi {
     fn last_user_message_id(&self, session_id: &str) -> Option<String> {
         let path = format!("/session/{session_id}/message");
         let messages = self.0.get(&path, &[("limit", RECENT_MESSAGES)]).ok()?;
         last_user_message(&messages)
     }
+
+    fn compact_command(&self) -> Option<&'static str> {
+        Some(COMPACT_COMMAND)
+    }
+
+    fn summaries(&self, session_id: &str) -> HashSet<String> {
+        summary_ids(&self.0, session_id)
+    }
+
+    fn rename(&self, session_id: &str, title: &str) -> Result<(), String> {
+        self.0.rename(session_id, title)
+    }
+}
+
+/// Forks `source` before its message `item_id`: the fork's id and each copied message's id paired
+/// with its copy's. A fork that cannot be read is archived, so it does not linger in the list.
+fn fork(api: &Api, source: &str, item_id: &str) -> Result<(String, Vec<(String, String)>), String> {
+    let messages = api.messages(source)?;
+    if !message_ids(&messages).any(|id| id == item_id) {
+        return Err("OpenCode has no id for this message yet".into());
+    }
+    let forked = api.request(
+        reqwest::Method::POST,
+        &format!("/session/{source}/fork"),
+        &[],
+        Some(json!({ "messageID": item_id })),
+    )?;
+    let fork = forked["id"]
+        .as_str()
+        .ok_or("OpenCode did not name the fork")?
+        .to_string();
+    let copies = api.messages(&fork).inspect_err(|_| {
+        let _ = api.archive(&fork);
+    })?;
+    let copied = message_ids(&messages)
+        .zip(message_ids(&copies))
+        .map(|(from, to)| (from.to_string(), to.to_string()))
+        .collect();
+    Ok((fork, copied))
+}
+
+fn message_ids(messages: &Value) -> impl Iterator<Item = &str> {
+    messages
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|message| message["info"]["id"].as_str())
+}
+
+/// The assistant messages of `session_id` that summarize the conversation before them, with the
+/// reasoning parts a replay names on their own; none when OpenCode cannot be read.
+fn summary_ids(api: &Api, session_id: &str) -> HashSet<String> {
+    let messages = api.messages(session_id).unwrap_or_default();
+    messages
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|message| message["info"]["summary"] == true)
+        .flat_map(|message| {
+            let reasoning = message["parts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|part| part["type"] == "reasoning")
+                .filter_map(|part| part["id"].as_str());
+            message["info"]["id"].as_str().into_iter().chain(reasoning)
+        })
+        .map(String::from)
+        .collect()
 }
 
 fn free_port() -> Result<u16, String> {

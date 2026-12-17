@@ -8,7 +8,7 @@ mod permissions;
 mod tests;
 mod transcript;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 
@@ -26,6 +26,7 @@ use transcript::Transcript;
 const PROTOCOL_VERSION: u64 = 1;
 const METHOD_NOT_FOUND: i64 = -32601;
 const NOT_READY: &str = "The agent is not ready yet";
+const COMPACTED: &str = "Context compacted";
 
 /// What an adapter adds for an agent whose ACP stream lacks it.
 pub trait AcpHooks: Send {
@@ -33,6 +34,20 @@ pub trait AcpHooks: Send {
     /// `session_id`, for agents that only send it when they replay a conversation. Without it a
     /// resumed conversation cannot rewind to the messages sent before it was resumed.
     fn last_user_message_id(&self, session_id: &str) -> Option<String>;
+    /// The prompt that has the agent summarize the conversation, for agents that compact through
+    /// a command they do not list.
+    fn compact_command(&self) -> Option<&'static str> {
+        None
+    }
+    /// The messages of `session_id` that summarize the conversation before them, which a replay
+    /// sends as plain agent text.
+    fn summaries(&self, _session_id: &str) -> HashSet<String> {
+        HashSet::new()
+    }
+    /// Renames the conversation `session_id`, which this session holds.
+    fn rename(&self, _session_id: &str, _title: &str) -> Result<(), String> {
+        Err("This agent cannot rename a running conversation".into())
+    }
     /// Starts watching `session_id` for requests the agent raises outside ACP, such as approvals
     /// its subagents ask for; `wake` tells the provider to collect them with `requests`.
     fn watch(&mut self, _session_id: &str, _wake: Wake) {}
@@ -81,6 +96,7 @@ enum Call {
 struct Turn {
     item: String,
     started: Instant,
+    compaction: bool,
 }
 
 struct Queued {
@@ -89,6 +105,7 @@ struct Queued {
     images: Vec<ChatImage>,
     context: Vec<String>,
     held: bool,
+    compaction: bool,
 }
 
 impl Queued {
@@ -136,6 +153,9 @@ pub struct AcpProvider {
     busy: bool,
     interrupting: bool,
     asked: HashMap<String, Asked>,
+    compacting: bool,
+    /// The agent's id for each message sent in this session, once its hook gave it.
+    agent_ids: HashMap<String, String>,
     queued: VecDeque<Queued>,
     context: Vec<String>,
     config: AgentConfig,
@@ -163,6 +183,8 @@ impl AcpProvider {
             busy: false,
             interrupting: false,
             asked: HashMap::new(),
+            compacting: false,
+            agent_ids: HashMap::new(),
             queued: VecDeque::new(),
             context: Vec::new(),
             config: AgentConfig::default(),
@@ -249,8 +271,12 @@ impl AcpProvider {
         }
         if std::mem::take(&mut self.replaying) {
             self.transcript.close();
+            let summaries = match (&self.hooks, &self.session_id) {
+                (Some(hooks), Some(session)) => hooks.summaries(session),
+                _ => HashSet::new(),
+            };
             out.event(ChatEvent::Items {
-                items: self.transcript.take_items(),
+                items: compactions(self.transcript.take_items(), &summaries),
             });
         }
         self.config.adopt(result);
@@ -318,6 +344,13 @@ impl AcpProvider {
                 CommandAction::Effort,
             ));
         }
+        if self.compact_command().is_some() {
+            commands.push(CommandOption::new(
+                "compact",
+                "Summarize the conversation to free up context",
+                CommandAction::Compact,
+            ));
+        }
         commands.extend(self.agent_commands.iter().cloned());
         self.controls.commands = commands;
         out.controls(&self.controls);
@@ -328,11 +361,16 @@ impl AcpProvider {
         let turn = Turn {
             item: message.item.id.clone(),
             started: Instant::now(),
+            compaction: message.compaction,
         };
         self.call(out, Call::Prompt(turn), "session/prompt", params);
         self.busy = true;
         self.transcript.clear();
-        out.upsert(message.item);
+        if message.compaction {
+            self.set_compacting(true, out);
+        } else {
+            out.upsert(message.item);
+        }
         out.starts_turn = true;
         out.status(ChatStatus::Busy);
     }
@@ -441,9 +479,17 @@ impl AcpProvider {
         }
     }
 
+    fn set_compacting(&mut self, compacting: bool, out: &mut ProviderOutput) {
+        if self.compacting != compacting {
+            self.compacting = compacting;
+            out.event(ChatEvent::Compacting { compacting });
+        }
+    }
+
     fn end_turn(&mut self, turn: Turn, message: &Value, out: &mut ProviderOutput) {
         self.busy = false;
         self.cancel_asked(out);
+        self.set_compacting(false, out);
         out.events.extend(self.transcript.close());
         let result = &message["result"];
         match (
@@ -462,9 +508,16 @@ impl AcpProvider {
                 let item = self.error_item(stop_message(reason));
                 out.upsert(item);
             }
+            (None, _) if turn.compaction => {
+                out.upsert(ChatItem::new(
+                    format!("compaction-{}", turn.item),
+                    ItemKind::Notice,
+                    COMPACTED,
+                ));
+            }
             _ => {}
         }
-        if !message["result"].is_null() {
+        if !message["result"].is_null() && !turn.compaction {
             self.bind_agent_id(&turn.item, out);
         }
         let duration_ms = turn.started.elapsed().as_millis() as u64;
@@ -481,6 +534,7 @@ impl AcpProvider {
         };
         let agent_id = hooks.last_user_message_id(session);
         if let Some(agent_id) = agent_id.filter(|id| self.transcript.claim(id)) {
+            self.agent_ids.insert(item.to_string(), agent_id.clone());
             out.agent_ids.push((item.to_string(), agent_id));
         }
     }
@@ -515,6 +569,7 @@ impl AcpProvider {
     fn handle_update(&mut self, update: &Value, out: &mut ProviderOutput) {
         let events = match update["sessionUpdate"].as_str() {
             Some("user_message_chunk") if self.replaying => self.transcript.user_chunk(update),
+            Some("agent_message_chunk" | "agent_thought_chunk") if self.compacting => Vec::new(),
             Some("agent_message_chunk") => self.transcript.agent_chunk(update, ItemKind::Assistant),
             Some("agent_thought_chunk") => self.transcript.agent_chunk(update, ItemKind::Reasoning),
             Some("tool_call" | "tool_call_update") => {
@@ -583,7 +638,25 @@ impl AcpProvider {
             images: images.to_vec(),
             context: std::mem::take(&mut self.context),
             held: false,
+            compaction: false,
         })
+    }
+
+    fn compact_command(&self) -> Option<&'static str> {
+        self.hooks.as_ref()?.compact_command()
+    }
+
+    fn is_compaction(&self, text: &str) -> bool {
+        self.compact_command() == Some(text.trim())
+    }
+
+    fn enqueue(&mut self, message: Queued, out: &mut ProviderOutput) {
+        if self.busy {
+            out.upsert(message.item.clone().with_status(QUEUED));
+            self.queued.push_back(message);
+        } else {
+            self.begin_turn(message, false, out);
+        }
     }
 }
 
@@ -631,19 +704,20 @@ impl ChatProvider for AcpProvider {
         images: &[ChatImage],
         out: &mut ProviderOutput,
     ) -> Result<(), String> {
-        let message = self.user_message(text, images)?;
-        if self.busy {
-            out.upsert(message.item.clone().with_status(QUEUED));
-            self.queued.push_back(message);
-        } else {
-            self.begin_turn(message, false, out);
+        if images.is_empty() && self.is_compaction(text) {
+            return self.compact(None, out);
         }
+        let message = self.user_message(text, images)?;
+        self.enqueue(message, out);
         Ok(())
     }
 
     /// ACP cannot add to a running turn: it is cancelled and the message runs once the agent
     /// confirms the turn ended.
     fn steer(&mut self, text: &str, out: &mut ProviderOutput) -> Result<(), String> {
+        if self.is_compaction(text) {
+            return self.compact(None, out);
+        }
         let message = self.user_message(text, &[])?;
         if self.busy {
             self.queue_steer(message, out);
@@ -680,9 +754,11 @@ impl ChatProvider for AcpProvider {
         out: &mut ProviderOutput,
     ) -> Result<(), String> {
         let index = self.queued_index(item_id)?;
+        let compaction = edit.text.as_deref().map(|text| self.is_compaction(text));
         let message = &mut self.queued[index];
         message.held = false;
         if let Some(text) = &edit.text {
+            message.compaction = compaction == Some(true);
             message.text = text.clone();
             let unsaved = message.images.len() - message.item.images.len();
             message.item.text = user_display_text(text, unsaved);
@@ -734,8 +810,36 @@ impl ChatProvider for AcpProvider {
         Ok(())
     }
 
-    fn compact(&mut self, _: Option<&str>, _: &mut ProviderOutput) -> Result<(), String> {
-        Err("This agent cannot compact the conversation".into())
+    /// The agent's compact command runs as a turn of its own; the summary it streams only shows
+    /// as a compaction notice.
+    fn compact(
+        &mut self,
+        instructions: Option<&str>,
+        out: &mut ProviderOutput,
+    ) -> Result<(), String> {
+        let command = self
+            .compact_command()
+            .ok_or("This agent cannot compact the conversation")?;
+        if instructions.is_some_and(|text| !text.trim().is_empty()) {
+            return Err("This agent compacts without custom instructions".into());
+        }
+        let mut message = self.user_message(command, &[])?;
+        self.context = std::mem::take(&mut message.context);
+        message.compaction = true;
+        self.enqueue(message, out);
+        Ok(())
+    }
+
+    fn rename(&mut self, title: &str, _: &mut ProviderOutput) -> Result<(), String> {
+        let session = self.session_id.as_deref().ok_or(NOT_READY)?;
+        match &self.hooks {
+            Some(hooks) => hooks.rename(session, title),
+            None => Err("This agent cannot rename a running conversation".into()),
+        }
+    }
+
+    fn agent_message_id(&self, item_id: &str) -> Option<String> {
+        self.agent_ids.get(item_id).cloned()
     }
 
     fn refresh_usage(&mut self, out: &mut ProviderOutput) -> Result<(), String> {
@@ -796,6 +900,23 @@ fn stop_message(reason: &str) -> &'static str {
         "max_turn_requests" => "The agent stopped: it reached its request limit for one turn",
         _ => "The agent refused to continue",
     }
+}
+
+/// A replayed summary shows as the compaction it stands for, without its reasoning, as a live
+/// one does.
+pub fn compactions(items: Vec<ChatItem>, summaries: &HashSet<String>) -> Vec<ChatItem> {
+    items
+        .into_iter()
+        .filter_map(|item| match summaries.contains(&item.id) {
+            false => Some(item),
+            true if item.kind == ItemKind::Reasoning => None,
+            true => Some(ChatItem::new(
+                format!("compaction-{}", item.id),
+                ItemKind::Notice,
+                COMPACTED,
+            )),
+        })
+        .collect()
 }
 
 fn agent_commands(commands: &Value) -> Vec<CommandOption> {

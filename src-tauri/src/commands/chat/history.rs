@@ -171,8 +171,9 @@ pub async fn chat_history<R: Runtime>(
                 return Err(error);
             }
         } else {
-            let (folders, conversation, previous_items, handoff) = {
+            let (folders, conversation, previous_items, handoff, item_id) = {
                 let state = shared.lock().unwrap();
+                let agent_item = state.provider.agent_message_id(&item_id);
                 (
                     state.turns.folders().to_vec(),
                     state
@@ -182,6 +183,7 @@ pub async fn chat_history<R: Runtime>(
                         .ok_or("Conversation is unavailable")?,
                     state.snapshot.items.clone(),
                     state.handoff.clone(),
+                    agent_item.unwrap_or_else(|| item_id.clone()),
                 )
             };
             let cwd = folders.first().cloned().ok_or("No task folders")?;
@@ -190,8 +192,7 @@ pub async fn chat_history<R: Runtime>(
                 .and_then(|entry| entry.fork)
                 .map(|fork| fork.source);
             let fork_item = item_id.clone();
-            let new_id = uuid::Uuid::new_v4().to_string();
-            let fork_id = new_id.clone();
+            let fork_id = uuid::Uuid::new_v4().to_string();
             let fork_owner = ChatOwner::user(&task_id, &agent, tab);
             let fork_notify = notify.clone();
             let fork_remember = remember.clone();
@@ -201,10 +202,12 @@ pub async fn chat_history<R: Runtime>(
             let fork_idle_compaction = super::idle_compaction::enabled_by(&app);
             let mut extra_dirs = folders[1..].to_vec();
             super::pastes::add_task_pastes_dir(&app, &task_id, &mut extra_dirs);
-            let (new_session, conversation) = blocking(move || {
+            let (new_session, conversation, new_id) = blocking(move || {
                 let ForkLaunch {
                     mut launch,
                     source: conversation,
+                    conversation: new_id,
+                    copied,
                 } = adapter.fork_launch(ForkRequest {
                     cwd: &cwd,
                     extra_dirs: &extra_dirs,
@@ -217,8 +220,9 @@ pub async fn chat_history<R: Runtime>(
                 let mut turns = turns::TurnTracker::new(
                     checkpoints::Checkpoints::new(&app_data),
                     folders,
-                    Some(fork_id),
+                    Some(new_id.clone()),
                 );
+                turns.carry(&conversation, &copied)?;
                 turns.copy_fork(&mut launch.history, Some(&conversation), |id| {
                     previous_items
                         .iter()
@@ -244,12 +248,12 @@ pub async fn chat_history<R: Runtime>(
                         }
                         status => {
                             session.terminate();
-                            return Err(format!("Claude could not start the fork: {status:?}"));
+                            return Err(format!("The fork could not start: {status:?}"));
                         }
                     }
                 }
                 session.shared.lock().unwrap().history_busy = true;
-                Ok((session, conversation))
+                Ok((session, conversation, new_id))
             })
             .await?;
             let fork_record = ConversationFork {

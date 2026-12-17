@@ -5,7 +5,9 @@ use serde_json::{json, Value};
 use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 
 use super::super::agents::permission::UnattendedPolicy;
-use super::super::agents::{claude::Claude, codex::Codex, AgentAdapter, LaunchContext};
+use super::super::agents::{
+    claude::Claude, codex::Codex, opencode::OpenCode, AgentAdapter, LaunchContext,
+};
 use super::headless::HeadlessRequest;
 use super::history::{chat_history, chat_rewind_preview, HistoryAction};
 use super::*;
@@ -171,7 +173,7 @@ impl Fixture {
             app.path().app_data_dir().unwrap(),
             repositories.dir.join("app-data")
         );
-        for agent in ["claude", "codex"] {
+        for agent in ["claude", "codex", "opencode"] {
             conversation_store(app.handle())
                 .unwrap()
                 .remember(
@@ -339,11 +341,18 @@ fn apply(
     ))
 }
 
+/// Claude and Codex run `program`; OpenCode runs the `opencode` next to it, if a test adds one.
 fn fixture_agents(program: &str, home: &std::path::Path) -> Agents {
-    Agents::new(
-        Claude::new(program, Some(home.to_path_buf())),
-        Codex::new(program, Some(home.to_path_buf()), Some(home.join(".codex"))),
-    )
+    let opencode = home.with_file_name("opencode");
+    Agents::with_adapters(vec![
+        std::sync::Arc::new(Claude::new(program, Some(home.to_path_buf()))),
+        std::sync::Arc::new(Codex::new(
+            program,
+            Some(home.to_path_buf()),
+            Some(home.join(".codex")),
+        )),
+        std::sync::Arc::new(OpenCode::new(opencode.to_string_lossy())),
+    ])
 }
 
 impl Drop for Fixture {
@@ -2924,4 +2933,145 @@ fn owner_chats_tell_the_agent_their_tab_so_it_can_launch_subagents() {
     let exported = exported();
     assert!(exported.contains(&chat_env("main")), "{exported:?}");
     assert!(exported.contains(&chat_env(&child.tab)), "{exported:?}");
+}
+
+fn jsonl(lines: &[Value]) -> String {
+    lines.iter().map(|line| format!("{line}\n")).collect()
+}
+
+fn acp_chunk(kind: &str, session: &str, message: &str, text: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update": {
+        "sessionUpdate": kind, "messageId": message, "content": { "type": "text", "text": text },
+    } } })
+}
+
+fn opencode_message(id: &str, role: &str) -> Value {
+    json!({ "info": { "id": id, "role": role }, "parts": [{ "type": "text" }] })
+}
+
+#[test]
+fn opencode_rewinds_a_message_sent_live_into_the_fork_it_names_with_the_checkpoints_carried() {
+    let fixture = Fixture::new();
+    let dir = &fixture.repositories.dir;
+    fs::write(
+        dir.join("fake_opencode.py"),
+        include_str!("../agents/fixtures/fake_opencode.py"),
+    )
+    .unwrap();
+    fs::write(dir.join("version"), "1.18.31").unwrap();
+    let script = format!(
+        "#!/bin/sh\nexec /usr/bin/python3 -u '{}' \"$@\"\n",
+        dir.join("fake_opencode.py").display()
+    );
+    fs::write(dir.join("opencode"), script).unwrap();
+    fs::set_permissions(dir.join("opencode"), fs::Permissions::from_mode(0o700)).unwrap();
+    let initialized = json!({ "jsonrpc": "2.0", "id": 1, "result": { "protocolVersion": 1, "agentCapabilities": { "loadSession": true } } });
+    let loaded = json!({ "jsonrpc": "2.0", "id": 2, "result": {} });
+    fs::write(
+        dir.join("agent.jsonl"),
+        jsonl(&[
+            initialized.clone(),
+            acp_chunk("user_message_chunk", "parent", "msg_u1", "first"),
+            acp_chunk("agent_message_chunk", "parent", "msg_a1", "answer"),
+            loaded.clone(),
+            json!({ "jsonrpc": "2.0", "id": 3, "result": { "stopReason": "end_turn" } }),
+        ]),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("messages-parent.json"),
+        json!([
+            opencode_message("msg_u1", "user"),
+            opencode_message("msg_a1", "assistant"),
+            opencode_message("msg_u2", "user"),
+            opencode_message("msg_a2", "assistant"),
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let store = &fixture.repositories.store;
+    let first_checkpoint = store.find("parent", "u1").unwrap();
+    store.bind("parent", "msg_u1", &first_checkpoint).unwrap();
+
+    fixture.open("opencode", OpenMode::Restart).unwrap();
+    chat_send(
+        fixture.app.handle().clone(),
+        fixture.app.state(),
+        "task".into(),
+        "opencode".into(),
+        "second".into(),
+        None,
+        None,
+    )
+    .unwrap();
+    let mut sent = None;
+    wait_until("opencode did not settle", || {
+        let snapshot = fixture.snapshot("opencode");
+        sent = snapshot
+            .items
+            .iter()
+            .find(|item| item.kind == ItemKind::User && item.text == "second")
+            .map(|item| item.id.clone());
+        snapshot.status == ChatStatus::Idle && sent.is_some()
+    });
+
+    fs::write(
+        dir.join("agent.jsonl"),
+        jsonl(&[
+            initialized,
+            acp_chunk("user_message_chunk", "ses_fork", "msg_c1", "first"),
+            acp_chunk("agent_message_chunk", "ses_fork", "msg_c2", "answer"),
+            loaded,
+        ]),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("fork.json"),
+        json!({ "id": "ses_fork" }).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("messages-ses_fork.json"),
+        json!([
+            opencode_message("msg_c1", "user"),
+            opencode_message("msg_c2", "assistant")
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    fixture
+        .apply(
+            "opencode",
+            &sent.unwrap(),
+            HistoryAction::Conversation,
+            None,
+        )
+        .unwrap();
+
+    let fork = fixture
+        .logged("requests.jsonl")
+        .into_iter()
+        .find(|request| request["method"] == "POST")
+        .unwrap();
+    assert_eq!(fork["path"], "/session/parent/fork");
+    assert_eq!(fork["body"], json!({ "messageID": "msg_u2" }));
+    let conversation = conversation_store(fixture.app.handle())
+        .unwrap()
+        .entry("task", "opencode", &fixture.repositories.folders[0])
+        .unwrap();
+    assert_eq!(conversation.conversation_id, "ses_fork");
+    assert_eq!(conversation.fork.unwrap().item_id, "msg_u2");
+    let snapshot = fixture.snapshot("opencode");
+    let items: Vec<_> = snapshot
+        .items
+        .iter()
+        .map(|item| (item.id.as_str(), item.checkpoint.as_deref()))
+        .collect();
+    assert_eq!(
+        items,
+        [
+            ("msg_c1", Some(first_checkpoint.as_str())),
+            ("msg_c2", None)
+        ]
+    );
 }

@@ -3307,6 +3307,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn messages_a_fork_copied_under_new_ids_keep_their_checkpoints() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = checkpoints::tests::Fixture::new(1);
+        let store = &fixture.store;
+        let checkpoint = store.capture(&fixture.folders).unwrap();
+        let turn = checkpoints::TurnCheckpoints {
+            before: checkpoint.clone(),
+            after: checkpoint.clone(),
+        };
+        store.bind("conv", "msg_u1", &checkpoint).unwrap();
+        store.bind_turn("conv", "msg_u1", &turn).unwrap();
+        let tracker = |conversation: Option<&str>| {
+            turns::TurnTracker::new(
+                checkpoints::Checkpoints::new(&fixture.dir.join("app-data")),
+                fixture.folders.clone(),
+                conversation.map(String::from),
+            )
+        };
+        let copied = [
+            ("msg_u1".to_string(), "msg_c1".to_string()),
+            ("msg_a1".to_string(), "msg_c2".to_string()),
+        ];
+        tracker(Some("fork")).carry("conv", &copied).unwrap();
+        assert_eq!(store.find("fork", "msg_c1"), Some(checkpoint));
+        assert_eq!(store.find_turn("fork", "msg_c1"), Some(turn));
+        assert_eq!(store.find("fork", "msg_c2"), None);
+        tracker(None).carry("conv", &copied).unwrap();
+
+        let directory = fixture.dir.join("app-data/chat-checkpoints");
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let unwritable = tracker(Some("unwritable")).carry("conv", &copied);
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(unwritable.is_err());
+    }
+
+    #[test]
     fn checkpoint_failures_do_not_invent_history_and_fork_copy_failures_keep_the_source() {
         use std::os::unix::fs::PermissionsExt;
         let fixture = checkpoints::tests::Fixture::new(1);

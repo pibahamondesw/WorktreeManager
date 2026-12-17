@@ -1728,3 +1728,258 @@ fn a_fake_agent_session_shows_what_the_hook_raises_outside_acp() {
     );
     session.terminate();
 }
+
+/// An agent that compacts with `/compact`, marks `msg_summary` as a summary and records renames.
+#[derive(Clone, Default)]
+struct Compacting {
+    renamed: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+}
+
+impl AcpHooks for Compacting {
+    fn last_user_message_id(&self, _: &str) -> Option<String> {
+        Some("msg_user".into())
+    }
+
+    fn compact_command(&self) -> Option<&'static str> {
+        Some("/compact")
+    }
+
+    fn summaries(&self, _: &str) -> HashSet<String> {
+        HashSet::from(["msg_summary".to_string(), "prt_summary".to_string()])
+    }
+
+    fn rename(&self, session_id: &str, title: &str) -> Result<(), String> {
+        self.renamed
+            .lock()
+            .unwrap()
+            .push((session_id.into(), title.into()));
+        Ok(())
+    }
+}
+
+fn compacting() -> (AcpProvider, ChatSnapshot, Compacting) {
+    let hook = Compacting::default();
+    let provider = AcpProvider::new("/wt".into(), None).with_hooks(Box::new(hook.clone()));
+    let (provider, snapshot) = ready_provider(provider);
+    (provider, snapshot, hook)
+}
+
+fn compact(provider: &mut AcpProvider, snapshot: &mut ChatSnapshot) -> ProviderOutput {
+    let mut out = ProviderOutput::default();
+    provider.compact(None, &mut out).unwrap();
+    for event in &out.events {
+        snapshot.apply(event);
+    }
+    out
+}
+
+fn summary_chunk() -> Value {
+    update(json!({
+        "sessionUpdate": "agent_message_chunk", "messageId": "msg_summary",
+        "content": { "type": "text", "text": "Summary of the conversation" },
+    }))
+}
+
+#[test]
+fn compacting_runs_the_agents_command_and_shows_only_a_compaction_notice() {
+    let (mut provider, mut snapshot, _) = compacting();
+    let started = compact(&mut provider, &mut snapshot);
+    assert_eq!(prompt_texts(&started), ["/compact"]);
+    assert!(started.starts_turn);
+    assert!(snapshot.compacting);
+    assert!(items_of(&snapshot, ItemKind::User).is_empty());
+    feed(&mut provider, &mut snapshot, summary_chunk());
+    let ended = feed(
+        &mut provider,
+        &mut snapshot,
+        response(3, json!({ "stopReason": "end_turn" })),
+    );
+    assert!(!snapshot.compacting);
+    assert!(ended.agent_ids.is_empty());
+    let kinds: Vec<_> = snapshot
+        .items
+        .iter()
+        .filter(|item| item.kind != ItemKind::TurnSummary)
+        .map(|item| (item.kind, item.text.as_str()))
+        .collect();
+    assert_eq!(kinds, [(ItemKind::Notice, COMPACTED)]);
+}
+
+#[test]
+fn typing_the_compact_command_compacts_and_custom_instructions_are_refused() {
+    let (mut provider, mut snapshot, _) = compacting();
+    let mut out = ProviderOutput::default();
+    assert_eq!(
+        provider.compact(Some("keep the plan"), &mut out),
+        Err("This agent compacts without custom instructions".into())
+    );
+    let typed = send(&mut provider, &mut snapshot, " /compact ");
+    assert_eq!(prompt_texts(&typed), ["/compact"]);
+    assert!(snapshot.compacting);
+    let commands: Vec<_> = provider
+        .controls
+        .commands
+        .iter()
+        .map(|command| command.name.as_str())
+        .collect();
+    assert!(commands.contains(&"compact"));
+}
+
+#[test]
+fn a_compaction_asked_during_a_turn_waits_and_leaves_the_context_for_the_next_message() {
+    let (mut provider, mut snapshot, _) = compacting();
+    send(&mut provider, &mut snapshot, "first");
+    provider.add_context("shell output".into());
+    compact(&mut provider, &mut snapshot);
+    assert_eq!(user_status(&snapshot, "/compact"), Some(QUEUED));
+    let next = feed(
+        &mut provider,
+        &mut snapshot,
+        response(3, json!({ "stopReason": "end_turn" })),
+    );
+    assert_eq!(prompt_texts(&next), ["/compact"]);
+    assert_eq!(user_status(&snapshot, "/compact"), None);
+    assert!(snapshot.compacting);
+    feed(
+        &mut provider,
+        &mut snapshot,
+        response(4, json!({ "stopReason": "end_turn" })),
+    );
+    let after = send(&mut provider, &mut snapshot, "second");
+    let prompt = &written(&after)[0]["params"]["prompt"];
+    assert_eq!(prompt[0]["text"], "shell output");
+}
+
+#[test]
+fn a_failed_or_cancelled_compaction_shows_no_notice() {
+    let (mut provider, mut snapshot, _) = compacting();
+    compact(&mut provider, &mut snapshot);
+    feed(&mut provider, &mut snapshot, session_error(3));
+    assert!(!snapshot.compacting);
+    compact(&mut provider, &mut snapshot);
+    feed(&mut provider, &mut snapshot, cancelled(4));
+    assert!(items_of(&snapshot, ItemKind::Notice)
+        .iter()
+        .all(|item| item.text != COMPACTED));
+}
+
+#[test]
+fn a_replayed_summary_shows_as_a_compaction() {
+    let hooked = AcpProvider::new("/wt".into(), Some("ses".into()))
+        .with_hooks(Box::new(Compacting::default()));
+    let mut provider = hooked;
+    let (mut snapshot, _) = started(&mut provider, capabilities());
+    let thought = update(json!({
+        "sessionUpdate": "agent_thought_chunk", "messageId": "prt_summary",
+        "content": { "type": "text", "text": "Summarizing" },
+    }));
+    feed(&mut provider, &mut snapshot, thought);
+    feed(&mut provider, &mut snapshot, summary_chunk());
+    feed(
+        &mut provider,
+        &mut snapshot,
+        response(2, json!({ "sessionId": "ses" })),
+    );
+    assert_eq!(snapshot.items.len(), 1);
+    let item = &snapshot.items[0];
+    assert_eq!(
+        (item.id.as_str(), item.kind, item.text.as_str()),
+        ("compaction-msg_summary", ItemKind::Notice, COMPACTED)
+    );
+}
+
+#[test]
+fn the_open_conversation_is_renamed_through_the_hook() {
+    let (mut provider, _, hook) = compacting();
+    let mut out = ProviderOutput::default();
+    provider.rename("New name", &mut out).unwrap();
+    assert_eq!(
+        *hook.renamed.lock().unwrap(),
+        [("ses".to_string(), "New name".to_string())]
+    );
+    let (mut plain, _) = ready();
+    assert!(plain.rename("x", &mut out).is_err());
+    let mut opening =
+        AcpProvider::new("/wt".into(), None).with_hooks(Box::new(Compacting::default()));
+    assert_eq!(opening.rename("x", &mut out), Err(NOT_READY.into()));
+}
+
+#[test]
+fn a_sent_message_is_known_by_the_id_the_agent_gave_it() {
+    let (mut provider, mut snapshot, _) = compacting();
+    let sent = send(&mut provider, &mut snapshot, "hello");
+    let item = written(&sent)[0]["id"].clone();
+    assert_eq!(item, 3);
+    let user = items_of(&snapshot, ItemKind::User)[0].id.clone();
+    assert_eq!(provider.agent_message_id(&user), None);
+    feed(
+        &mut provider,
+        &mut snapshot,
+        response(3, json!({ "stopReason": "end_turn" })),
+    );
+    assert_eq!(provider.agent_message_id(&user), Some("msg_user".into()));
+}
+
+#[test]
+fn hooks_without_extensions_neither_compact_rename_nor_mark_summaries() {
+    let hooks = FixedId("msg");
+    assert_eq!(hooks.compact_command(), None);
+    assert!(hooks.summaries("ses").is_empty());
+    assert!(hooks.rename("ses", "x").is_err());
+}
+
+fn release(provider: &mut AcpProvider, snapshot: &mut ChatSnapshot, item: &str, text: &str) {
+    let mut out = ProviderOutput::default();
+    provider.hold_queued(item, &mut out).unwrap();
+    let edit = QueuedEdit {
+        text: Some(text.into()),
+        steer: false,
+    };
+    provider.release_queued(item, &edit, &mut out).unwrap();
+    for event in &out.events {
+        snapshot.apply(event);
+    }
+}
+
+fn queued_id(snapshot: &ChatSnapshot) -> String {
+    snapshot
+        .items
+        .iter()
+        .rfind(|item| item.status.as_deref() == Some(QUEUED))
+        .unwrap()
+        .id
+        .clone()
+}
+
+#[test]
+fn a_queued_compaction_edited_into_a_message_runs_as_that_message_and_back() {
+    let (mut provider, mut snapshot, _) = compacting();
+    send(&mut provider, &mut snapshot, "first");
+    compact(&mut provider, &mut snapshot);
+    let compaction = queued_id(&snapshot);
+    release(&mut provider, &mut snapshot, &compaction, "check the tests");
+    send(&mut provider, &mut snapshot, "third");
+    let message = queued_id(&snapshot);
+    release(&mut provider, &mut snapshot, &message, "/compact");
+    feed(
+        &mut provider,
+        &mut snapshot,
+        response(3, json!({ "stopReason": "end_turn" })),
+    );
+    assert!(!snapshot.compacting);
+    assert_eq!(user_status(&snapshot, "check the tests"), None);
+    feed(
+        &mut provider,
+        &mut snapshot,
+        response(4, json!({ "stopReason": "end_turn" })),
+    );
+    assert!(snapshot.compacting);
+}
+
+#[test]
+fn steering_with_the_compact_command_compacts() {
+    let (mut provider, mut snapshot, _) = compacting();
+    let out = steer(&mut provider, &mut snapshot, "/compact");
+    assert_eq!(prompt_texts(&out), ["/compact"]);
+    assert!(snapshot.compacting);
+}

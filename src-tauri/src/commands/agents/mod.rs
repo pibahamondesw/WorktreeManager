@@ -67,6 +67,10 @@ pub(crate) struct ForkLaunch {
     pub launch: Launch,
     /// The conversation actually forked.
     pub source: String,
+    /// The fork's conversation id: `fork_id`, unless the agent names its conversations itself.
+    pub conversation: String,
+    /// Each message of `source` the fork copied under a new id, with that id.
+    pub copied: Vec<(String, String)>,
 }
 
 /// How a conversation is rewound to an earlier message.
