@@ -326,6 +326,10 @@ const RELEASED_SUPPORT_FILES: &[ReleasedSupportFile] = &[
         sha256: "b6c19cb1e9a5d104223028d6c3b92d541eddaef4812e84240425de47e6c38c17",
     },
     ReleasedSupportFile {
+        rel_path: "skills/wtm-repo-setup/SKILL.md",
+        sha256: "df88121069b119382f9fe5232ebff1f9b6dba1538547aa7f48d74ee302ec2391",
+    },
+    ReleasedSupportFile {
         rel_path: "skills/wtm-automation/SKILL.md",
         sha256: "09c36508ce31c61cb11324dff38309368a4b333944926fcd710e2fa35cd3ac83",
     },

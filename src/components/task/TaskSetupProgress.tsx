@@ -36,6 +36,7 @@ export function TaskSetupProgress({
   const setup = useSyncExternalStore(subscribeTaskSetup, () => getTaskSetup(taskId));
   const steps = setup?.repos.flatMap((repo) => repo.steps) ?? [];
   const hasErrors = steps.some((step) => step.status === "error");
+  const waiting = steps.some((step) => step.status === "waiting");
   const completedSuccessfully = !!setup && !setup.active && !hasErrors && !setup.warnings.length;
   const autoDismiss = completedSuccessfully && !setup.dismissed && !setup.detailsViewed;
 
@@ -54,9 +55,11 @@ export function TaskSetupProgress({
       ? setup.opened
         ? "Workspace opened · Setup running"
         : "Setup running"
-      : setup.warnings.length
-        ? "Setup completed with warnings"
-        : "Setup completed";
+      : waiting
+        ? "Setup waiting for review"
+        : setup.warnings.length
+          ? "Setup completed with warnings"
+          : "Setup completed";
 
   return (
     <div
@@ -95,15 +98,13 @@ export function TaskSetupProgress({
                     onQuote={onQuote}
                   />
                 ) : (
-                  <li
+                  <DetectedStep
                     key={`${repo.repoId}:${step.stage}`}
-                    className={step.status === "error" ? "text-danger" : undefined}
-                  >
-                    {repo.repoName} · {SETUP_STAGES[step.stage]} · {step.status}
-                    {step.message && (
-                      <p className="whitespace-pre-wrap break-words">{step.message}</p>
-                    )}
-                  </li>
+                    taskId={taskId}
+                    repo={repo}
+                    step={step}
+                    controls={controls}
+                  />
                 )
               )
           )}
@@ -138,6 +139,43 @@ export function TaskSetupProgress({
   );
 }
 
+function useStepAction() {
+  const [error, setError] = useState<string | null>(null);
+  const act = (action: () => Promise<unknown>) => {
+    setError(null);
+    action().catch((reason) => setError(reason instanceof Error ? reason.message : String(reason)));
+  };
+  return { error, act };
+}
+
+function DetectedStep({
+  taskId,
+  repo,
+  step,
+  controls,
+}: {
+  taskId: string;
+  repo: RepoSetupState;
+  step: SetupStep;
+  controls?: SetupControls;
+}) {
+  const { error, act } = useStepAction();
+  return (
+    <li className={step.status === "error" ? "text-danger" : undefined}>
+      {repo.repoName} · {SETUP_STAGES[step.stage]} · {step.status}
+      {controls && step.status === "waiting" && (
+        <StepAction
+          onClick={() => act(() => controls.rerun(taskId, repo.repoId, "approve-detected"))}
+        >
+          Approve and run
+        </StepAction>
+      )}
+      {step.message && <p className="whitespace-pre-wrap break-words">{step.message}</p>}
+      {error && <p className="text-danger">{error}</p>}
+    </li>
+  );
+}
+
 function StepAction({ onClick, children }: { onClick: () => void; children: string }) {
   return (
     <button
@@ -164,16 +202,10 @@ function ScriptStep({
   onQuote?: (quote: ChatQuote) => void;
 }) {
   const [showOutput, setShowOutput] = useState(step.status === "running");
-  const [actionError, setActionError] = useState<string | null>(null);
+  const { error: actionError, act } = useStepAction();
   const running = step.status === "running";
   const isSetup = step.stage === "script";
   const session = scriptSession(isSetup ? "setup" : "teardown", repo.repoId);
-  const act = (action: () => Promise<unknown>) => {
-    setActionError(null);
-    action().catch((error) =>
-      setActionError(error instanceof Error ? error.message : String(error))
-    );
-  };
   const rerun = (choice: SetupRetry) =>
     controls &&
     act(() => {
@@ -197,7 +229,11 @@ function ScriptStep({
       )}
       {controls && isSetup && !running && (
         <>
-          <StepAction onClick={() => rerun("retry")}>Run again</StepAction>
+          {step.status === "waiting" ? (
+            <StepAction onClick={() => rerun("approve")}>Approve and run</StepAction>
+          ) : (
+            <StepAction onClick={() => rerun("retry")}>Run again</StepAction>
+          )}
           <StepAction onClick={() => rerun("detected")}>Use detected setup</StepAction>
         </>
       )}

@@ -29,10 +29,10 @@ pnpm install --frozen-lockfile
 teardown = "docker compose down"
 ```
 
-- `setup` runs automatically from the root of each new worktree and blocks task creation. Keep it idempotent and fast.
+- `setup` runs from the root of each new worktree and blocks task creation once its exact content is approved in the app; until then the task reports a setup warning. Keep it idempotent and fast.
 - `teardown` runs before worktrees are removed and needs approval in the app. Use it to stop services or free ports.
 - Existing Conductor, Superset or Cursor worktree configs are read too; do not duplicate them.
-- Without any config the app detects Doppler, Node and Python. Add a file only when detection is not enough.
+- Without any config the app detects Doppler, Node and Python and shows the commands it would run for approval in the app, once per repository and again when they change. It installs npm, pnpm and Bun dependencies without lifecycle scripts and uv dependencies without building the project; Yarn and `requirements.txt` installs need a declared `setup`. On a checkout that did not start from the default branch, any setup waits for review in the app. Add a file when detection is not enough.
 
 ## Copy local files
 

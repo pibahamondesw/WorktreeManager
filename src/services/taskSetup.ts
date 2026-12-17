@@ -18,18 +18,32 @@ export interface DetectedStep {
   stage: DetectedStage;
   status: "pending" | "running" | "completed" | "skipped" | "error";
   message?: string;
+  /** What a pending step runs, for the user to review before approving it. */
+  commands?: string[];
 }
 export interface DetectedSetupPlan {
   worktreePath: string;
   steps: DetectedStep[];
+  /** Approval key for the plan's exact commands; null when it runs nothing. */
+  approvalHash: string | null;
 }
-export type SetupStatus = "pending" | "running" | "completed" | "skipped" | "error" | "cancelled";
+/** `waiting` holds code from the checkout until the user approves it in the app. */
+export type SetupStatus =
+  | "pending"
+  | "running"
+  | "completed"
+  | "skipped"
+  | "error"
+  | "cancelled"
+  | "waiting";
 
 export interface RepoSetupState {
   repoId: string;
   repoName: string;
   /** Where the setup comes from; absent while resolving and for detected setup. */
   source?: ScriptSource;
+  /** True only for a new branch from the default branch; unknown, so false, after a restart. */
+  defaultCheckout?: boolean;
   steps: SetupStep[];
 }
 
@@ -39,6 +53,8 @@ export interface SetupStep {
   message?: string;
   /** Counts script runs, so an output view can reattach to the newest session. */
   run?: number;
+  /** Identifies what a waiting step showed, so approving it never trusts other content. */
+  reviewed?: string;
 }
 
 export interface TaskSetupState {
@@ -83,7 +99,11 @@ function pendingSteps(stages: SetupStage[]) {
   return stages.map((stage) => ({ stage, status: "pending" as SetupStatus }));
 }
 
-export function initializeTaskSetup(task: Task, warnings: OperationWarning[]) {
+export function initializeTaskSetup(
+  task: Task,
+  warnings: OperationWarning[],
+  defaultCheckouts: ReadonlySet<string> = new Set()
+) {
   runs.set(task.id, 1);
   updateTaskSetup(task.id, {
     active: true,
@@ -93,6 +113,7 @@ export function initializeTaskSetup(task: Task, warnings: OperationWarning[]) {
     repos: task.members.map((member) => ({
       repoId: member.repoId,
       repoName: member.repoName,
+      defaultCheckout: defaultCheckouts.has(member.repoId),
       steps: pendingSteps(["config", "detected"]),
     })),
     warnings: [...warnings],
@@ -171,13 +192,20 @@ export function updateSetupStep(
   stage: SetupStage,
   status: SetupStatus,
   warnings: OperationWarning[],
-  message?: string
+  message?: string,
+  reviewed?: string
 ) {
   const state = states.get(taskId);
   if (!state) return;
   const stepFor = (previous?: SetupStep): SetupStep => {
     const run = status === "running" ? (previous?.run ?? 0) + 1 : previous?.run;
-    return { stage, status, ...(message ? { message } : {}), ...(run ? { run } : {}) };
+    return {
+      stage,
+      status,
+      ...(message ? { message } : {}),
+      ...(run ? { run } : {}),
+      ...(reviewed ? { reviewed } : {}),
+    };
   };
   updateTaskSetup(taskId, {
     ...state,
