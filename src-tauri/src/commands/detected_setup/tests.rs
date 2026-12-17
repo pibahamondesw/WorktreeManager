@@ -54,10 +54,8 @@ impl SetupRunner for FakeRunner<'_> {
 
     fn execute(&mut self, launch: &LoginShell) -> io::Result<Output> {
         self.launches.push(launch.clone());
-        for setup in [PythonSetup::Uv, PythonSetup::Requirements] {
-            if *launch == python_launch(self.root, setup.create_env_command()) {
-                fs::create_dir(self.root.join(".venv")).unwrap();
-            }
+        if *launch == python_launch(self.root, UV_CREATE_ENV) {
+            fs::create_dir(self.root.join(".venv")).unwrap();
         }
         self.results.pop_front().unwrap_or_else(|| Ok(output(0)))
     }
@@ -73,42 +71,39 @@ fn output(code: i32) -> Output {
 
 #[test]
 fn detection_matrix_plans_and_runs_with_a_fake_launcher() {
-    use PythonSetup::{Requirements, Uv};
     type DetectionCase = (
         &'static [&'static str],
         Option<&'static str>,
         Option<&'static str>,
-        Option<PythonSetup>,
+        bool,
     );
     let cases: &[DetectionCase] = &[
-        (&[], None, None, None),
-        (&["package.json"], None, Some("npm"), None),
+        (&[], None, None, false),
+        (&["package.json"], None, Some("npm"), false),
         (
             &["package.json", "package-lock.json"],
             None,
             Some("npm"),
-            None,
+            false,
         ),
         (
             &["package.json", "pnpm-lock.yaml", "yarn.lock"],
             None,
             Some("pnpm"),
-            None,
+            false,
         ),
-        (&["package.json", "yarn.lock"], None, Some("yarn"), None),
-        (&["package.json", "bun.lock"], None, Some("bun"), None),
-        (&["package.json", "bun.lockb"], None, Some("bun"), None),
-        (&[], Some("doppler.yaml"), None, None),
-        (&["package.json"], Some("doppler.yaml"), Some("npm"), None),
-        (&["package.json"], Some(".doppler.yaml"), Some("npm"), None),
-        (&["requirements.txt"], None, None, Some(Requirements)),
+        (&["package.json", "bun.lock"], None, Some("bun"), false),
+        (&["package.json", "bun.lockb"], None, Some("bun"), false),
+        (&[], Some("doppler.yaml"), None, false),
+        (&["package.json"], Some("doppler.yaml"), Some("npm"), false),
+        (&["package.json"], Some(".doppler.yaml"), Some("npm"), false),
         (
             &["pyproject.toml", "uv.lock", "requirements.txt"],
             None,
             None,
-            Some(Uv),
+            true,
         ),
-        (&["requirements.txt", "poetry.lock"], None, None, None),
+        (&["requirements.txt", "poetry.lock"], None, None, false),
         (
             &[
                 "package.json",
@@ -118,7 +113,7 @@ fn detection_matrix_plans_and_runs_with_a_fake_launcher() {
             ],
             Some("doppler.yaml"),
             Some("pnpm"),
-            Some(Uv),
+            true,
         ),
     ];
     for (files, doppler, manager, python) in cases {
@@ -128,32 +123,35 @@ fn detection_matrix_plans_and_runs_with_a_fake_launcher() {
         }
         let mut runner = FakeRunner::new(&repo);
         let plan = repo.plan(&mut runner);
+        assert!(runner.launches.is_empty());
         let mut expected = vec![];
-        if let Some(setup) = python {
-            expected.push(python_launch(&repo.0, setup.create_env_command()));
-            assert!(pending_install_marker(&repo.0).is_file());
-        }
-        assert_eq!(runner.launches, expected);
         if doppler.is_some() {
             expected.push(
                 LoginShell::program("doppler", ["setup", "--no-interactive"]).current_dir(&repo.0),
             );
         }
         if let Some(manager) = manager {
+            let args = node_install_args(manager).unwrap();
             expected.push(if doppler.is_some() {
-                LoginShell::program("doppler", ["run", "--", manager, "install"])
-                    .current_dir(&repo.0)
+                LoginShell::program(
+                    "doppler",
+                    ["run", "--", manager]
+                        .into_iter()
+                        .chain(args.iter().copied()),
+                )
+                .current_dir(&repo.0)
             } else {
-                LoginShell::program(manager, ["install"]).current_dir(&repo.0)
+                LoginShell::program(manager, args.iter().copied()).current_dir(&repo.0)
             });
         }
-        if let Some(setup) = python {
-            expected.push(python_launch(&repo.0, setup.install_command()));
+        if *python {
+            expected.push(python_launch(&repo.0, UV_CREATE_ENV));
+            expected.push(python_launch(&repo.0, UV_INSTALL));
         }
         let mut events = vec![];
         let outcomes = run(plan, &mut runner, |event| events.push(event));
         assert_eq!(runner.launches, expected, "{files:?}, {doppler:?}");
-        for (index, supported) in [doppler.is_some(), manager.is_some(), python.is_some()]
+        for (index, supported) in [doppler.is_some(), manager.is_some(), *python]
             .into_iter()
             .enumerate()
         {
@@ -185,7 +183,7 @@ fn ignores_doppler_configs_without_a_top_level_setup_block() {
         assert_eq!(outcomes[0].status, SetupStatus::Skipped);
         assert_eq!(
             runner.launches,
-            vec![LoginShell::program("npm", ["install"]).current_dir(&repo.0)]
+            vec![LoginShell::program("npm", ["install", "--ignore-scripts"]).current_dir(&repo.0)]
         );
         assert!(!runner.probes.contains(&"doppler".into()));
     }
@@ -259,7 +257,7 @@ fn missing_clis_are_errors_and_do_not_fall_back_to_other_installers() {
 #[test]
 fn preserves_existing_environments_and_broken_symlinks() {
     for symlink in [false, true] {
-        let repo = Repo::new(&["requirements.txt"]);
+        let repo = Repo::new(&["pyproject.toml", "uv.lock"]);
         if symlink {
             std::os::unix::fs::symlink(repo.0.join("missing"), repo.0.join(".venv")).unwrap();
         } else {
@@ -276,51 +274,37 @@ fn preserves_existing_environments_and_broken_symlinks() {
 }
 
 #[test]
-fn leaves_replaced_environments_untouched_and_reports_removed_prepared_environments() {
-    for replaced in [false, true] {
-        let repo = Repo::new(&["requirements.txt"]);
-        let mut runner = FakeRunner::new(&repo);
-        let plan = repo.plan(&mut runner);
-        fs::remove_dir_all(repo.0.join(".venv")).unwrap();
-        if replaced {
-            fs::create_dir(repo.0.join(".venv")).unwrap();
-            fs::write(repo.0.join(".venv/user-owned"), "keep").unwrap();
-        }
-        runner.launches.clear();
-        let outcomes = run(plan, &mut runner, |_| {});
-        assert_eq!(
-            outcomes[2].status,
-            if replaced {
-                SetupStatus::Skipped
-            } else {
-                SetupStatus::Error
-            }
-        );
-        assert!(runner.launches.is_empty());
-        if replaced {
-            assert_eq!(
-                fs::read_to_string(repo.0.join(".venv/user-owned")).unwrap(),
-                "keep"
-            );
-        }
-    }
+fn leaves_an_environment_created_after_planning_untouched() {
+    let repo = Repo::new(&["pyproject.toml", "uv.lock"]);
+    let mut runner = FakeRunner::new(&repo);
+    let plan = repo.plan(&mut runner);
+    fs::create_dir(repo.0.join(".venv")).unwrap();
+    fs::write(repo.0.join(".venv/user-owned"), "keep").unwrap();
+    let outcomes = run(plan, &mut runner, |_| {});
+    assert_eq!(outcomes[2].status, SetupStatus::Skipped);
+    assert!(runner.launches.is_empty());
+    assert_eq!(
+        fs::read_to_string(repo.0.join(".venv/user-owned")).unwrap(),
+        "keep"
+    );
 }
 
 #[test]
 fn failed_python_preparation_is_reported_and_only_its_partial_environment_is_removed() {
     for spawn_error in [false, true] {
-        let repo = Repo::new(&["requirements.txt", "package.json"]);
+        let repo = Repo::new(&["pyproject.toml", "uv.lock", "package.json"]);
         let mut runner = FakeRunner::new(&repo);
+        let plan = repo.plan(&mut runner);
+        runner.results.push_back(Ok(output(0)));
         runner.results.push_back(if spawn_error {
             Err(io::Error::other("private"))
         } else {
             Ok(output(1))
         });
-        let plan = repo.plan(&mut runner);
-        assert!(repo.0.join(".venv").symlink_metadata().is_err());
         let outcomes = run(plan, &mut runner, |_| {});
         assert_eq!(outcomes[1].status, SetupStatus::Completed);
         assert_eq!(outcomes[2].status, SetupStatus::Error);
+        assert!(repo.0.join(".venv").symlink_metadata().is_err());
         assert!(!serde_json::to_string(&outcomes)
             .unwrap()
             .contains("private"));
@@ -334,13 +318,16 @@ fn failures_continue_other_steps_hide_output_and_leave_python_install_retryable(
         fs::write(repo.0.join("doppler.yaml"), "setup:\n").unwrap();
         let mut runner = FakeRunner::new(&repo);
         let plan = repo.plan(&mut runner);
-        for _ in 0..3 {
-            runner.results.push_back(if spawn_error {
+        let failure = || {
+            if spawn_error {
                 Err(io::Error::other("private"))
             } else {
                 Ok(output(1))
-            });
-        }
+            }
+        };
+        runner
+            .results
+            .extend([failure(), failure(), Ok(output(0)), failure()]);
         let outcomes = run(plan, &mut runner, |_| {});
         assert!(outcomes.iter().all(|o| o.status == SetupStatus::Error));
         assert!(!serde_json::to_string(&outcomes)
@@ -350,11 +337,51 @@ fn failures_continue_other_steps_hide_output_and_leave_python_install_retryable(
         assert!(pending_install_marker(&repo.0).is_file());
         runner.launches.clear();
         let plan = repo.plan(&mut runner);
-        assert!(runner.launches.is_empty());
         let outcomes = run(plan, &mut runner, |_| {});
         assert!(outcomes.iter().all(|o| o.status == SetupStatus::Completed));
+        assert_eq!(runner.launches.len(), 3);
         assert!(!pending_install_marker(&repo.0).exists());
     }
+}
+
+#[test]
+fn plans_list_every_command_they_run_under_a_hash_of_those_commands() {
+    let repo = Repo::new(&[
+        "package.json",
+        "pnpm-lock.yaml",
+        "pyproject.toml",
+        "uv.lock",
+    ]);
+    fs::write(repo.0.join("doppler.yaml"), "setup:\n").unwrap();
+    let mut runner = FakeRunner::new(&repo);
+    let plan = repo.plan(&mut runner);
+    let commands: Vec<&str> = plan
+        .steps
+        .iter()
+        .flat_map(|step| step.commands.iter().map(String::as_str))
+        .collect();
+    assert_eq!(
+        commands,
+        [
+            DOPPLER_SETUP,
+            "doppler run -- pnpm install --ignore-scripts --ignore-pnpmfile",
+            UV_CREATE_ENV,
+            UV_INSTALL,
+        ]
+    );
+    assert_eq!(
+        plan.approval_hash,
+        fingerprint("detected", "setup", &Some(commands.join("\n")))
+    );
+    fs::remove_file(repo.0.join("doppler.yaml")).unwrap();
+    assert_ne!(repo.plan(&mut runner).approval_hash, plan.approval_hash);
+}
+
+#[test]
+fn plans_that_run_nothing_need_no_approval() {
+    let repo = Repo::new(&["package.json", "yarn.lock"]);
+    let mut runner = FakeRunner::new(&repo);
+    assert_eq!(repo.plan(&mut runner).approval_hash, None);
 }
 
 #[test]
@@ -413,32 +440,43 @@ fn shell_runner_preserves_arguments_and_worktree_through_the_shared_launcher() {
     assert_eq!(String::from_utf8(output.stdout).unwrap(), literal);
 }
 
+fn assert_left_to_a_declared_script(files: &[&str], stage: usize, installer: &str) {
+    let repo = Repo::new(files);
+    let mut runner = FakeRunner::new(&repo);
+    let plan = repo.plan(&mut runner);
+    let outcomes = run(plan, &mut runner, |_| {});
+    assert_eq!(outcomes[stage].status, SetupStatus::Skipped);
+    assert_eq!(outcomes[stage].message, Some(declare_instead(installer)));
+    assert!(runner.probes.is_empty());
+    assert!(runner.launches.is_empty());
+    assert!(repo.0.join(".venv").symlink_metadata().is_err());
+}
+
 #[test]
-fn requirements_creates_a_usable_isolated_environment_without_network() {
-    let repo = Repo::new(&["requirements.txt"]);
-    let setup = PythonSetup::Requirements;
-    for command in [setup.create_env_command(), setup.install_command()] {
-        let output = python_launch(&repo.0, command)
-            .env("HOME", repo.0.to_string_lossy())
-            .env("ZDOTDIR", repo.0.to_string_lossy())
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    let output = std::process::Command::new(repo.0.join(".venv/bin/python"))
-        .args([
-            "-c",
-            "import sys; assert sys.prefix != sys.base_prefix; import pip",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+fn yarn_installs_are_left_to_a_declared_script() {
+    assert_left_to_a_declared_script(&["package.json", "yarn.lock"], 1, "yarn");
+}
+
+#[test]
+fn requirements_installs_are_left_to_a_declared_script() {
+    assert_left_to_a_declared_script(&["requirements.txt"], 2, "pip");
+}
+
+#[test]
+fn plans_naming_an_installer_without_a_safe_mode_never_launch_it() {
+    let repo = Repo::new(&["package.json"]);
+    let plan = serde_json::from_value(serde_json::json!({
+        "worktreePath": repo.0.to_string_lossy(),
+        "steps": [{
+            "stage": "node",
+            "status": "pending",
+            "action": { "Node": { "manager": "yarn", "doppler": false } },
+        }],
+    }))
+    .unwrap();
+    let mut runner = FakeRunner::new(&repo);
+    let outcomes = run(plan, &mut runner, |_| {});
+    assert_eq!(outcomes[0].status, SetupStatus::Error);
+    assert_eq!(outcomes[0].message, Some(declare_instead("yarn")));
+    assert!(runner.launches.is_empty());
 }

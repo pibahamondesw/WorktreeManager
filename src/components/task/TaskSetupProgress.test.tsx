@@ -280,3 +280,40 @@ it("offers stopping a running setup script and keeps finished script results vis
   fireEvent.click(screen.getByRole("button", { name: "Run again" }));
   expect(rerun).toHaveBeenCalledWith("progress-test", "api", "retry");
 });
+
+function waitForApproval(stage: "script" | "detected", message?: string) {
+  initializeTaskSetup(
+    { id: "progress-test", members: [{ repoId: "api", repoName: "API" }] } as Task,
+    []
+  );
+  planRepoSetup(
+    "progress-test",
+    "api",
+    [stage],
+    stage === "script" ? "worktreemanager" : undefined
+  );
+  const warnings = [{ repoId: "api", stage, message: "Review before it runs." }];
+  updateSetupStep("progress-test", "api", stage, "waiting", warnings, message);
+  updateTaskSetup("progress-test", { ...getTaskSetup("progress-test")!, active: false });
+}
+
+it("shows a repository script waiting for approval and approves it on request", () => {
+  waitForApproval("script", "make setup");
+  const rerun = vi.fn().mockResolvedValue(undefined);
+  render(<TaskSetupProgress taskId="progress-test" controls={{ rerun, cancel: vi.fn() }} />);
+  expect(screen.getByRole("status")).toHaveTextContent("Setup waiting for review");
+  expect(screen.getByText("make setup")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Run again" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Approve and run" }));
+  expect(rerun).toHaveBeenCalledWith("progress-test", "api", "approve");
+});
+
+it("confirms detected setup on request and shows why it failed", async () => {
+  waitForApproval("detected");
+  const rerun = vi.fn().mockRejectedValue(new Error("This repository's setup is still running."));
+  render(<TaskSetupProgress taskId="progress-test" controls={{ rerun, cancel: vi.fn() }} />);
+  expect(screen.getByText("API · Preparing detected setup · waiting")).toBeInTheDocument();
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Approve and run" })));
+  expect(rerun).toHaveBeenCalledWith("progress-test", "api", "approve-detected");
+  expect(screen.getByText("This repository's setup is still running.")).toBeInTheDocument();
+});
