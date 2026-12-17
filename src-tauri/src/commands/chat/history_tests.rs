@@ -2949,8 +2949,13 @@ fn opencode_message(id: &str, role: &str) -> Value {
     json!({ "info": { "id": id, "role": role }, "parts": [{ "type": "text" }] })
 }
 
-#[test]
-fn opencode_rewinds_a_message_sent_live_into_the_fork_it_names_with_the_checkpoints_carried() {
+struct OpenCodeRewind {
+    fixture: Fixture,
+    sent: String,
+    first_checkpoint: String,
+}
+
+fn opencode_after_a_live_message() -> OpenCodeRewind {
     let fixture = Fixture::new();
     let dir = &fixture.repositories.dir;
     fs::write(
@@ -2965,15 +2970,13 @@ fn opencode_rewinds_a_message_sent_live_into_the_fork_it_names_with_the_checkpoi
     );
     fs::write(dir.join("opencode"), script).unwrap();
     fs::set_permissions(dir.join("opencode"), fs::Permissions::from_mode(0o700)).unwrap();
-    let initialized = json!({ "jsonrpc": "2.0", "id": 1, "result": { "protocolVersion": 1, "agentCapabilities": { "loadSession": true } } });
-    let loaded = json!({ "jsonrpc": "2.0", "id": 2, "result": {} });
     fs::write(
         dir.join("agent.jsonl"),
         jsonl(&[
-            initialized.clone(),
+            opencode_initialized(),
             acp_chunk("user_message_chunk", "parent", "msg_u1", "first"),
             acp_chunk("agent_message_chunk", "parent", "msg_a1", "answer"),
-            loaded.clone(),
+            opencode_loaded(),
             json!({ "jsonrpc": "2.0", "id": 3, "result": { "stopReason": "end_turn" } }),
         ]),
     )
@@ -3016,16 +3019,6 @@ fn opencode_rewinds_a_message_sent_live_into_the_fork_it_names_with_the_checkpoi
     });
 
     fs::write(
-        dir.join("agent.jsonl"),
-        jsonl(&[
-            initialized,
-            acp_chunk("user_message_chunk", "ses_fork", "msg_c1", "first"),
-            acp_chunk("agent_message_chunk", "ses_fork", "msg_c2", "answer"),
-            loaded,
-        ]),
-    )
-    .unwrap();
-    fs::write(
         dir.join("fork.json"),
         json!({ "id": "ses_fork" }).to_string(),
     )
@@ -3039,13 +3032,55 @@ fn opencode_rewinds_a_message_sent_live_into_the_fork_it_names_with_the_checkpoi
         .to_string(),
     )
     .unwrap();
+    OpenCodeRewind {
+        fixture,
+        sent: sent.unwrap(),
+        first_checkpoint,
+    }
+}
+
+fn opencode_initialized() -> Value {
+    json!({ "jsonrpc": "2.0", "id": 1, "result": { "protocolVersion": 1, "agentCapabilities": { "loadSession": true } } })
+}
+
+fn opencode_loaded() -> Value {
+    json!({ "jsonrpc": "2.0", "id": 2, "result": {} })
+}
+
+fn opencode_fork_loads_with(fixture: &Fixture, load: Value) {
+    fs::write(
+        fixture.repositories.dir.join("agent.jsonl"),
+        jsonl(&[
+            opencode_initialized(),
+            acp_chunk("user_message_chunk", "ses_fork", "msg_c1", "first"),
+            acp_chunk("agent_message_chunk", "ses_fork", "msg_c2", "answer"),
+            load,
+        ]),
+    )
+    .unwrap();
+}
+
+fn opencode_archived(fixture: &Fixture) -> Vec<String> {
     fixture
-        .apply(
-            "opencode",
-            &sent.unwrap(),
-            HistoryAction::Conversation,
-            None,
-        )
+        .logged("requests.jsonl")
+        .into_iter()
+        .filter(|request| {
+            request["method"] == "PATCH" && request["body"]["time"]["archived"].is_u64()
+        })
+        .map(|request| request["path"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn opencode_rewinds_a_message_sent_live_into_the_fork_it_names_with_the_checkpoints_carried() {
+    let OpenCodeRewind {
+        fixture,
+        sent,
+        first_checkpoint,
+    } = opencode_after_a_live_message();
+    opencode_fork_loads_with(&fixture, opencode_loaded());
+    fixture
+        .apply("opencode", &sent, HistoryAction::Conversation, None)
         .unwrap();
 
     let fork = fixture
@@ -3055,6 +3090,7 @@ fn opencode_rewinds_a_message_sent_live_into_the_fork_it_names_with_the_checkpoi
         .unwrap();
     assert_eq!(fork["path"], "/session/parent/fork");
     assert_eq!(fork["body"], json!({ "messageID": "msg_u2" }));
+    assert!(opencode_archived(&fixture).is_empty());
     let conversation = conversation_store(fixture.app.handle())
         .unwrap()
         .entry("task", "opencode", &fixture.repositories.folders[0])
@@ -3074,4 +3110,44 @@ fn opencode_rewinds_a_message_sent_live_into_the_fork_it_names_with_the_checkpoi
             ("msg_c2", None)
         ]
     );
+}
+
+#[test]
+fn an_opencode_fork_that_cannot_start_is_archived_and_the_source_kept() {
+    let OpenCodeRewind { fixture, sent, .. } = opencode_after_a_live_message();
+    opencode_fork_loads_with(
+        &fixture,
+        json!({ "jsonrpc": "2.0", "id": 2, "error": { "code": -32002, "message": "missing" } }),
+    );
+    let error = fixture
+        .apply("opencode", &sent, HistoryAction::Conversation, None)
+        .unwrap_err();
+
+    assert!(error.contains("could not start"), "{error}");
+    assert_eq!(opencode_archived(&fixture), ["/session/ses_fork"]);
+    assert!(fixture
+        .snapshot("opencode")
+        .items
+        .iter()
+        .any(|item| item.id == sent));
+}
+
+#[test]
+fn an_opencode_fork_that_cannot_be_saved_is_archived_and_the_error_kept() {
+    let OpenCodeRewind { fixture, sent, .. } = opencode_after_a_live_message();
+    opencode_fork_loads_with(&fixture, opencode_loaded());
+    let store = fixture
+        .app
+        .path()
+        .app_data_dir()
+        .unwrap()
+        .join("chat-conversations.json");
+    fs::remove_file(&store).unwrap();
+    fs::create_dir(&store).unwrap();
+    let error = fixture
+        .apply("opencode", &sent, HistoryAction::Conversation, None)
+        .unwrap_err();
+
+    assert!(error.contains("Could not save the fork"), "{error}");
+    assert_eq!(opencode_archived(&fixture), ["/session/ses_fork"]);
 }
