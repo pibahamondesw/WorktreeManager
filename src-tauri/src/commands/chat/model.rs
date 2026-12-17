@@ -900,6 +900,10 @@ pub trait ChatProvider: Send {
     fn fork(&mut self, _item_id: &str, _out: &mut ProviderOutput) -> Result<(), String> {
         Err("This agent cannot fork a running conversation".into())
     }
+    /// The id the agent gave a message sent in this session, when it differs from the chat's.
+    fn agent_message_id(&self, _item_id: &str) -> Option<String> {
+        None
+    }
     fn start(&mut self, out: &mut ProviderOutput);
     fn handle_line(&mut self, line: &str, snapshot: &ChatSnapshot, out: &mut ProviderOutput);
     fn send(

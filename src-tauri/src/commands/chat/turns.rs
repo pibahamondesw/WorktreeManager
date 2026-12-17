@@ -220,6 +220,29 @@ impl TurnTracker {
         result
     }
 
+    /// Gives each message a fork copied from `source` under a new id the checkpoints it had
+    /// there. Every message is tried; the first failure is returned.
+    pub fn carry(&mut self, source: &str, copied: &[(String, String)]) -> Result<(), String> {
+        let mut result = Ok(());
+        let Some((checkpoints, conversation)) = self.store() else {
+            return result;
+        };
+        for (from, to) in copied {
+            let checkpoint = checkpoints
+                .find(source, from)
+                .map(|checkpoint| checkpoints.bind(conversation, to, &checkpoint));
+            let turn = checkpoints
+                .find_turn(source, from)
+                .map(|turn| checkpoints.bind_turn(conversation, to, &turn));
+            for bound in [checkpoint, turn].into_iter().flatten() {
+                if result.is_ok() {
+                    result = bound;
+                }
+            }
+        }
+        result
+    }
+
     fn last_history_checkpoint(&self, items: &[ChatItem]) -> Option<String> {
         let (checkpoints, conversation) = self.store()?;
         items

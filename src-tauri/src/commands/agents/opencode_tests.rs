@@ -218,7 +218,7 @@ fn sessions_list_the_folder_conversations_without_archived_or_subagent_ones() {
             ("ses_old", "Older", 1000, true),
         ]
     );
-    assert!(!list.can_rename && !list.can_archive);
+    assert!(list.can_rename && list.can_archive);
     let port: u16 = fake.records("launches.jsonl")[0]["args"]
         .as_array()
         .unwrap()
@@ -366,7 +366,7 @@ fn the_hook_reads_the_recent_messages_of_the_session() {
     );
     let opencode = fake.adapter();
     let found = opencode.with_server(&fake.work(), |api| {
-        let hook = UserMessageIds(Api {
+        let hook = SessionApi(Api {
             port: api.port,
             password: api.password.clone(),
         });
@@ -383,7 +383,7 @@ fn the_hook_reads_the_recent_messages_of_the_session() {
 
 #[test]
 fn the_hook_gives_no_id_without_an_answer() {
-    let hook = UserMessageIds(Api::new().unwrap());
+    let hook = SessionApi(Api::new().unwrap());
     assert_eq!(hook.last_user_message_id(LOADED_SESSION), None);
 }
 
@@ -413,22 +413,22 @@ fn opencode_path(fake: &Fake) -> String {
 }
 
 #[test]
-fn opencode_stays_out_of_the_composer_with_no_usage_or_alert_hooks() {
+fn opencode_stays_out_of_the_composer_and_renames_archives_rewinds_and_compacts() {
     let opencode = OpenCode::new("/missing-test-agent");
     assert_eq!((opencode.id(), opencode.label()), ("opencode", "OpenCode"));
     assert_eq!(
         opencode.capabilities(),
         AgentCapabilities {
-            fork: None,
+            fork: Some(ForkMethod::Relaunch),
             review: false,
-            rename: false,
-            archive: false,
+            rename: true,
+            archive: true,
             models: true,
             effort: true,
             permission_modes: &[PermissionMode::Interactive],
             interrupt: true,
             steer: false,
-            compact: false,
+            compact: true,
             images: true,
             headless: false,
             tool_rules: false,
@@ -440,7 +440,7 @@ fn opencode_stays_out_of_the_composer_with_no_usage_or_alert_hooks() {
     assert_eq!(opencode.fork_method(), ForkMethod::Relaunch);
     assert!(opencode.rename_session("/tmp", "ses_1", "x").is_err());
     assert!(opencode.archive_session("/tmp", "ses_1").is_err());
-    assert!(!opencode.live_session_renames_itself());
+    assert!(opencode.live_session_renames_itself());
     let hooks = opencode.alert_hooks();
     assert_eq!((hooks.agent, hooks.specs.len()), ("opencode", 0));
     assert!(!hooks.async_handlers);
@@ -472,4 +472,307 @@ fn a_picked_conversation_that_cannot_load_fails_instead_of_starting_a_new_one() 
         .map(|line| serde_json::from_str::<Value>(line).unwrap()["method"].to_string())
         .collect();
     assert_eq!(methods, ["\"initialize\"", "\"session/load\""]);
+}
+
+fn requests_of(fake: &Fake, method: &str) -> Vec<Value> {
+    fake.records("requests.jsonl")
+        .into_iter()
+        .filter(|request| request["method"] == method)
+        .collect()
+}
+
+fn launched_password(fake: &Fake) -> String {
+    fake.records("launches.jsonl")[0]["env"]["OPENCODE_SERVER_PASSWORD"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn a_closed_conversation_is_renamed_in_opencode() {
+    let fake = Fake::new("rename", "1.18.31");
+    fake.adapter()
+        .rename_session(&fake.work(), "ses_1", "New name")
+        .unwrap();
+    let patch = &requests_of(&fake, "PATCH")[0];
+    assert_eq!(patch["path"], "/session/ses_1");
+    assert_eq!(patch["body"], json!({ "title": "New name" }));
+    assert_eq!(fake.records("launches.jsonl")[0]["args"][0], "serve");
+}
+
+#[test]
+fn a_conversation_is_archived_in_opencode_with_the_time_it_was() {
+    let fake = Fake::new("archive", "1.18.31");
+    let before = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    fake.adapter()
+        .archive_session(&fake.work(), "ses_1")
+        .unwrap();
+    let patch = &requests_of(&fake, "PATCH")[0];
+    assert_eq!(patch["path"], "/session/ses_1");
+    assert!(patch["body"]["time"]["archived"].as_u64().unwrap() >= before);
+}
+
+#[test]
+fn http_errors_name_the_status_without_the_password() {
+    let fake = Fake::new("refused", "1.18.31");
+    fake.write("status", "500");
+    let opencode = fake.adapter();
+    let renamed = opencode
+        .rename_session(&fake.work(), "ses_1", "x")
+        .unwrap_err();
+    let password = launched_password(&fake);
+    assert_eq!(
+        renamed,
+        "Cannot rename the OpenCode conversation: HTTP status server error (500 Internal Server Error)"
+    );
+    let archived = opencode.archive_session(&fake.work(), "ses_1").unwrap_err();
+    assert!(
+        archived.starts_with("Cannot archive the OpenCode conversation: HTTP status server error")
+    );
+    for error in [renamed, archived] {
+        assert!(!error.contains(&password) && !error.contains("127.0.0.1"));
+    }
+}
+
+fn session_api(api: &Api) -> SessionApi {
+    SessionApi(Api {
+        port: api.port,
+        password: api.password.clone(),
+    })
+}
+
+#[test]
+fn the_open_conversation_is_renamed_through_its_own_process_and_compacts_with_a_command() {
+    let fake = Fake::new("live-rename", "1.18.31");
+    let renamed = fake.adapter().with_server(&fake.work(), |api| {
+        session_api(api).rename("ses_live", "Live")
+    });
+    assert_eq!(renamed, Ok(()));
+    let patch = &requests_of(&fake, "PATCH")[0];
+    assert_eq!(patch["path"], "/session/ses_live");
+    assert_eq!(patch["body"], json!({ "title": "Live" }));
+    assert_eq!(
+        SessionApi(Api::new().unwrap()).compact_command(),
+        Some("/compact")
+    );
+}
+
+#[test]
+fn summaries_a_compaction_left_replay_as_compactions() {
+    let fake = Fake::new("summaries", "1.18.31");
+    fake.write(
+        "agent.jsonl",
+        &agent_lines(include_str!(
+            "../chat/acp/fixtures/03-session-load-replay.jsonl"
+        )),
+    );
+    let summary = "msg_27dc805940013OWNv0qMA7mUZ6";
+    fake.write(
+        "messages.json",
+        &json!([
+            { "info": { "id": "msg_27dc80591001HMo01h7mURm80I", "role": "user", "summary": { "diffs": [] } } },
+            { "info": { "id": summary, "role": "assistant", "summary": true }, "parts": [{ "id": "prt_reasoning", "type": "reasoning" }, { "id": "prt_text", "type": "text" }] },
+        ])
+        .to_string(),
+    );
+    let items = fake
+        .adapter()
+        .history(&fake.work(), LOADED_SESSION, None)
+        .unwrap();
+    let last = items.last().unwrap();
+    assert_eq!(
+        (last.id.as_str(), last.kind, last.text.as_str()),
+        (
+            format!("compaction-{summary}").as_str(),
+            ItemKind::Notice,
+            "Context compacted"
+        )
+    );
+    assert_eq!(items[2].kind, ItemKind::User);
+    let found = fake
+        .adapter()
+        .with_server(&fake.work(), |api| Ok(session_api(api).summaries("ses_1")));
+    assert_eq!(
+        found,
+        Ok(HashSet::from([
+            summary.to_string(),
+            "prt_reasoning".to_string()
+        ]))
+    );
+    assert!(SessionApi(Api::new().unwrap())
+        .summaries("ses_1")
+        .is_empty());
+}
+
+fn message(id: &str, role: &str) -> Value {
+    json!({ "info": { "id": id, "role": role } })
+}
+
+fn fork_request<'a>(cwd: &'a str, item_id: &'a str, handoff: Option<&'a str>) -> ForkRequest<'a> {
+    ForkRequest {
+        cwd,
+        extra_dirs: &[],
+        fork_id: "unused-fork-id",
+        source: "ses_src",
+        pending_source: None,
+        item_id,
+        handoff,
+    }
+}
+
+fn forking(tag: &str, copies: Value) -> Fake {
+    let fake = Fake::new(tag, "1.18.31");
+    fake.write(
+        "messages-ses_src.json",
+        &json!([
+            message("msg_u1", "user"),
+            message("msg_a1", "assistant"),
+            message("msg_u2", "user"),
+            message("msg_a2", "assistant"),
+        ])
+        .to_string(),
+    );
+    fake.write("fork.json", &json!({ "id": "ses_fork" }).to_string());
+    fake.write("messages-ses_fork.json", &copies.to_string());
+    fake
+}
+
+/// The prompt of the first message the forked chat sends, once its conversation is loaded.
+fn first_prompt(launch: Launch) -> (Vec<Value>, Value) {
+    use crate::commands::chat::test_support::{ChatSnapshot, ProviderOutput};
+    let mut provider = launch.provider;
+    let snapshot = ChatSnapshot::new(1);
+    let mut out = ProviderOutput::default();
+    provider.start(&mut out);
+    for answer in [
+        json!({ "jsonrpc": "2.0", "id": 1, "result": { "agentCapabilities": { "loadSession": true } } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "result": { "sessionId": "ses_fork" } }),
+    ] {
+        provider.handle_line(&answer.to_string(), &snapshot, &mut out);
+    }
+    provider.send("next", &[], &mut out).unwrap();
+    let writes: Vec<Value> = out
+        .writes
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let prompt = writes.last().unwrap()["params"]["prompt"].clone();
+    (writes, prompt)
+}
+
+#[test]
+fn rewinding_forks_before_the_message_and_resumes_the_fork_with_each_copy_paired() {
+    let fake = forking(
+        "fork",
+        json!([message("msg_c1", "user"), message("msg_c2", "assistant")]),
+    );
+    let work = fake.work();
+    let forked = fake
+        .adapter()
+        .fork_launch(fork_request(&work, "msg_u2", Some("digest")))
+        .unwrap();
+    assert_eq!(
+        (forked.source.as_str(), forked.conversation.as_str()),
+        ("ses_src", "ses_fork")
+    );
+    assert_eq!(
+        forked.copied,
+        [
+            ("msg_u1".to_string(), "msg_c1".to_string()),
+            ("msg_a1".to_string(), "msg_c2".to_string()),
+        ]
+    );
+    let post = &requests_of(&fake, "POST")[0];
+    assert_eq!(post["path"], "/session/ses_src/fork");
+    assert_eq!(post["body"], json!({ "messageID": "msg_u2" }));
+    let (writes, prompt) = first_prompt(forked.launch);
+    assert_eq!(writes[1]["method"], "session/load");
+    assert_eq!(writes[1]["params"]["sessionId"], "ses_fork");
+    assert_eq!(prompt, json!([{ "type": "text", "text": "next" }]));
+}
+
+#[test]
+fn rewinding_to_the_first_message_seeds_the_empty_fork_with_the_handoff() {
+    let fake = forking("fork-empty", json!([]));
+    let work = fake.work();
+    let forked = fake
+        .adapter()
+        .fork_launch(fork_request(&work, "msg_u1", Some("digest")))
+        .unwrap();
+    assert!(forked.copied.is_empty());
+    let (_, prompt) = first_prompt(forked.launch);
+    assert_eq!(prompt[0]["text"], "digest");
+}
+
+#[test]
+fn a_message_opencode_has_no_id_for_is_not_forked() {
+    let fake = forking("fork-unknown", json!([]));
+    let work = fake.work();
+    let error = fake
+        .adapter()
+        .fork_launch(fork_request(&work, "4b3f-chat-item", None))
+        .err()
+        .unwrap();
+    assert_eq!(
+        error,
+        "Cannot rewind the OpenCode conversation: OpenCode has no id for this message yet"
+    );
+    assert!(requests_of(&fake, "POST").is_empty());
+    assert!(OpenCode::new("/missing-test-agent")
+        .fork_launch(fork_request(&work, "msg_u1", None))
+        .is_err());
+}
+
+#[test]
+fn a_fork_opencode_does_not_name_fails() {
+    let fake = forking("fork-unnamed", json!([]));
+    fake.write("fork.json", "{}");
+    let work = fake.work();
+    let error = fake
+        .adapter()
+        .fork_launch(fork_request(&work, "msg_u1", None))
+        .err()
+        .unwrap();
+    assert_eq!(
+        error,
+        "Cannot rewind the OpenCode conversation: OpenCode did not name the fork"
+    );
+}
+
+#[test]
+fn a_fork_that_cannot_be_read_is_archived() {
+    let fake = forking("fork-unreadable", json!([]));
+    fs::remove_file(fake.dir.join("messages-ses_fork.json")).unwrap();
+    let work = fake.work();
+    let error = fake
+        .adapter()
+        .fork_launch(fork_request(&work, "msg_u2", None))
+        .err()
+        .unwrap();
+    assert!(
+        error.starts_with("Cannot rewind the OpenCode conversation: "),
+        "{error}"
+    );
+    let archived = &requests_of(&fake, "PATCH")[0];
+    assert_eq!(archived["path"], "/session/ses_fork");
+    assert!(archived["body"]["time"]["archived"].as_u64().is_some());
+}
+
+#[test]
+fn a_fork_opencode_refuses_fails_with_its_status() {
+    let fake = forking("fork-refused", json!([]));
+    fake.write("status", "409");
+    let work = fake.work();
+    let error = fake
+        .adapter()
+        .fork_launch(fork_request(&work, "msg_u1", None))
+        .err()
+        .unwrap();
+    assert_eq!(
+        error,
+        "Cannot rewind the OpenCode conversation: HTTP status client error (409 Conflict)"
+    );
 }

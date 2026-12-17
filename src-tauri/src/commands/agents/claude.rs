@@ -294,6 +294,8 @@ impl AgentAdapter for Claude {
         Ok(ForkLaunch {
             launch: self.fork(&request, &source)?,
             source,
+            conversation: request.fork_id.to_string(),
+            copied: Vec::new(),
         })
     }
 
