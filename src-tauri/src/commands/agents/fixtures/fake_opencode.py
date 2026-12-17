@@ -4,9 +4,11 @@
 `launches.jsonl` and answer HTTP on `--port` behind the password they were given: `sessions.json`
 for `/session`, `messages-<id>.json` (else `messages.json`) for `/session/<id>/message`, `fork.json`
 for `POST /session/<id>/fork` and the change itself for `PATCH /session/<id>`, logging each request
-in `requests.jsonl`. A `status` file makes every PATCH and POST fail with that status. `acp` also
-plays `agent.jsonl`: for each request it reads, it writes the recorded lines up to and including
-the answer with the same id.
+in `requests.jsonl`. `session-info.json` (by id) answers `/session/<id>`, `permissions.json` and
+`questions.json` answer `/permission` and `/question`, and POSTs to their replies answer `true`.
+`/event` streams `events.jsonl` and closes, so the client reconnects. A `status` file makes every
+PATCH and POST fail with that status. `acp` also plays `agent.jsonl`: for each request it reads, it
+writes the recorded lines up to and including the answer with the same id.
 """
 
 import base64
@@ -35,7 +37,9 @@ def append(name, value):
         file.write(json.dumps(value) + "\n")
 
 
-def read_json(name):
+def read_json(name, default=None):
+    if default is not None and not os.path.exists(path_of(name)):
+        return default
     with open(path_of(name)) as file:
         return json.load(file)
 
@@ -80,7 +84,29 @@ class Api(BaseHTTPRequestHandler):
             session = path.split("/")[2]
             name = "messages-" + session + ".json"
             return self.answer(200, read_json(name if os.path.exists(path_of(name)) else "messages.json"))
+        if path.startswith("/session/"):
+            info = read_json("session-info.json", {}).get(path.split("/")[2])
+            return self.answer(200, info) if info else self.answer(404, {"error": "not found"})
+        if path == "/permission":
+            return self.answer(200, read_json("permissions.json", []))
+        if path == "/question":
+            return self.answer(200, read_json("questions.json", []))
+        if path == "/event":
+            return self.stream_events()
         self.answer(404, {"error": "not found"})
+
+    def stream_events(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        events = [{"type": "server.connected", "properties": {}}]
+        if os.path.exists(path_of("events.jsonl")):
+            with open(path_of("events.jsonl")) as file:
+                events += [json.loads(line) for line in file if line.strip()]
+        for event in events:
+            self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
+        self.wfile.flush()
+        self.close_connection = True
 
     def change(self):
         if not self.authorized():
@@ -101,6 +127,8 @@ class Api(BaseHTTPRequestHandler):
         changed = self.change()
         if changed and changed[0].endswith("/fork"):
             self.answer(200, read_json("fork.json"))
+        elif changed and changed[0].startswith(("/permission/", "/question/")):
+            self.answer(200, True)
         elif changed:
             self.answer(404, {"error": "not found"})
 

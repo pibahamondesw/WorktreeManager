@@ -1,6 +1,7 @@
 //! OpenCode. The chat speaks ACP to `opencode acp`; the HTTP API of the same process, on a port
 //! the app picks and behind a password it generates, gives what ACP lacks: the id of a live user
-//! message, renaming and the summaries a compaction left. Conversations live in the user's own
+//! message, renaming, the summaries a compaction left, its subagents' permissions and its
+//! question tool. Conversations live in the user's own
 //! OpenCode database, shared with its terminal, so names and archived ones match there. They are
 //! listed, archived, renamed while closed and forked over the HTTP API of a short-lived
 //! `opencode serve`, because ACP lists archived ones too and has no rename, archive or fork at a
@@ -12,7 +13,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -25,7 +26,8 @@ use super::{
 use crate::commands::agent_alerts::AlertHooks;
 use crate::commands::agent_usage::{NoUsage, UsageSource};
 use crate::commands::chat::acp::{
-    compactions, initialize_params, replayed_items, AcpHooks, AcpProvider,
+    compactions, initialize_params, replayed_items, AcpHooks, AcpProvider, HookAnswer, HookRequest,
+    Wake,
 };
 use crate::commands::chat::{
     exchange, truncate, ChatItem, Launch, SessionList, SessionSummary, LIST_LIMIT,
@@ -34,6 +36,10 @@ use crate::commands::code_server::runtime::random_id;
 use crate::commands::embedded::{loopback_client, poll_until_ready, ServerProcess};
 use crate::commands::login_shell::{cli_available, LoginShell};
 use crate::commands::opencode::server::{task_config, USERNAME};
+
+#[path = "opencode_requests.rs"]
+mod requests;
+use requests::HttpRequests;
 
 const MINIMUM_VERSION: [u64; 3] = [1, 18, 0];
 const PASSWORD_ENV: &str = "OPENCODE_SERVER_PASSWORD";
@@ -125,7 +131,7 @@ impl OpenCode {
         let command = self.command(&["acp"], &cwd, extra_dirs, &api);
         let mut provider = AcpProvider::new(cwd, resume)
             .continuing(handoff)
-            .with_hooks(Box::new(SessionApi(api)));
+            .with_hooks(Box::new(SessionApi::new(api)));
         if pinned {
             provider = provider.pinned();
         }
@@ -386,18 +392,46 @@ impl Api {
             .map_err(|error| format!("Cannot archive the OpenCode conversation: {error}"))
     }
 
+    fn post(&self, path: &str, body: &Value) -> Result<(), String> {
+        self.request(reqwest::Method::POST, path, &[], Some(body.clone()))
+            .map(drop)
+    }
+
+    /// A response that stays open, such as the event stream.
+    fn open(&self, path: &str) -> Result<reqwest::blocking::Response, String> {
+        loopback_client(None)
+            .get(format!("http://{HOSTNAME}:{}{path}", self.port))
+            .basic_auth(USERNAME, Some(&self.password))
+            .send()
+            .and_then(|response| response.error_for_status())
+            .map_err(|error| error.without_url().to_string())
+    }
+
     fn healthy(&self) -> bool {
         self.get("/global/health", &[]).is_ok()
     }
 }
 
 /// The HTTP API of the process that holds a chat.
-struct SessionApi(Api);
+struct SessionApi {
+    api: Arc<Api>,
+    requests: HttpRequests,
+}
+
+impl SessionApi {
+    fn new(api: Api) -> Self {
+        let api = Arc::new(api);
+        Self {
+            requests: HttpRequests::new(api.clone()),
+            api,
+        }
+    }
+}
 
 impl AcpHooks for SessionApi {
     fn last_user_message_id(&self, session_id: &str) -> Option<String> {
         let path = format!("/session/{session_id}/message");
-        let messages = self.0.get(&path, &[("limit", RECENT_MESSAGES)]).ok()?;
+        let messages = self.api.get(&path, &[("limit", RECENT_MESSAGES)]).ok()?;
         last_user_message(&messages)
     }
 
@@ -406,11 +440,23 @@ impl AcpHooks for SessionApi {
     }
 
     fn summaries(&self, session_id: &str) -> HashSet<String> {
-        summary_ids(&self.0, session_id)
+        summary_ids(&self.api, session_id)
     }
 
     fn rename(&self, session_id: &str, title: &str) -> Result<(), String> {
-        self.0.rename(session_id, title)
+        self.api.rename(session_id, title)
+    }
+
+    fn watch(&mut self, session_id: &str, wake: Wake) {
+        self.requests.watch(session_id, wake);
+    }
+
+    fn requests(&mut self) -> Vec<HookRequest> {
+        self.requests.take()
+    }
+
+    fn answer(&mut self, id: &str, answer: HookAnswer) {
+        self.requests.answer(id, answer);
     }
 }
 

@@ -1392,6 +1392,23 @@ fn hook_requests_left_when_the_turn_ends_are_cancelled() {
 }
 
 #[test]
+fn a_hook_request_the_agent_settled_is_withdrawn_without_an_answer() {
+    let (mut provider, mut snapshot, hook) = hooked();
+    hook.raise(HookRequest::Question {
+        id: "q1".into(),
+        questions: color_question(),
+    });
+    poll(&mut provider, &mut snapshot);
+    for id in ["q1", "q1", "unknown"] {
+        hook.raise(HookRequest::Withdrawn { id: id.into() });
+    }
+    poll(&mut provider, &mut snapshot);
+    assert!(snapshot.pending.is_empty());
+    assert!(hook.answers().is_empty());
+    assert!(respond(&mut provider, &mut snapshot, "hook-q1", &decided("deny")).is_err());
+}
+
+#[test]
 fn hooks_raise_nothing_outside_acp_unless_they_say_so() {
     let mut hooks = FixedId("msg");
     assert!(hooks.requests().is_empty());
