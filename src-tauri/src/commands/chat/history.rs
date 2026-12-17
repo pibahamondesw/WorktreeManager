@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager, Runtime, State};
 
-use super::super::agents::{Agents, ForkLaunch, ForkMethod, ForkRequest};
+use super::super::agents::{AgentAdapter, Agents, ForkLaunch, ForkMethod, ForkRequest};
 use super::{
     blocking, checkpoints, conversation_store, handoff_store, model, start_session, tabs, turns,
     ChatOwner, ChatRegistry, ChatStatus, Conversation, ConversationFork, ProviderOutput,
@@ -202,13 +202,14 @@ pub async fn chat_history<R: Runtime>(
             let fork_idle_compaction = super::idle_compaction::enabled_by(&app);
             let mut extra_dirs = folders[1..].to_vec();
             super::pastes::add_task_pastes_dir(&app, &task_id, &mut extra_dirs);
+            let fork_adapter = adapter.clone();
             let (new_session, conversation, new_id) = blocking(move || {
                 let ForkLaunch {
                     mut launch,
                     source: conversation,
                     conversation: new_id,
                     copied,
-                } = adapter.fork_launch(ForkRequest {
+                } = fork_adapter.fork_launch(ForkRequest {
                     cwd: &cwd,
                     extra_dirs: &extra_dirs,
                     fork_id: &fork_id,
@@ -217,43 +218,52 @@ pub async fn chat_history<R: Runtime>(
                     item_id: &item_id,
                     handoff: handoff.as_ref().map(|handoff| handoff.digest.as_str()),
                 })?;
-                let mut turns = turns::TurnTracker::new(
-                    checkpoints::Checkpoints::new(&app_data),
-                    folders,
-                    Some(new_id.clone()),
-                );
-                turns.carry(&conversation, &copied)?;
-                turns.copy_fork(&mut launch.history, Some(&conversation), |id| {
-                    previous_items
-                        .iter()
-                        .find(|prior| prior.id == id)
-                        .and_then(|prior| prior.checkpoint.clone())
-                })?;
-                let setup = SessionSetup {
-                    generation: fork_generation,
-                    turns,
-                    remember: fork_remember,
-                    notify: fork_notify,
-                    pending_resolution: None,
-                    questions: Some(super::questions::QuestionLog::new(&app_data)),
-                    idle_compaction: Some(fork_idle_compaction),
-                };
-                let session = start_session(&fork_owner, launch, handoff, setup)?;
-                let deadline = Instant::now() + history_timeout;
-                loop {
-                    match session.status() {
-                        ChatStatus::Idle => break,
-                        ChatStatus::Starting if Instant::now() < deadline => {
-                            thread::sleep(Duration::from_millis(20))
-                        }
-                        status => {
-                            session.terminate();
-                            return Err(format!("The fork could not start: {status:?}"));
+                let started = (|| {
+                    let mut turns = turns::TurnTracker::new(
+                        checkpoints::Checkpoints::new(&app_data),
+                        folders,
+                        Some(new_id.clone()),
+                    );
+                    turns.carry(&conversation, &copied)?;
+                    turns.copy_fork(&mut launch.history, Some(&conversation), |id| {
+                        previous_items
+                            .iter()
+                            .find(|prior| prior.id == id)
+                            .and_then(|prior| prior.checkpoint.clone())
+                    })?;
+                    let setup = SessionSetup {
+                        generation: fork_generation,
+                        turns,
+                        remember: fork_remember,
+                        notify: fork_notify,
+                        pending_resolution: None,
+                        questions: Some(super::questions::QuestionLog::new(&app_data)),
+                        idle_compaction: Some(fork_idle_compaction),
+                    };
+                    let session = start_session(&fork_owner, launch, handoff, setup)?;
+                    let deadline = Instant::now() + history_timeout;
+                    loop {
+                        match session.status() {
+                            ChatStatus::Idle => break,
+                            ChatStatus::Starting if Instant::now() < deadline => {
+                                thread::sleep(Duration::from_millis(20))
+                            }
+                            status => {
+                                session.terminate();
+                                return Err(format!("The fork could not start: {status:?}"));
+                            }
                         }
                     }
+                    session.shared.lock().unwrap().history_busy = true;
+                    Ok(session)
+                })();
+                match started {
+                    Ok(session) => Ok((session, conversation, new_id)),
+                    Err(error) => {
+                        let _ = fork_adapter.archive_session(&cwd, &new_id);
+                        Err(error)
+                    }
                 }
-                session.shared.lock().unwrap().history_busy = true;
-                Ok((session, conversation, new_id))
             })
             .await?;
             let fork_record = ConversationFork {
@@ -263,7 +273,11 @@ pub async fn chat_history<R: Runtime>(
             replacement = Some((new_id, new_session, fork_record));
         }
     }
-    let (backup, previous) = {
+    let unused_fork = replacement.as_ref().map(|(id, session, _)| {
+        let cwd = session.shared.lock().unwrap().turns.folders()[0].clone();
+        (cwd, id.clone())
+    });
+    let settled = (|| {
         let mut sessions = registry.sessions.lock().unwrap();
         let active = sessions
             .primary(&task_id, &slot)
@@ -345,7 +359,16 @@ pub async fn chat_history<R: Runtime>(
             }
             None
         };
-        (backup, previous)
+        Ok((backup, previous))
+    })();
+    let (backup, previous) = match settled {
+        Ok(settled) => settled,
+        Err(error) => {
+            if let Some((cwd, id)) = unused_fork {
+                discard_unused_fork(adapter, cwd, id).await;
+            }
+            return Err(error);
+        }
     };
     if let Some(previous) = previous {
         blocking(move || {
@@ -368,6 +391,12 @@ pub async fn chat_history<R: Runtime>(
         })?;
     }
     Ok(())
+}
+
+/// Best effort: the copy only clutters the agent's conversation list, so its cleanup never
+/// replaces the error that left it unused.
+async fn discard_unused_fork(adapter: Arc<dyn AgentAdapter>, cwd: String, id: String) {
+    let _ = blocking(move || adapter.archive_session(&cwd, &id)).await;
 }
 
 #[cfg(test)]
