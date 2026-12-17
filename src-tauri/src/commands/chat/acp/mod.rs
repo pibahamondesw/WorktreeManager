@@ -3,11 +3,13 @@
 //! Nothing here is specific to one agent; adapters add what ACP lacks through `AcpHooks`.
 
 mod config;
+mod permissions;
 #[cfg(test)]
 mod tests;
 mod transcript;
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 
 use serde_json::{json, Value};
@@ -17,6 +19,7 @@ use super::preferences::ModelSelection;
 use super::sent_images;
 use crate::commands::agents::permission::PendingDefault;
 use config::AgentConfig;
+use permissions::{Ask, Asked, Asker};
 pub use transcript::replayed_items;
 use transcript::Transcript;
 
@@ -30,6 +33,41 @@ pub trait AcpHooks: Send {
     /// `session_id`, for agents that only send it when they replay a conversation. Without it a
     /// resumed conversation cannot rewind to the messages sent before it was resumed.
     fn last_user_message_id(&self, session_id: &str) -> Option<String>;
+    /// Starts watching `session_id` for requests the agent raises outside ACP, such as approvals
+    /// its subagents ask for; `wake` tells the provider to collect them with `requests`.
+    fn watch(&mut self, _session_id: &str, _wake: Wake) {}
+    fn requests(&mut self) -> Vec<HookRequest> {
+        Vec::new()
+    }
+    /// Answers a request from `requests`. Called with the session locked, so it must not block.
+    fn answer(&mut self, _id: &str, _answer: HookAnswer) {}
+}
+
+/// Asks the provider to collect its hooks' requests, from any thread.
+#[derive(Clone)]
+pub struct Wake(Sender<()>);
+
+impl Wake {
+    pub fn wake(&self) {
+        let _ = self.0.send(());
+    }
+}
+
+pub enum HookRequest {
+    /// `request` has the shape of ACP `session/request_permission` params.
+    Permission { id: String, request: Value },
+    Question {
+        id: String,
+        questions: Vec<Question>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum HookAnswer {
+    /// The option the user picked; `None` when the request was cancelled.
+    Permission(Option<String>),
+    /// Answers keyed by question id; `None` when the user declined.
+    Question(Option<HashMap<String, Vec<String>>>),
 }
 
 enum Call {
@@ -47,7 +85,31 @@ struct Turn {
 
 struct Queued {
     item: ChatItem,
-    prompt: Vec<Value>,
+    text: String,
+    images: Vec<ChatImage>,
+    context: Vec<String>,
+    held: bool,
+}
+
+impl Queued {
+    fn steered(&self) -> bool {
+        self.item.status.as_deref() == Some(STEERED)
+    }
+
+    /// Context first, then the text and images; a steer that cut the previous turn also tells
+    /// the agent, right before the text, to check what the cut left behind. A replay folds the
+    /// note and the text into one message, after the context's rows.
+    fn prompt(&self, after_steer: bool) -> Vec<Value> {
+        let steer = (after_steer && self.steered() && !self.text.starts_with('/'))
+            .then(|| STEER_CONTEXT.to_string());
+        let text = |text: &String| json!({ "type": "text", "text": text });
+        let mut prompt: Vec<Value> = self.context.iter().chain(&steer).map(text).collect();
+        prompt.push(text(&self.text));
+        prompt.extend(self.images.iter().map(
+            |image| json!({ "type": "image", "mimeType": image.media_type, "data": image.data }),
+        ));
+        prompt
+    }
 }
 
 #[derive(Default)]
@@ -62,6 +124,8 @@ pub struct AcpProvider {
     resume: Option<String>,
     pinned: bool,
     hooks: Option<Box<dyn AcpHooks>>,
+    wake: Option<Wake>,
+    signals: Option<Receiver<()>>,
     next_id: u64,
     calls: HashMap<u64, Call>,
     capabilities: AgentCapabilities,
@@ -70,6 +134,8 @@ pub struct AcpProvider {
     replaying: bool,
     transcript: Transcript,
     busy: bool,
+    interrupting: bool,
+    asked: HashMap<String, Asked>,
     queued: VecDeque<Queued>,
     context: Vec<String>,
     config: AgentConfig,
@@ -86,6 +152,8 @@ impl AcpProvider {
             resume,
             pinned: false,
             hooks: None,
+            wake: None,
+            signals: None,
             next_id: 0,
             calls: HashMap::new(),
             capabilities: AgentCapabilities::default(),
@@ -93,6 +161,8 @@ impl AcpProvider {
             replaying: false,
             transcript: Transcript::default(),
             busy: false,
+            interrupting: false,
+            asked: HashMap::new(),
             queued: VecDeque::new(),
             context: Vec::new(),
             config: AgentConfig::default(),
@@ -116,7 +186,10 @@ impl AcpProvider {
     }
 
     pub fn with_hooks(mut self, hooks: Box<dyn AcpHooks>) -> Self {
+        let (sender, signals) = mpsc::channel();
         self.hooks = Some(hooks);
+        self.wake = Some(Wake(sender));
+        self.signals = Some(signals);
         self
     }
 
@@ -169,6 +242,11 @@ impl AcpProvider {
             self.session_id = Some(id.to_string());
         }
         out.conversation = self.session_id.clone();
+        if let (Some(hooks), Some(wake), Some(session)) =
+            (&mut self.hooks, &self.wake, &self.session_id)
+        {
+            hooks.watch(session, wake.clone());
+        }
         if std::mem::take(&mut self.replaying) {
             self.transcript.close();
             out.event(ChatEvent::Items {
@@ -245,22 +323,127 @@ impl AcpProvider {
         out.controls(&self.controls);
     }
 
-    fn begin_turn(&mut self, item: ChatItem, prompt: Vec<Value>, out: &mut ProviderOutput) {
-        let params = json!({ "sessionId": self.session_id, "prompt": prompt });
+    fn begin_turn(&mut self, message: Queued, after_steer: bool, out: &mut ProviderOutput) {
+        let params = json!({ "sessionId": self.session_id, "prompt": message.prompt(after_steer) });
         let turn = Turn {
-            item: item.id.clone(),
+            item: message.item.id.clone(),
             started: Instant::now(),
         };
         self.call(out, Call::Prompt(turn), "session/prompt", params);
         self.busy = true;
         self.transcript.clear();
-        out.upsert(item);
+        out.upsert(message.item);
         out.starts_turn = true;
         out.status(ChatStatus::Busy);
     }
 
+    /// The next message not held for editing starts the following turn; a steer still queued
+    /// cuts that turn in turn.
+    fn begin_next_turn(&mut self, interrupted: bool, out: &mut ProviderOutput) {
+        self.interrupting = false;
+        let Some(mut next) = self
+            .queued
+            .iter()
+            .position(|queued| !queued.held)
+            .and_then(|index| self.queued.remove(index))
+        else {
+            out.status(ChatStatus::Idle);
+            return;
+        };
+        out.event(ChatEvent::Remove {
+            id: next.item.id.clone(),
+        });
+        if !next.steered() {
+            next.item.status = None;
+        }
+        self.begin_turn(next, interrupted, out);
+        if self.queued.iter().any(Queued::steered) {
+            self.request_interrupt(out);
+        }
+    }
+
+    /// Cancels the running turn once; ACP has the client cancel the requests still pending.
+    fn request_interrupt(&mut self, out: &mut ProviderOutput) {
+        if !self.busy || self.interrupting {
+            return;
+        }
+        self.interrupting = true;
+        out.write(json!({
+            "jsonrpc": "2.0",
+            "method": "session/cancel",
+            "params": { "sessionId": self.session_id },
+        }));
+        self.cancel_asked(out);
+    }
+
+    fn cancel_asked(&mut self, out: &mut ProviderOutput) {
+        for (id, asked) in std::mem::take(&mut self.asked) {
+            let answer = asked.cancelled();
+            self.answer(asked.from, answer, out);
+            out.event(ChatEvent::Resolved { id });
+        }
+    }
+
+    /// Runs the message after the steers already waiting, once the agent confirms it stopped.
+    fn queue_steer(&mut self, mut message: Queued, out: &mut ProviderOutput) {
+        message.item.status = Some(STEERED.into());
+        out.upsert(message.item.clone());
+        let position = self
+            .queued
+            .iter()
+            .position(|queued| !queued.steered())
+            .unwrap_or(self.queued.len());
+        self.queued.insert(position, message);
+        self.request_interrupt(out);
+    }
+
+    fn queued_index(&self, item_id: &str) -> Result<usize, String> {
+        self.queued
+            .iter()
+            .position(|queued| queued.item.id == item_id && !queued.steered())
+            .ok_or_else(|| "That message is no longer queued".into())
+    }
+
+    fn take_queued(&mut self, item_id: &str) -> Result<Queued, String> {
+        let index = self.queued_index(item_id)?;
+        Ok(self.queued.remove(index).unwrap())
+    }
+
+    /// A request that arrives while the turn is being cancelled is cancelled at once, so the
+    /// user cannot approve what runs after they stopped it.
+    fn ask(
+        &mut self,
+        from: Asker,
+        (request, ask): (PendingRequest, Ask),
+        out: &mut ProviderOutput,
+    ) {
+        let asked = Asked { from, ask };
+        if self.interrupting {
+            let answer = asked.cancelled();
+            self.answer(asked.from, answer, out);
+            return;
+        }
+        let id = asked.from.key();
+        self.asked.insert(id.clone(), asked);
+        out.event(ChatEvent::Pending {
+            request: PendingRequest { id, ..request },
+        });
+    }
+
+    fn answer(&mut self, from: Asker, answer: HookAnswer, out: &mut ProviderOutput) {
+        match from {
+            Asker::Agent(id) => out.write(permissions::agent_reply(id, answer)),
+            Asker::Hook(id) => {
+                if let Some(hooks) = &mut self.hooks {
+                    hooks.answer(&id, answer);
+                }
+            }
+        }
+    }
+
     fn end_turn(&mut self, turn: Turn, message: &Value, out: &mut ProviderOutput) {
         self.busy = false;
+        self.cancel_asked(out);
         out.events.extend(self.transcript.close());
         let result = &message["result"];
         match (
@@ -287,19 +470,7 @@ impl AcpProvider {
         let duration_ms = turn.started.elapsed().as_millis() as u64;
         out.upsert(ChatItem::turn_summary(Some(duration_ms), None).unwrap());
         out.completes_turn = true;
-        match self.queued.pop_front() {
-            Some(next) => {
-                out.event(ChatEvent::Remove {
-                    id: next.item.id.clone(),
-                });
-                let item = ChatItem {
-                    status: None,
-                    ..next.item
-                };
-                self.begin_turn(item, next.prompt, out);
-            }
-            None => out.status(ChatStatus::Idle),
-        }
+        self.begin_next_turn(out.interrupted, out);
     }
 
     /// A turn that stored no message, like a cancelled one, leaves the hook naming an earlier
@@ -392,17 +563,12 @@ impl AcpProvider {
     }
 
     fn user_message(&mut self, text: &str, images: &[ChatImage]) -> Result<Queued, String> {
+        if self.session_id.is_none() || self.replaying {
+            return Err(NOT_READY.into());
+        }
         if !images.is_empty() && !self.capabilities.images {
             return Err("This agent does not accept images".into());
         }
-        let mut prompt: Vec<Value> = std::mem::take(&mut self.context)
-            .into_iter()
-            .map(|context| json!({ "type": "text", "text": context }))
-            .collect();
-        prompt.push(json!({ "type": "text", "text": text }));
-        prompt.extend(images.iter().map(
-            |image| json!({ "type": "image", "mimeType": image.media_type, "data": image.data }),
-        ));
         let saved = sent_images::store_all(images);
         let id = uuid::Uuid::new_v4().to_string();
         let item = ChatItem::new(
@@ -411,7 +577,13 @@ impl AcpProvider {
             user_display_text(text, images.len() - saved.len()),
         )
         .with_images(&saved);
-        Ok(Queued { item, prompt })
+        Ok(Queued {
+            item,
+            text: text.to_string(),
+            images: images.to_vec(),
+            context: std::mem::take(&mut self.context),
+            held: false,
+        })
     }
 }
 
@@ -435,6 +607,10 @@ impl ChatProvider for AcpProvider {
                     self.handle_update(&message["params"]["update"], out);
                 }
             }
+            (_, Some("session/request_permission")) if !message["id"].is_null() => {
+                let asker = Asker::Agent(message["id"].clone());
+                self.ask(asker, permissions::permission(&message["params"]), out);
+            }
             (_, Some(_)) if !message["id"].is_null() => out.write(json!({
                 "jsonrpc": "2.0",
                 "id": message["id"],
@@ -455,38 +631,91 @@ impl ChatProvider for AcpProvider {
         images: &[ChatImage],
         out: &mut ProviderOutput,
     ) -> Result<(), String> {
-        if self.session_id.is_none() || self.replaying {
-            return Err(NOT_READY.into());
-        }
         let message = self.user_message(text, images)?;
         if self.busy {
             out.upsert(message.item.clone().with_status(QUEUED));
             self.queued.push_back(message);
         } else {
-            self.begin_turn(message.item, message.prompt, out);
+            self.begin_turn(message, false, out);
         }
+        Ok(())
+    }
+
+    /// ACP cannot add to a running turn: it is cancelled and the message runs once the agent
+    /// confirms the turn ended.
+    fn steer(&mut self, text: &str, out: &mut ProviderOutput) -> Result<(), String> {
+        let message = self.user_message(text, &[])?;
+        if self.busy {
+            self.queue_steer(message, out);
+        } else {
+            self.begin_turn(message, false, out);
+        }
+        Ok(())
+    }
+
+    fn steer_queued(&mut self, item_id: &str, out: &mut ProviderOutput) -> Result<(), String> {
+        let message = self.take_queued(item_id)?;
+        self.queue_steer(message, out);
         Ok(())
     }
 
     fn unqueue(&mut self, item_id: &str, out: &mut ProviderOutput) -> Result<(), String> {
-        let index = self
-            .queued
-            .iter()
-            .position(|queued| queued.item.id == item_id)
-            .ok_or("That message is no longer queued")?;
-        self.queued.remove(index);
+        let removed = self.take_queued(item_id)?;
+        self.context.splice(0..0, removed.context);
         out.event(ChatEvent::Remove { id: item_id.into() });
         Ok(())
     }
 
-    fn interrupt(&mut self, out: &mut ProviderOutput) {
-        if self.busy {
-            out.write(json!({
-                "jsonrpc": "2.0",
-                "method": "session/cancel",
-                "params": { "sessionId": self.session_id },
-            }));
+    fn hold_queued(&mut self, item_id: &str, _out: &mut ProviderOutput) -> Result<String, String> {
+        let index = self.queued_index(item_id)?;
+        let message = &mut self.queued[index];
+        message.held = true;
+        Ok(message.text.clone())
+    }
+
+    fn release_queued(
+        &mut self,
+        item_id: &str,
+        edit: &QueuedEdit,
+        out: &mut ProviderOutput,
+    ) -> Result<(), String> {
+        let index = self.queued_index(item_id)?;
+        let message = &mut self.queued[index];
+        message.held = false;
+        if let Some(text) = &edit.text {
+            message.text = text.clone();
+            let unsaved = message.images.len() - message.item.images.len();
+            message.item.text = user_display_text(text, unsaved);
+            out.upsert(message.item.clone().with_status(QUEUED));
         }
+        if !self.busy {
+            self.begin_next_turn(false, out);
+        } else if edit.steer {
+            self.steer_queued(item_id, out)?;
+        }
+        Ok(())
+    }
+
+    fn interrupt(&mut self, out: &mut ProviderOutput) {
+        self.request_interrupt(out);
+    }
+
+    fn poll(&mut self, out: &mut ProviderOutput) {
+        let requests = match &mut self.hooks {
+            Some(hooks) => hooks.requests(),
+            None => Vec::new(),
+        };
+        for request in requests {
+            let (id, asked) = match request {
+                HookRequest::Permission { id, request } => (id, permissions::permission(&request)),
+                HookRequest::Question { id, questions } => (id, permissions::question(questions)),
+            };
+            self.ask(Asker::Hook(id), asked, out);
+        }
+    }
+
+    fn side_channel(&mut self) -> Option<Receiver<()>> {
+        self.signals.take()
     }
 
     fn add_context(&mut self, context: String) {
@@ -517,16 +746,33 @@ impl ChatProvider for AcpProvider {
 
     fn respond(
         &mut self,
-        _: &str,
-        _: &ChatResponse,
+        request_id: &str,
+        response: &ChatResponse,
         _: &ChatSnapshot,
-        _: &mut ProviderOutput,
+        out: &mut ProviderOutput,
     ) -> Result<(), String> {
-        Err("That request is no longer pending".into())
+        let asked = self
+            .asked
+            .remove(request_id)
+            .ok_or("That request is no longer pending")?;
+        let answer = asked.answer(response);
+        self.answer(asked.from, answer, out);
+        out.event(ChatEvent::Resolved {
+            id: request_id.to_string(),
+        });
+        Ok(())
     }
 
-    fn unattended_response(&self, _: PendingDefault) -> ChatResponse {
-        ChatResponse::default()
+    /// Fails closed: an agent without an equivalent option gets a rejection.
+    fn unattended_response(&self, default: PendingDefault) -> ChatResponse {
+        let decision = match default {
+            PendingDefault::Allow => permissions::ALLOW,
+            PendingDefault::Deny => permissions::DENY,
+        };
+        ChatResponse {
+            decision: Some(decision.into()),
+            ..Default::default()
+        }
     }
 }
 

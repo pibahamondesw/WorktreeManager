@@ -53,6 +53,21 @@ for line in sys.stdin:
         state["turns"] += 1
         turn = state["turns"]
         text = " ".join(block["text"] for block in params["prompt"] if block["type"] == "text")
+        if text in ("ask", "wait"):
+            state["waiting"] = request_id
+        if text == "ask":
+            emit({"id": 900 + turn, "method": "session/request_permission", "params": {
+                "sessionId": SESSION,
+                "toolCall": {"toolCallId": f"call_{turn}", "title": "rm -rf build", "kind": "execute",
+                             "status": "pending", "rawInput": {"command": "rm -rf build"}},
+                "options": [{"optionId": "once", "kind": "allow_once", "name": "Allow once"},
+                            {"optionId": "always", "kind": "allow_always", "name": "Always allow"},
+                            {"optionId": "reject", "kind": "reject_once", "name": "Reject"}]}})
+            continue
+        if text == "wait":
+            update({"sessionUpdate": "agent_message_chunk", "messageId": f"msg_agent_{turn + 1}",
+                    "content": {"type": "text", "text": "waiting"}})
+            continue
         update({"sessionUpdate": "tool_call", "toolCallId": f"call_{turn}", "title": "ls",
                 "kind": "execute", "status": "pending", "rawInput": {"command": "ls"}})
         update({"sessionUpdate": "tool_call_update", "toolCallId": f"call_{turn}", "status": "completed",
@@ -61,5 +76,12 @@ for line in sys.stdin:
                 "content": {"type": "text", "text": f"{state['model']} {state['mode']}: {text}"}})
         update({"sessionUpdate": "usage_update", "used": 100 * turn, "size": 1000})
         emit({"id": request_id, "result": {"stopReason": "end_turn"}})
+    elif method == "session/cancel" and "waiting" in state:
+        emit({"id": state.pop("waiting"), "result": {"stopReason": "cancelled"}})
+    elif method is None and "waiting" in state:
+        outcome = message["result"]["outcome"]
+        update({"sessionUpdate": "agent_message_chunk", "messageId": "msg_permission",
+                "content": {"type": "text", "text": "permission: " + outcome.get("optionId", outcome["outcome"])}})
+        emit({"id": state.pop("waiting"), "result": {"stopReason": "end_turn"}})
     elif request_id is not None:
         emit({"id": request_id, "error": {"code": -32601, "message": "unknown method"}})

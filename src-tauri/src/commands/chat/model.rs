@@ -857,6 +857,11 @@ pub const INTERRUPTED_NOTICE: &str = "Interrupted";
 pub const QUEUED: &str = "queued";
 /// A user message that redirected the turn in progress.
 pub const STEERED: &str = "steered";
+/// Leads a message that steered a turn; transcripts hide it since it starts with `<`.
+pub const STEER_TAG: &str = "<steer>";
+pub const STEER_CONTEXT: &str = "<steer>The user interrupted your previous turn to send the \
+message below. A tool may have been cut off midway: check the current state of the work first, \
+then resume it following the message.</steer>";
 
 /// How the user ended the edit of a queued message; no `text` keeps it unchanged.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -961,6 +966,12 @@ pub trait ChatProvider: Send {
     ) -> Result<(), String>;
     /// The answer that resolves a request no one answered in time with `default`.
     fn unattended_response(&self, default: PendingDefault) -> ChatResponse;
+    /// Signals that the agent raised something outside its stdio stream, such as an approval a
+    /// subagent asks for; the session then calls `poll`. Taken once, when the session starts.
+    fn side_channel(&mut self) -> Option<std::sync::mpsc::Receiver<()>> {
+        None
+    }
+    fn poll(&mut self, _out: &mut ProviderOutput) {}
 }
 
 #[cfg(test)]
