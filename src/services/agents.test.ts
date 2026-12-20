@@ -79,6 +79,14 @@ describe("agent catalog", () => {
     );
   });
 
+  it("draws OpenCode in its own color and mark, without alert hooks", async () => {
+    const { OpenCodeLogo } = await import("../components/ui/agentLogos");
+    const opencode = agents.agentPresentation("opencode");
+    expect(opencode.tone.text).toBe("text-agent-opencode");
+    expect(opencode.icon).toBe(OpenCodeLogo);
+    expect(opencode.alertHooksConfig).toBeUndefined();
+  });
+
   it("offers alert hooks only for agents that have a hooks config", () => {
     const replay = { ...AGENT_CATALOG[0], id: "replay", label: "Replay" };
     expect(agents.alertHookAgents([...AGENT_CATALOG, replay])).toEqual(AGENT_CATALOG);

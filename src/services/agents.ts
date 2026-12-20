@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { AgentId } from "../types";
-import { AgentGlyph, ClaudeLogo, OpenAILogo } from "../components/ui/agentLogos";
+import { AgentGlyph, ClaudeLogo, OpenAILogo, OpenCodeLogo } from "../components/ui/agentLogos";
 
 type ForkMethod = "inSession" | "relaunch";
 
@@ -75,6 +75,14 @@ const PRESENTATION: Record<AgentId, AgentPresentation> = {
       chip: "bg-agent-codex/15 text-agent-codex hover:bg-agent-codex/25",
       focus: "focus-within:border-agent-codex",
       text: "text-agent-codex",
+    },
+  },
+  opencode: {
+    icon: OpenCodeLogo,
+    tone: {
+      chip: "bg-agent-opencode/15 text-agent-opencode hover:bg-agent-opencode/25",
+      focus: "focus-within:border-agent-opencode",
+      text: "text-agent-opencode",
     },
   },
 };

@@ -19,6 +19,7 @@
   --color-danger-hover: #dc2626;
   --color-agent-claude: #d97757;
   --color-agent-codex: #5b8def;
+  --color-agent-opencode: #3eb5a4;
 
   --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-exit: cubic-bezier(0.4, 0, 1, 1);
