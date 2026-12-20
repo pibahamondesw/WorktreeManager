@@ -19,8 +19,14 @@ export interface WorktreeLifecycle {
     basePaths: string[],
     ownedPaths: string[]
   ): Promise<WorktreeValidation>;
-  /** A new branch starts from `base` when given, otherwise from the default branch. */
-  addWorktree(member: TaskMember, base?: string): Promise<{ warning: string | null }>;
+  /**
+   * A new branch starts from `base` when given, otherwise from the default branch.
+   * `fromDefaultBranch` is true only for a new branch started from the default branch.
+   */
+  addWorktree(
+    member: TaskMember,
+    base?: string
+  ): Promise<{ warning: string | null; fromDefaultBranch: boolean }>;
   readScripts(worktreePath: string): Promise<ResolvedScripts>;
   /** Copies `paths` plus the `.worktreeinclude` selection, or `fallbackPaths` without one. */
   copyLocalConfigs(member: TaskMember, paths: string[], fallbackPaths: string[]): Promise<void>;

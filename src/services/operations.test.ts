@@ -803,6 +803,9 @@ describe("shared operations", () => {
   });
 });
 
+const waitingStep = (taskId: string) =>
+  getTaskSetup(taskId)?.repos[0].steps.find((step) => step.status === "waiting");
+
 describe("repository scripts", () => {
   const declared = (overrides: Partial<ResolvedScripts>): ResolvedScripts => ({
     ...noScripts,
@@ -817,7 +820,8 @@ describe("repository scripts", () => {
     return result;
   }
 
-  it("runs repository setup automatically instead of detected steps and passes context as env", async () => {
+  it("runs approved repository setup instead of detected steps and passes context as env", async () => {
+    vi.mocked(loadScriptApprovals).mockResolvedValue({ "/repos/api": ["setup-hash"] });
     const { operations, lifecycle } = scripted(
       declared({ setup: "pnpm install", setupHash: "setup-hash" })
     );
@@ -855,32 +859,158 @@ describe("repository scripts", () => {
   });
 
   it.each(["worktreemanager", "conductor", "superset", "cursor"] as const)(
-    "runs new and changed %s setup scripts without approval",
+    "waits for approval of new and changed %s setup scripts",
     async (source) => {
       const { operations, lifecycle } = scripted(
         declared({ source, setup: "make setup", setupHash: "setup-hash" })
       );
       const result = await operations.createTask(input);
-      expect(lifecycle.scriptRuns).toHaveLength(1);
-      expect(result.setup?.[0].steps).toContainEqual({ stage: "script", status: "completed" });
-      expect(result.warnings).toEqual([]);
-      expect(getTaskSetup(result.data.id)?.repos[0].source).toBe(source);
+      const taskId = result.data.id;
+      expect(lifecycle.scriptRuns).toEqual([]);
+      expect(lifecycle.targets("runDetectedSetup")).toEqual([webPath]);
+      expect(result.setup?.[0].steps).toContainEqual({ stage: "script", status: "waiting" });
+      expect(result.warnings).toEqual([
+        expect.objectContaining({ stage: "script", repoId: "api" }),
+      ]);
+      const repoSetup = getTaskSetup(taskId)?.repos[0];
+      expect(repoSetup?.source).toBe(source);
+      expect(waitingStep(taskId)).toMatchObject({ stage: "script", message: "make setup" });
+
+      const retried = await operations.rerunRepoSetup(taskId, "api");
+      expect(retried.data.steps).toEqual([{ stage: "script", status: "waiting" }]);
+      expect(lifecycle.scriptRuns).toEqual([]);
+
+      const approved = await operations.rerunRepoSetup(taskId, "api", "approve");
+      expect(persist).toHaveBeenCalledWith([["scriptApprovals", { "/repos/api": ["setup-hash"] }]]);
+      expect(approved.data.steps).toEqual([{ stage: "script", status: "completed" }]);
+      expect(getTaskSetup(taskId)).toMatchObject({ active: false, warnings: [] });
 
       lifecycle.scripts.set(
         "/repos/api",
         declared({ source, setup: "make new-setup", setupHash: "changed-hash" })
       );
-      const rerun = await operations.rerunRepoSetup(result.data.id, "api");
-      expect(lifecycle.scriptRuns.map((run) => run.script)).toEqual([
-        "make setup",
-        "make new-setup",
-      ]);
-      expect(loadScriptApprovals).not.toHaveBeenCalled();
-      expect(persist).not.toHaveBeenCalled();
-      expect(rerun.data.steps).toEqual([{ stage: "script", status: "completed" }]);
-      expect(getTaskSetup(result.data.id)).toMatchObject({ active: false, warnings: [] });
+      const changed = await operations.rerunRepoSetup(taskId, "api");
+      expect(changed.data.steps).toEqual([{ stage: "script", status: "waiting" }]);
+      expect(lifecycle.scriptRuns.map((run) => run.script)).toEqual(["make setup"]);
     }
   );
+
+  it("waits for confirmation before detected setup on checkouts not started from the default branch", async () => {
+    const { operations, lifecycle } = fixture();
+    lifecycle.detectedApprovalHash = "detected-hash";
+    lifecycle.existingBranches.add(input.branchName);
+    const result = await operations.createTask(input);
+    expect(lifecycle.targets("prepareDetectedSetup")).toEqual([apiPath, webPath]);
+    expect(lifecycle.targets("runDetectedSetup")).toEqual([]);
+    expect(
+      getTaskSetup(result.data.id)?.repos[0].steps.find((step) => step.stage === "detected")
+    ).toMatchObject({ status: "waiting", message: "# Installing Node dependencies\ninstall node" });
+    expect(result.setup?.map((repo) => repo.steps.at(-1))).toEqual([
+      { stage: "detected", status: "waiting" },
+      { stage: "detected", status: "waiting" },
+    ]);
+    expect(result.warnings.map((warning) => warning.stage)).toEqual(["detected", "detected"]);
+
+    const retried = await operations.rerunRepoSetup(result.data.id, "api");
+    expect(retried.data.steps).toEqual([{ stage: "detected", status: "waiting" }]);
+    const confirmed = await operations.rerunRepoSetup(result.data.id, "api", "approve-detected");
+    expect(lifecycle.targets("runDetectedSetup")).toEqual([apiPath]);
+    expect(confirmed.data.steps.map((step) => step.stage)).toEqual(["doppler", "node", "python"]);
+  });
+
+  it("runs setup that would run nothing without review on any checkout", async () => {
+    const { operations, lifecycle } = fixture();
+    lifecycle.detectedApprovalHash = null;
+    lifecycle.existingBranches.add(input.branchName);
+    const result = await operations.createTask(input);
+    expect(lifecycle.targets("runDetectedSetup")).toEqual([apiPath, webPath]);
+    expect(result.warnings).toEqual([]);
+  });
+
+  it("keeps detected setup waiting when chosen instead of a script on another branch", async () => {
+    vi.mocked(loadScriptApprovals).mockResolvedValue({ "/repos/api": ["detected-hash"] });
+    const { operations, lifecycle } = scripted(
+      declared({ setup: "make setup", setupHash: "setup-hash" })
+    );
+    lifecycle.detectedApprovalHash = "detected-hash";
+    lifecycle.existingBranches.add(input.branchName);
+    const result = await operations.createTask(input);
+    const detected = await operations.rerunRepoSetup(result.data.id, "api", "detected");
+    expect(detected.data.steps).toEqual([{ stage: "detected", status: "waiting" }]);
+    expect(lifecycle.targets("runDetectedSetup")).toEqual([]);
+  });
+
+  it("approves only the content its waiting step showed", async () => {
+    const { operations, lifecycle } = scripted(
+      declared({ setup: "make setup", setupHash: "setup-hash" })
+    );
+    const result = await operations.createTask(input);
+    lifecycle.scripts.set("/repos/api", declared({ setup: "make other", setupHash: "other-hash" }));
+    const stale = await operations.rerunRepoSetup(result.data.id, "api", "approve");
+    expect(stale.data.steps).toEqual([{ stage: "script", status: "waiting" }]);
+    expect(waitingStep(result.data.id)).toMatchObject({ message: "make other" });
+    expect(persist).not.toHaveBeenCalled();
+
+    await operations.rerunRepoSetup(result.data.id, "api", "approve");
+    expect(lifecycle.scriptRuns.map((run) => run.script)).toEqual(["make other"]);
+  });
+
+  it("rejects a second approval while the first one is starting", async () => {
+    const { operations } = scripted(declared({ setup: "make setup", setupHash: "setup-hash" }));
+    const result = await operations.createTask(input);
+    const first = operations.rerunRepoSetup(result.data.id, "api", "approve");
+    await expect(operations.rerunRepoSetup(result.data.id, "api", "approve")).rejects.toMatchObject(
+      { code: "setup_active" }
+    );
+    await first;
+  });
+
+  it("waits for review of an approved setup script on a checkout not started from the default branch", async () => {
+    vi.mocked(loadScriptApprovals).mockResolvedValue({ "/repos/api": ["setup-hash"] });
+    const { operations, lifecycle } = scripted(
+      declared({ setup: "make setup", setupHash: "setup-hash" })
+    );
+    lifecycle.existingBranches.add(input.branchName);
+    const result = await operations.createTask(input);
+    expect(lifecycle.scriptRuns).toEqual([]);
+    expect(waitingStep(result.data.id)).toMatchObject({ stage: "script", message: "make setup" });
+
+    const approved = await operations.rerunRepoSetup(result.data.id, "api", "approve");
+    expect(approved.data.steps).toEqual([{ stage: "script", status: "completed" }]);
+    expect(lifecycle.scriptRuns.map((run) => run.script)).toEqual(["make setup"]);
+  });
+
+  it("asks once per repository to approve the commands of detected setup", async () => {
+    const { operations, lifecycle } = fixture();
+    lifecycle.detectedApprovalHash = "detected-hash";
+    const first = await operations.createTask(input);
+    expect(lifecycle.targets("runDetectedSetup")).toEqual([]);
+    expect(first.warnings.map((warning) => warning.stage)).toEqual(["detected", "detected"]);
+    expect(
+      getTaskSetup(first.data.id)?.repos[0].steps.find((step) => step.stage === "detected")
+    ).toMatchObject({ status: "waiting", message: "# Installing Node dependencies\ninstall node" });
+
+    const retried = await operations.rerunRepoSetup(first.data.id, "api");
+    expect(retried.data.steps).toEqual([{ stage: "detected", status: "waiting" }]);
+    const approved = await operations.rerunRepoSetup(first.data.id, "api", "approve-detected");
+    expect(persist).toHaveBeenCalledWith([
+      ["scriptApprovals", { "/repos/api": ["detected-hash"] }],
+    ]);
+    expect(approved.data.steps.map((step) => step.stage)).toEqual(["doppler", "node", "python"]);
+
+    const second = await operations.createTask({ ...input, branchName: "pedro/wor-81" });
+    expect(lifecycle.targets("runDetectedSetup")).toEqual([apiPath, "/wt/api/pedro/wor-81"]);
+    expect(second.setup?.[1].steps.at(-1)).toEqual({ stage: "detected", status: "waiting" });
+  });
+
+  it("waits for confirmation before detected setup on a new branch from an explicit base", async () => {
+    const { operations, lifecycle } = fixture();
+    lifecycle.detectedApprovalHash = "detected-hash";
+    vi.mocked(loadScriptApprovals).mockResolvedValue({ "/repos/web": ["detected-hash"] });
+    const result = await operations.createTask({ ...input, baseRefs: { api: "origin/feature" } });
+    expect(lifecycle.targets("runDetectedSetup")).toEqual([webPath]);
+    expect(result.setup?.[0].steps.at(-1)).toEqual({ stage: "detected", status: "waiting" });
+  });
 
   it("prefers the app override over repository setup", async () => {
     const { operations, lifecycle } = scripted(
@@ -903,7 +1033,7 @@ describe("repository scripts", () => {
     );
     const created = (await operations.createTask(input)).data;
     const rerun = await operations.rerunRepoSetup(created.id, "api", "detected");
-    expect(lifecycle.scriptRuns).toHaveLength(1);
+    expect(lifecycle.scriptRuns).toEqual([]);
     expect(rerun.data.steps.map((step) => step.stage)).toEqual(["doppler", "node", "python"]);
   });
 

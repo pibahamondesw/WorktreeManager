@@ -23,6 +23,8 @@ export class MemoryWorktreeLifecycle implements WorktreeLifecycle {
   readonly worktrees = new Map<string, TaskMember>();
   /** The base each worktree's branch was asked to start from, by worktree path. */
   readonly bases = new Map<string, string>();
+  /** Branch names that already exist, so a worktree checks them out instead of starting one. */
+  readonly existingBranches = new Set<string>();
   readonly copiedConfigs = new Map<string, string[]>();
   /** `.worktreeinclude` selections by repository path. */
   readonly includes = new Map<string, string[]>();
@@ -34,6 +36,8 @@ export class MemoryWorktreeLifecycle implements WorktreeLifecycle {
   readonly failingCleanups: string[] = [];
   readonly calls: { step: Step; target: string }[] = [];
   detectedSteps: (worktreePath: string) => DetectedStep[] = () => [];
+  /** Approval key of every detected plan; null plans run without approval. */
+  detectedApprovalHash: string | null = null;
   exitCode: (run: TaskScriptRun) => number | null = () => 0;
   private failures = new Map<Step, Target>();
   private holds = new Map<Step, { when: Target; released: Promise<void> }>();
@@ -101,7 +105,10 @@ export class MemoryWorktreeLifecycle implements WorktreeLifecycle {
     await this.enter("addWorktree", member.path);
     this.worktrees.set(member.path, member);
     if (base) this.bases.set(member.path, base);
-    return { warning: null };
+    return {
+      warning: null,
+      fromDefaultBranch: !base && !this.existingBranches.has(member.branchName),
+    };
   }
 
   async readScripts(worktreePath: string) {
@@ -128,7 +135,9 @@ export class MemoryWorktreeLifecycle implements WorktreeLifecycle {
       steps: this.detectedSteps(worktreePath).map((step) => ({
         stage: step.stage,
         status: "pending",
+        commands: step.status === "skipped" ? undefined : [`install ${step.stage}`],
       })),
+      approvalHash: this.detectedApprovalHash,
     };
   }
 
