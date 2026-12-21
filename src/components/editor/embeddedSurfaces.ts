@@ -8,7 +8,6 @@ import {
   EmbeddedSurfaceKind,
   onEditorSession,
 } from "../../services/codeEditor";
-import { onOpenCodeSession, openCodeClose, openCodeOpen } from "../../services/opencode";
 import { EditorInstallation } from "./EditorInstallation";
 
 interface EmbeddedTask {
@@ -54,14 +53,5 @@ export const embeddedSurfaces = {
       needed: vsCodeNeedsInstall,
       Setup: EditorInstallation,
     },
-  },
-  opencode: {
-    kind: "opencode",
-    name: "OpenCode",
-    testId: "opencode-pane",
-    restartLabel: "Restart OpenCode",
-    open: ({ taskId, folders }) => openCodeOpen(taskId, folders),
-    close: openCodeClose,
-    onSession: onOpenCodeSession,
   },
 } satisfies { [Kind in EmbeddedSurfaceKind]: EmbeddedSurface & { kind: Kind } };

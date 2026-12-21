@@ -34,7 +34,6 @@ use crate::commands::chat::{
 use crate::commands::code_server::runtime::random_id;
 use crate::commands::embedded::{loopback_client, poll_until_ready, ServerProcess};
 use crate::commands::login_shell::{cli_available, LoginShell};
-use crate::commands::opencode::server::{task_config, USERNAME};
 
 #[path = "opencode_requests.rs"]
 mod requests;
@@ -43,6 +42,7 @@ mod session_rules;
 use requests::HttpRequests;
 
 const MINIMUM_VERSION: [u64; 3] = [1, 18, 0];
+const USERNAME: &str = "opencode";
 const PASSWORD_ENV: &str = "OPENCODE_SERVER_PASSWORD";
 const USERNAME_ENV: &str = "OPENCODE_SERVER_USERNAME";
 const CONFIG_ENV: &str = "OPENCODE_CONFIG_CONTENT";
@@ -577,6 +577,16 @@ fn summary_ids(api: &Api, session_id: &str) -> HashSet<String> {
         })
         .map(String::from)
         .collect()
+}
+
+/// Peer worktrees of the task are readable and writable without a prompt; OpenCode has no
+/// multi-root workspaces, so they are allowed as external directories.
+fn task_config(peers: &[PathBuf]) -> Value {
+    let rules: serde_json::Map<String, Value> = peers
+        .iter()
+        .map(|peer| (format!("{}/**", peer.display()), json!("allow")))
+        .collect();
+    json!({ "permission": { "external_directory": rules } })
 }
 
 fn free_port() -> Result<u16, String> {

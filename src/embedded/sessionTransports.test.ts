@@ -11,7 +11,6 @@ const lists: Record<string, unknown[]> = {
     { taskId: "t1", status: "running" },
     { taskId: "t2", status: "running" },
   ],
-  opencode_list: [{ taskId: "t1", status: "exited" }],
   chat_list: [
     { taskId: "t1", agent: "claude", status: { kind: "busy" } },
     { taskId: "t1", agent: "codex", status: { kind: "failed", message: "boom" } },
@@ -56,10 +55,10 @@ describe("sessionRegistry.listLive", () => {
   it("keeps suspended surfaces available for task cleanup and surface switching", async () => {
     invoke.mockImplementation((command: string) =>
       Promise.resolve(
-        command === "opencode_list" ? [{ taskId: "sleeping", status: "suspended" }] : []
+        command === "vscode_list" ? [{ taskId: "sleeping", status: "suspended" }] : []
       )
     );
-    await expect(sessionRegistry.listLive("sleeping")).resolves.toEqual([{ kind: "opencode" }]);
+    await expect(sessionRegistry.listLive("sleeping")).resolves.toEqual([{ kind: "editor" }]);
   });
 
   it("lists only the task's surfaces whose process is still alive", async () => {
@@ -105,7 +104,7 @@ describe("sessionRegistry chat sessions", () => {
 describe("sessionRegistry.listLive with a failing list", () => {
   it("still reports what the other lists know", async () => {
     invoke.mockImplementation((command: string) =>
-      command === "opencode_list"
+      command === "terminal_list"
         ? Promise.reject(new Error("down"))
         : Promise.resolve(lists[command])
     );
@@ -116,7 +115,6 @@ describe("sessionRegistry.listLive with a failing list", () => {
 describe("sessionRegistry.stop", () => {
   it.each([
     [{ kind: "editor" }, "vscode_close", { taskId: "t1" }],
-    [{ kind: "opencode" }, "opencode_close", { taskId: "t1" }],
     [{ kind: "terminal", agent: "codex" }, "terminal_stop", { taskId: "t1", agent: "codex" }],
   ] as const)("closes %o through its own close command", async (surface, command, args) => {
     await sessionRegistry.stop("t1", surface);
@@ -162,7 +160,6 @@ describe("sessionRegistry.closeAll", () => {
     await sessionRegistry.closeAll("t1");
     expect(invoke.mock.calls.map(([command]) => command as string).sort()).toEqual([
       "chat_close",
-      "opencode_close",
       "terminal_close",
       "vscode_close",
     ]);

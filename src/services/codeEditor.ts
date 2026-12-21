@@ -56,7 +56,7 @@ export interface EditorBounds {
   height: number;
 }
 /** A task surface drawn by a backend webview over the task pane. */
-export type EmbeddedSurfaceKind = Extract<TaskSurface["kind"], "editor" | "opencode">;
+export type EmbeddedSurfaceKind = Extract<TaskSurface["kind"], "editor">;
 
 export interface EditorPresentation {
   revision: number;

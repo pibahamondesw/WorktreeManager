@@ -193,7 +193,7 @@ describe("useOpenTask", () => {
     });
 
     it("does nothing when cancelled", async () => {
-      live({ kind: "opencode" });
+      live({ kind: "terminal", agent: "codex" });
       const { result, recordTaskVisit } = setup("vscode-web");
       const { opened } = await pendingOpen(result);
       act(() => result.current.resolveSurfaceSwitch("cancel"));
@@ -203,7 +203,7 @@ describe("useOpenTask", () => {
     });
 
     it("keeps asking with the error and the surfaces still open when closing fails", async () => {
-      live({ kind: "editor" }, { kind: "opencode" });
+      live({ kind: "editor" }, { kind: "terminal", agent: "codex" });
       surfaces.stop.mockResolvedValueOnce(undefined).mockRejectedValueOnce("server busy");
       const { result } = setup("claude-code");
       const { opened } = await pendingOpen(result);
@@ -212,8 +212,8 @@ describe("useOpenTask", () => {
       await waitFor(() =>
         expect(result.current.surfaceSwitch).toMatchObject({
           phase: "asking",
-          closing: [{ kind: "opencode" }],
-          error: "Could not close OpenCode: server busy",
+          closing: [{ kind: "terminal", agent: "codex" }],
+          error: "Could not close codex terminal: server busy",
         })
       );
       expect(result.current.openedTask).toBeNull();
@@ -221,13 +221,13 @@ describe("useOpenTask", () => {
       await act(async () => {
         await expect(opened).resolves.toBe(true);
       });
-      expect(surfaces.stop).toHaveBeenLastCalledWith("t1", { kind: "opencode" });
+      expect(surfaces.stop).toHaveBeenLastCalledWith("t1", { kind: "terminal", agent: "codex" });
       expect(result.current.surfaceSwitch).toBeNull();
       expect(result.current.openedTask?.surface).toEqual({ kind: "chat", agent: "claude" });
     });
 
     it("drops a replacement that a newer navigation overtook while closing", async () => {
-      live({ kind: "opencode" });
+      live({ kind: "terminal", agent: "codex" });
       const stop = deferred<undefined>();
       surfaces.stop.mockReturnValue(stop.promise);
       const second = { ...task, id: "t2" };
@@ -244,13 +244,16 @@ describe("useOpenTask", () => {
     });
 
     it("cancels the question when a newer navigation takes over", async () => {
-      live({ kind: "opencode" });
+      live({ kind: "terminal", agent: "codex" });
       const { result } = setup("vscode-web");
       const { opened } = await pendingOpen(result);
-      act(() => result.current.openTaskSurface(task, { kind: "opencode" }));
+      act(() => result.current.openTaskSurface(task, { kind: "terminal", agent: "codex" }));
       await expect(opened).resolves.toBe(false);
       await waitFor(() =>
-        expect(result.current.openedTask).toEqual({ taskId: "t1", surface: { kind: "opencode" } })
+        expect(result.current.openedTask).toEqual({
+          taskId: "t1",
+          surface: { kind: "terminal", agent: "codex" },
+        })
       );
       expect(result.current.surfaceSwitch).toBeNull();
     });
@@ -286,7 +289,7 @@ describe("useOpenTask", () => {
     });
 
     it("cancels the question when its task is deleted", async () => {
-      live({ kind: "opencode" });
+      live({ kind: "terminal", agent: "codex" });
       const { result, rerender } = setup("vscode-web");
       const { opened } = await pendingOpen(result);
       rerender({ tasks: [] });

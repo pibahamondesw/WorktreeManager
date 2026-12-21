@@ -24,7 +24,6 @@ pub mod github;
 pub mod keychain;
 pub mod login_shell;
 pub mod notes;
-pub mod opencode;
 pub mod process;
 pub mod resources;
 pub mod scripts;

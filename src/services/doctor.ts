@@ -205,7 +205,7 @@ const CLI_TOOLS: Record<string, ToolMeta> = forPlatform({
   opencode: {
     label: "OpenCode CLI",
     reason:
-      "Runs OpenCode inside the app and its chat, which needs 1.18.0 or newer. Sign in with opencode auth login.",
+      "Runs the OpenCode chat and terminal, which need 1.18.0 or newer. Sign in with opencode auth login.",
     install: "brew install opencode",
     url: "https://opencode.ai/docs",
   },

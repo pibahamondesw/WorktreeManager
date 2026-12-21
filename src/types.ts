@@ -175,8 +175,7 @@ export type TaskSurface =
   | { kind: "external" }
   | { kind: "terminal"; agent: AgentId }
   | { kind: "chat"; agent: AgentId }
-  | { kind: "editor" }
-  | { kind: "opencode" };
+  | { kind: "editor" };
 
 /** How an agent opens inside a task; remembered per agent, chat unless the user picks terminal. */
 export type AgentView = "chat" | "terminal";

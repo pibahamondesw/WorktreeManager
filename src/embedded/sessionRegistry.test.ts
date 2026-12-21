@@ -42,13 +42,11 @@ function fakeTransport<Kind extends SessionKind>(listed: FakeSession<Kind>[] = [
 function setup() {
   const fakes = {
     editor: fakeTransport<"editor">(),
-    opencode: fakeTransport<"opencode">(),
     chat: fakeTransport<"chat">(),
     terminal: fakeTransport<"terminal">(),
   };
   const registry = createSessionRegistry({
     editor: fakes.editor.transport,
-    opencode: fakes.opencode.transport,
     chat: fakes.chat.transport,
     terminal: fakes.terminal.transport,
   });
@@ -237,7 +235,7 @@ describe("stopping and closing", () => {
     await registry.stop("t1", { kind: "chat", agent: "codex" });
     await registry.stop("t1", { kind: "external" });
     expect(fakes.chat.transport.stop).toHaveBeenCalledWith("t1", { kind: "chat", agent: "codex" });
-    for (const kind of ["editor", "opencode", "terminal"] as const)
+    for (const kind of ["editor", "terminal"] as const)
       expect(fakes[kind].transport.stop).not.toHaveBeenCalled();
   });
 
@@ -245,7 +243,7 @@ describe("stopping and closing", () => {
     const { fakes, registry } = setup();
     fakes.editor.transport.close.mockRejectedValueOnce(new Error("still closing"));
     await expect(registry.closeAll("t1")).rejects.toThrow("still closing");
-    for (const kind of ["editor", "opencode", "chat", "terminal"] as const)
+    for (const kind of ["editor", "chat", "terminal"] as const)
       expect(fakes[kind].transport.close.mock.calls).toEqual([["t1"]]);
     await expect(registry.closeAll("t1")).resolves.toBeUndefined();
   });

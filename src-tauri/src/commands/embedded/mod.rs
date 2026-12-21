@@ -25,7 +25,6 @@ pub(crate) use view::close_on_error;
 pub(crate) use view::{attach_hidden, HiddenView};
 
 use super::code_server::CodeServer;
-use super::opencode::OpenCode;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 pub struct Bounds {
@@ -52,7 +51,6 @@ impl Bounds {
 #[serde(rename_all = "lowercase")]
 pub enum SurfaceKind {
     Editor,
-    Opencode,
 }
 
 #[derive(Default)]
@@ -90,27 +88,16 @@ pub struct EditorRegistry {
     watching_idle: AtomicBool,
     presentation: Mutex<Presentation>,
     pub(crate) editor: Surfaces<CodeServer>,
-    pub(crate) opencode: Surfaces<OpenCode>,
 }
 
 impl EditorRegistry {
-    #[cfg(all(test, target_os = "macos"))]
-    pub(crate) fn with_opencode(opencode: OpenCode) -> Self {
-        Self {
-            opencode: Surfaces::new(opencode),
-            ..Default::default()
-        }
-    }
-
     pub fn shutdown_all(&self) {
         self.editor.shutdown_all();
-        self.opencode.shutdown_all();
     }
 
     fn running_label(&self, task_id: &str, surface: SurfaceKind) -> Option<String> {
         match surface {
             SurfaceKind::Editor => self.editor.running_label(task_id),
-            SurfaceKind::Opencode => self.opencode.running_label(task_id),
         }
     }
 
@@ -131,13 +118,6 @@ impl EditorRegistry {
                 .task_id
                 .as_deref()
                 .filter(|_| state.surface == Some(SurfaceKind::Editor)),
-            now,
-        );
-        self.opencode.select(
-            state
-                .task_id
-                .as_deref()
-                .filter(|_| state.surface == Some(SurfaceKind::Opencode)),
             now,
         );
         let label = state
@@ -169,11 +149,10 @@ async fn watch_idle(app: AppHandle) {
 
 async fn sweep_idle(app: &AppHandle) -> bool {
     let registry = app.state::<EditorRegistry>();
-    if registry.editor.shutting_down() || registry.opencode.shutting_down() {
+    if registry.editor.shutting_down() {
         return false;
     }
     registry.editor.suspend_idle(app, Instant::now()).await;
-    registry.opencode.suspend_idle(app, Instant::now()).await;
     true
 }
 
@@ -196,16 +175,13 @@ pub async fn vscode_present(
     Ok(())
 }
 
-/// Runs code-server and OpenCode through the app's commands against stand-in servers.
+/// Runs code-server through the app's commands against a stand-in server.
 #[cfg(all(test, target_os = "macos"))]
 #[allow(dead_code)]
 pub fn native_test_lifecycle(app: &AppHandle) {
-    let root = std::env::temp_dir().join(super::code_server::runtime::random_id().unwrap());
-    let program = root.join("opencode").to_string_lossy().into_owned();
-    let opencode = OpenCode::launching(&program, Some(root.join("data")));
-    app.manage(EditorRegistry::with_opencode(opencode));
+    app.manage(EditorRegistry::default());
     super::code_server::native::lifecycle(app);
-    super::opencode::native::lifecycle(app, &root);
+    app.state::<EditorRegistry>().shutdown_all();
     assert!(!tauri::async_runtime::block_on(sweep_idle(app)));
     tauri::async_runtime::block_on(watch_idle(app.clone()));
 }
@@ -227,20 +203,17 @@ mod tests {
     }
 
     #[test]
-    fn a_task_shows_its_selected_surface_while_the_other_stays_open() {
+    fn a_task_shows_only_its_own_running_editor() {
         let root =
             std::env::temp_dir().join(super::super::code_server::runtime::random_id().unwrap());
         let registry = EditorRegistry::default();
         let request = super::super::code_server::test_request(&root, "workspace", "/a");
         let editor = registry.editor.reserve("a", request).unwrap();
-        let opencode = registry.opencode.reserve("a", vec!["/a".into()]).unwrap();
         editor.mark_running();
-        opencode.mark_running();
-        let shown = |surface| registry.running_label("a", surface);
-        assert_eq!(shown(SurfaceKind::Opencode), Some(opencode.label.clone()));
-        assert_eq!(shown(SurfaceKind::Editor), Some(editor.label.clone()));
-        assert_eq!(shown(SurfaceKind::Opencode), Some(opencode.label.clone()));
-        assert!(editor.is_open() && opencode.is_open());
+        assert_eq!(
+            registry.running_label("a", SurfaceKind::Editor),
+            Some(editor.label.clone())
+        );
         assert_eq!(registry.running_label("b", SurfaceKind::Editor), None);
         registry.shutdown_all();
         std::fs::remove_dir_all(root).unwrap();

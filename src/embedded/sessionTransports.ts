@@ -1,12 +1,6 @@
 import { ChatInfo, chatClose, chatList, chatStop, isLive, onChatStatus } from "../services/chat";
 import { editorClose, editorList, EditorSession, onEditorSession } from "../services/codeEditor";
 import {
-  onOpenCodeSession,
-  openCodeClose,
-  openCodeList,
-  OpenCodeSession,
-} from "../services/opencode";
-import {
   onTerminalExit,
   terminalClose,
   terminalList,
@@ -18,7 +12,6 @@ import { createSessionRegistry, SessionTransports } from "./sessionRegistry";
 
 interface TaskSessions {
   editor: EditorSession;
-  opencode: OpenCodeSession;
   chat: ChatInfo;
   terminal: TerminalInfo;
 }
@@ -62,17 +55,6 @@ const TRANSPORTS: SessionTransports<TaskSessions> = {
     }),
     stop: (taskId) => editorClose(taskId),
     close: editorClose,
-  },
-  opencode: {
-    list: openCodeList,
-    onSession: onOpenCodeSession,
-    describe: (session) => ({
-      taskId: session.taskId,
-      surface: { kind: "opencode" },
-      status: serverStatus(session),
-    }),
-    stop: (taskId) => openCodeClose(taskId),
-    close: openCodeClose,
   },
   chat: {
     list: () => chatList().then((chats) => chats.filter(isPrimaryChat)),

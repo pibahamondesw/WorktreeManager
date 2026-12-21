@@ -33,8 +33,6 @@ export function surfaceLabel(surface: TaskSurface): string {
   switch (surface.kind) {
     case "editor":
       return "VSCode";
-    case "opencode":
-      return "OpenCode";
     case "chat":
       return `${activityAgentLabel(surface.agent)} chat`;
     case "terminal":

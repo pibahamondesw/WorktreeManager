@@ -14,10 +14,10 @@ beforeAll(async () => {
 });
 
 const vsCode: TaskSurface = { kind: "editor" };
-const openCode: TaskSurface = { kind: "opencode" };
 const claudeChat: TaskSurface = { kind: "chat", agent: "claude" };
 const claudeTerminal: TaskSurface = { kind: "terminal", agent: "claude" };
 const codexChat: TaskSurface = { kind: "chat", agent: "codex" };
+const codexTerminal: TaskSurface = { kind: "terminal", agent: "codex" };
 
 const working = (activity: Pick<AgentActivity, "agent" | "surface">): AgentActivity => ({
   ...activity,
@@ -28,7 +28,7 @@ const working = (activity: Pick<AgentActivity, "agent" | "surface">): AgentActiv
 
 describe("planTaskOpen", () => {
   it("opens the requested surface when nothing is live", () => {
-    expect(planTaskOpen([], openCode)).toEqual({ kind: "open", surface: openCode });
+    expect(planTaskOpen([], codexTerminal)).toEqual({ kind: "open", surface: codexTerminal });
   });
 
   it("opens the requested surface when it is already the live one", () => {
@@ -66,23 +66,25 @@ describe("planTaskOpen", () => {
 describe("landingSurface", () => {
   it("lands on the requested surface when it is live, else on the live one", () => {
     expect(landingSurface([vsCode, claudeChat], claudeChat)).toEqual(claudeChat);
-    expect(landingSurface([vsCode], openCode)).toEqual(vsCode);
+    expect(landingSurface([vsCode], codexTerminal)).toEqual(vsCode);
     expect(landingSurface([vsCode], { kind: "external" })).toEqual(vsCode);
   });
 
   it("falls back to the requested surface when nothing is live", () => {
-    expect(landingSurface([], openCode)).toEqual(openCode);
+    expect(landingSurface([], codexTerminal)).toEqual(codexTerminal);
   });
 });
 
 describe("surfaceLabel", () => {
   it("names every surface the dialog can mention", () => {
-    expect([vsCode, openCode, claudeChat, claudeTerminal, codexChat].map(surfaceLabel)).toEqual([
+    expect(
+      [vsCode, claudeChat, claudeTerminal, codexChat, codexTerminal].map(surfaceLabel)
+    ).toEqual([
       "VSCode",
-      "OpenCode",
       "Claude Code chat",
       "Claude Code terminal",
       "Codex chat",
+      "Codex terminal",
     ]);
     expect(surfaceLabel({ kind: "external" })).toBe("an external editor");
     expect(surfaceLabel({ kind: "chat", agent: "gemini" })).toBe("gemini chat");
@@ -93,9 +95,6 @@ describe("interruptedAgent", () => {
   it("names the agent working in a surface that would close", () => {
     expect(interruptedAgent([claudeChat], working({ agent: "claude", surface: "chat" }))).toBe(
       "Claude Code"
-    );
-    expect(interruptedAgent([openCode], working({ agent: "opencode", surface: "opencode" }))).toBe(
-      "OpenCode"
     );
     expect(interruptedAgent([vsCode], working({ agent: "codex", surface: "editor" }))).toBe(
       "Codex"

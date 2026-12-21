@@ -7,7 +7,7 @@ A macOS app for managing Git worktrees and Linear issues, built with Tauri, Reac
 - Group local repositories into workspaces; create a task with one worktree per repository.
 - Create branches from Linear issues and track Git status and linked PRs.
 - Snooze tasks until a date, and move finished ones (issue done, PRs merged or closed, or inactive) to a collapsed Finished section; optionally delete tasks left there for a set number of days.
-- Open tasks in Cursor or Zed, or use VSCode, OpenCode, Claude Code and Codex inside the app.
+- Open tasks in Cursor or Zed, or use VSCode, Claude Code, Codex and OpenCode inside the app.
 - Use an independent VSCode editor inside the app per task (macOS 14+).
 - Keep optional Obsidian task notes, archived when tasks are removed.
 - Manage workspaces and tasks from the UI or the local `wtm` CLI.
@@ -39,7 +39,7 @@ For embedded Codex, install Codex CLI (`brew install --cask codex`), select **Co
 
 OpenCode chats in the composer too: install its CLI 1.18.0 or newer (`brew install opencode`), set up a provider with `opencode auth login`, and select **OpenCode**. Its conversations are the same ones `opencode` lists in the terminal.
 
-**VSCode** is the default editor. Click **Install editor** when opening your first task. **OpenCode** runs inside the app and requires its CLI (`brew install opencode`). Existing external VS Code and OpenCode preferences switch to their integrated versions automatically. Editors and agent terminals keep running while you switch tasks. Close them explicitly, delete the task, or quit the app to end their sessions.
+**VSCode** is the default editor. Click **Install editor** when opening your first task. Existing external VS Code preferences switch to the integrated version automatically, and the retired OpenCode web view switches to the OpenCode chat. Conversations of that web view stay in the app data folder, under `opencode/tasks/`. Editors and agent terminals keep running while you switch tasks. Close them explicitly, delete the task, or quit the app to end their sessions.
 
 The embedded VSCode follows the app theme as a default: it recolors its built-in Dark Modern or Light Modern theme and never writes your editor settings. A theme you pick inside the editor wins over the app theme. To follow the app again, remove `workbench.colorTheme` from the editor's user settings.
 

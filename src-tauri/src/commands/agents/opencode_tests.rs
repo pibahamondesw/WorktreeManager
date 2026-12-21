@@ -111,6 +111,22 @@ fn agent_lines(recording: &str) -> String {
 }
 
 #[test]
+fn peers_are_allowed_without_prompting_and_the_primary_is_not_listed() {
+    let config = task_config(&["/w/beta/task".into(), "/w/it's here".into()]);
+    assert_eq!(
+        config,
+        json!({ "permission": { "external_directory": {
+            "/w/beta/task/**": "allow",
+            "/w/it's here/**": "allow",
+        }}})
+    );
+    assert_eq!(
+        task_config(&[]),
+        json!({ "permission": { "external_directory": {} } })
+    );
+}
+
+#[test]
 fn versions_parse_from_the_last_line_the_cli_prints() {
     assert_eq!(parse_version("1.18.31\n"), Some([1, 18, 31]));
     assert_eq!(

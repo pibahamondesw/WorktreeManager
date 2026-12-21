@@ -139,7 +139,7 @@ describe("activity lifecycle", () => {
       );
     expect(turns()).toBe(false);
     expect(turns(event("working", 1))).toBe(true);
-    expect(turns(event("waiting", 1, "opencode"))).toBe(true);
+    expect(turns(event("waiting", 1, "terminal"))).toBe(true);
     expect(turns(event("done", 1), event("working", 1, "chat"))).toBe(false);
     expect(turns(event("working", 1, "external"))).toBe(false);
   });
@@ -497,30 +497,5 @@ describe("alert settings", () => {
     });
     expect(embeddedSurface({ ...target, surface: "editor" })).toEqual({ kind: "editor" });
     expect(embeddedSurface({ ...target, surface: "external" })).toBeNull();
-  });
-
-  it("names OpenCode in its alerts and reopens its embedded surface", () => {
-    const notification = notificationFor(task("t1", []), {
-      state: "waiting",
-      agent: "opencode",
-      surface: "opencode",
-    });
-    expect(notification).toMatchObject({
-      title: "OpenCode needs your input",
-      target: { taskId: "t1", surface: "opencode", agent: "opencode" },
-    });
-    expect(embeddedSurface(notification.target)).toEqual({ kind: "opencode" });
-  });
-
-  it("reopens the chat or terminal of an agent that shares the embedded OpenCode id", () => {
-    const target = { taskId: "t1", agent: "opencode" };
-    expect(embeddedSurface({ ...target, surface: "chat" })).toEqual({
-      kind: "chat",
-      agent: "opencode",
-    });
-    expect(embeddedSurface({ ...target, surface: "terminal" })).toEqual({
-      kind: "terminal",
-      agent: "opencode",
-    });
   });
 });

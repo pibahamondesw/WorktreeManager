@@ -60,8 +60,6 @@ describe("editor presentation", () => {
       .fn<(state: EditorPresentation) => Promise<void>>()
       .mockResolvedValue(undefined);
     const controller = new EditorPresentationController(dispatch);
-    controller.attach("a", "opencode", bounds, vi.fn());
-    expect(dispatch.mock.calls.at(-1)?.[0]).toMatchObject({ taskId: "a", surface: "opencode" });
     controller.attach("a", "editor", bounds, vi.fn());
     expect(dispatch.mock.calls.at(-1)?.[0]).toMatchObject({ taskId: "a", surface: "editor" });
     controller.reset();

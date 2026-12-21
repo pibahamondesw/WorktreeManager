@@ -219,10 +219,7 @@ async function agentEvent(params: Record<string, unknown>): Promise<AgentEvent> 
   if (params.taskId !== undefined || params.surface !== undefined) {
     const surface = text(params.surface);
     if (!EMBEDDED_SURFACES.includes(surface as AgentSurfaceKind))
-      throw new OperationError(
-        "invalid_params",
-        "surface must be chat, terminal, editor or opencode."
-      );
+      throw new OperationError("invalid_params", "surface must be chat, terminal or editor.");
     event.taskId = text(params.taskId);
     event.surface = surface as AgentSurfaceKind;
   }
