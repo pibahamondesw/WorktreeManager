@@ -48,6 +48,11 @@ pub trait AcpHooks: Send {
     fn rename(&self, _session_id: &str, _title: &str) -> Result<(), String> {
         Err("This agent cannot rename a running conversation".into())
     }
+    /// Prepares `session_id` before its first message, such as applying the session's
+    /// permissions; an error fails the session instead of running it without them.
+    fn session_opened(&mut self, _session_id: &str) -> Result<(), String> {
+        Ok(())
+    }
     /// Starts watching `session_id` for requests the agent raises outside ACP, such as approvals
     /// its subagents ask for; `wake` tells the provider to collect them with `requests`.
     fn watch(&mut self, _session_id: &str, _wake: Wake) {}
@@ -265,6 +270,15 @@ impl AcpProvider {
     fn adopt_session(&mut self, result: &Value, out: &mut ProviderOutput) {
         if let Some(id) = result["sessionId"].as_str() {
             self.session_id = Some(id.to_string());
+        }
+        if let (Some(hooks), Some(session)) = (&mut self.hooks, &self.session_id) {
+            if let Err(message) = hooks.session_opened(session) {
+                self.session_id = None;
+                self.replaying = false;
+                self.transcript.take_items();
+                fail(out, message);
+                return;
+            }
         }
         out.conversation = self.session_id.clone();
         if let (Some(hooks), Some(wake), Some(session)) =
