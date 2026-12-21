@@ -119,29 +119,23 @@ impl OpenCode {
         command
     }
 
-    /// The chat of `resume`, or of a new conversation, with the HTTP API of its own process.
-    fn launch(
-        &self,
-        cwd: String,
-        extra_dirs: &[String],
-        resume: Option<String>,
-        pinned: bool,
-        handoff: Option<String>,
-        permission: &PermissionPolicy,
-    ) -> Result<Launch, String> {
-        let unattended = matches!(permission, PermissionPolicy::Unattended(_));
-        let opening = match permission {
+    /// The chat of `resume`, or of a new conversation, with the HTTP API of its own process. ACP
+    /// prompts cannot carry a JSON schema, so the provider holds replies to `output_schema`.
+    fn launch(&self, request: ChatRequest) -> Result<Launch, String> {
+        let unattended = matches!(request.permission, PermissionPolicy::Unattended(_));
+        let opening = match &request.permission {
             PermissionPolicy::Interactive => Opening::Reopen,
             PermissionPolicy::Unattended(policy) => {
                 Opening::Restrict(session_rules::unattended_rules(policy)?)
             }
         };
         let api = Api::new()?;
-        let command = self.command(&["acp"], &cwd, extra_dirs, &api);
-        let mut provider = AcpProvider::new(cwd, resume)
-            .continuing(handoff)
+        let command = self.command(&["acp"], &request.cwd, &request.extra_dirs, &api);
+        let mut provider = AcpProvider::new(request.cwd, request.resume)
+            .continuing(request.handoff)
+            .held_to(request.output_schema.as_ref())?
             .with_hooks(Box::new(SessionApi::new(api, opening)));
-        if pinned {
+        if request.pinned {
             provider = provider.pinned();
         }
         if unattended {
@@ -204,20 +198,13 @@ impl AgentAdapter for OpenCode {
             tool_rules: true,
             classifier_approval: false,
             read_only: true,
-            structured_output: false,
+            structured_output: true,
         }
     }
 
     fn chat_launch(&self, request: ChatRequest) -> Result<Launch, String> {
         self.require_cli()?;
-        self.launch(
-            request.cwd,
-            &request.extra_dirs,
-            request.resume,
-            request.pinned,
-            request.handoff,
-            &request.permission,
-        )
+        self.launch(request)
     }
 
     fn fork_method(&self) -> ForkMethod {
@@ -237,9 +224,17 @@ impl AgentAdapter for OpenCode {
             .handoff
             .filter(|_| copied.is_empty())
             .map(String::from);
-        let (cwd, dirs) = (request.cwd.to_string(), request.extra_dirs);
-        let interactive = PermissionPolicy::Interactive;
-        let launch = self.launch(cwd, dirs, Some(fork.clone()), true, handoff, &interactive)?;
+        let launch = self.launch(ChatRequest {
+            cwd: request.cwd.to_string(),
+            extra_dirs: request.extra_dirs.to_vec(),
+            resume: Some(fork.clone()),
+            pinned: true,
+            fork: None,
+            handoff,
+            permission: PermissionPolicy::Interactive,
+            output_schema: None,
+            name: None,
+        })?;
         Ok(ForkLaunch {
             launch,
             source: request.source.to_string(),

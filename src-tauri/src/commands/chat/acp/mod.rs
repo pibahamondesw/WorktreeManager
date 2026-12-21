@@ -3,6 +3,7 @@
 //! Nothing here is specific to one agent; adapters add what ACP lacks through `AcpHooks`.
 
 mod config;
+mod output;
 mod permissions;
 #[cfg(test)]
 mod tests;
@@ -19,6 +20,7 @@ use super::preferences::ModelSelection;
 use super::sent_images;
 use crate::commands::agents::permission::PendingDefault;
 use config::AgentConfig;
+use output::HeldOutput;
 use permissions::{Ask, Asked, Asker};
 pub use transcript::replayed_items;
 use transcript::Transcript;
@@ -105,6 +107,7 @@ struct Turn {
     item: String,
     started: Instant,
     compaction: bool,
+    corrections: u8,
 }
 
 struct Queued {
@@ -114,6 +117,8 @@ struct Queued {
     context: Vec<String>,
     held: bool,
     compaction: bool,
+    /// How many replies before it did not match the session's result schema.
+    corrections: u8,
 }
 
 impl Queued {
@@ -172,6 +177,7 @@ pub struct AcpProvider {
     controls: ChatControls,
     selection: Option<ModelSelection>,
     errors: u64,
+    output: Option<HeldOutput>,
 }
 
 impl AcpProvider {
@@ -202,6 +208,7 @@ impl AcpProvider {
             controls: ChatControls::default(),
             selection: None,
             errors: 0,
+            output: None,
         }
     }
 
@@ -222,6 +229,12 @@ impl AcpProvider {
     pub fn continuing(mut self, handoff: Option<String>) -> Self {
         self.context.extend(handoff);
         self
+    }
+
+    /// Holds the session's final replies to `schema`, for agents whose prompt cannot carry one.
+    pub fn held_to(mut self, schema: Option<&Value>) -> Result<Self, String> {
+        self.output = schema.map(HeldOutput::new).transpose()?;
+        Ok(self)
     }
 
     pub fn with_hooks(mut self, hooks: Box<dyn AcpHooks>) -> Self {
@@ -383,11 +396,16 @@ impl AcpProvider {
     }
 
     fn begin_turn(&mut self, message: Queued, after_steer: bool, out: &mut ProviderOutput) {
-        let params = json!({ "sessionId": self.session_id, "prompt": message.prompt(after_steer) });
+        let mut prompt = message.prompt(after_steer);
+        if let Some(output) = self.output.as_ref().filter(|_| !message.compaction) {
+            prompt.push(json!({ "type": "text", "text": output.instructions() }));
+        }
+        let params = json!({ "sessionId": self.session_id, "prompt": prompt });
         let turn = Turn {
             item: message.item.id.clone(),
             started: Instant::now(),
             compaction: message.compaction,
+            corrections: message.corrections,
         };
         self.call(out, Call::Prompt(turn), "session/prompt", params);
         self.busy = true;
@@ -524,10 +542,12 @@ impl AcpProvider {
         self.set_compacting(false, out);
         out.events.extend(self.transcript.close());
         let result = &message["result"];
-        match (
+        let stop = (
             message["error"]["message"].as_str(),
             result["stopReason"].as_str(),
-        ) {
+        );
+        let finished = matches!(stop, (None, None | Some("end_turn"))) && !turn.compaction;
+        match stop {
             (Some(error), _) => {
                 let item = self.error_item(error);
                 out.upsert(item);
@@ -552,10 +572,44 @@ impl AcpProvider {
         if !message["result"].is_null() && !turn.compaction {
             self.bind_agent_id(&turn.item, out);
         }
+        if finished {
+            self.hold_reply(&turn, out);
+        }
         let duration_ms = turn.started.elapsed().as_millis() as u64;
         out.upsert(ChatItem::turn_summary(Some(duration_ms), None).unwrap());
         out.completes_turn = true;
         self.begin_next_turn(out.interrupted, out);
+    }
+
+    /// A reply that matches the schema becomes the turn's final reply as plain JSON; one that
+    /// does not is sent back to the agent, then fails the turn once the corrections run out.
+    fn hold_reply(&mut self, turn: &Turn, out: &mut ProviderOutput) {
+        let Some(output) = &self.output else {
+            return;
+        };
+        let reply = self.transcript.last_reply();
+        let reason = match output.check(reply) {
+            Ok(value) => {
+                let whole = reply.and_then(|reply| serde_json::from_str::<Value>(reply).ok());
+                if whole.as_ref() != Some(&value) {
+                    let id = format!("structured-{}", turn.item);
+                    out.upsert(ChatItem::new(id, ItemKind::Assistant, value.to_string()));
+                }
+                return;
+            }
+            Err(reason) => reason,
+        };
+        let Some(text) = output.correction(turn.corrections, &reason) else {
+            let item = self.error_item(format!(
+                "The reply does not match the result schema: {reason}"
+            ));
+            out.upsert(item);
+            return;
+        };
+        if let Ok(mut correction) = self.user_message(&text, &[]) {
+            correction.corrections = turn.corrections + 1;
+            self.queued.push_front(correction);
+        }
     }
 
     /// A turn that stored no message, like a cancelled one, leaves the hook naming an earlier
@@ -671,6 +725,7 @@ impl AcpProvider {
             context: std::mem::take(&mut self.context),
             held: false,
             compaction: false,
+            corrections: 0,
         })
     }
 

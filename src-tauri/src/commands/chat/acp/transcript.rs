@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use super::super::model::*;
 use super::super::shell;
+use super::output::SCHEMA_TAG;
 
 struct Segment {
     kind: ItemKind,
@@ -49,6 +50,15 @@ impl Transcript {
         std::mem::take(&mut self.folded)
     }
 
+    /// The last top-level agent message since the transcript was cleared.
+    pub fn last_reply(&self) -> Option<&str> {
+        self.folded
+            .iter()
+            .rev()
+            .find(|item| item.kind == ItemKind::Assistant && item.parent.is_none())
+            .map(|item| item.text.as_str())
+    }
+
     /// Starts a turn: it extends nothing from the previous one.
     pub fn clear(&mut self) {
         self.take_items();
@@ -85,6 +95,10 @@ impl Transcript {
             }
         };
         match content["text"].as_str() {
+            Some(text) if text.starts_with(SCHEMA_TAG) => {
+                self.open = Some(segment);
+                return events;
+            }
             Some(text) if text.starts_with(STEER_TAG) => {
                 segment.steered = true;
                 self.open = Some(segment);

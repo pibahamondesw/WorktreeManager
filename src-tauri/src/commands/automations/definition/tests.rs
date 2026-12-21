@@ -955,7 +955,7 @@ fn unattended_steps_default_to_auto_and_agents_without_a_classifier_run_strict()
 }
 
 #[test]
-fn opencode_steps_run_strict_with_tool_rules_and_read_only_but_without_a_result() {
+fn opencode_steps_run_strict_with_tool_rules_read_only_and_a_result() {
     let opencode = |agent: &str| routine(&format!("steps:\n  - id: review\n    agent: {agent}\n"));
     let definition = valid(&opencode(
         "{ id: opencode, fresh_session: true, readonly: true, permission: { mode: auto, allow: ['bash(git diff*)'], deny: [webfetch] } }",
@@ -967,13 +967,9 @@ fn opencode_steps_run_strict_with_tool_rules_and_read_only_but_without_a_result(
         &opencode("{ id: opencode }")
             .replace("steps:", "authorization: { allow: [commit, push] }\nsteps:"),
     );
-    assert_eq!(
-        message(
-            &opencode("{ id: opencode, fresh_session: true, result: verdict }"),
-            "steps[0].agent"
-        ),
-        "OpenCode lacks the structured_output capability this step needs"
-    );
+    valid(&opencode(
+        "{ id: opencode, fresh_session: true, result: verdict }",
+    ));
 }
 
 #[test]

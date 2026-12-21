@@ -2031,3 +2031,142 @@ fn steering_with_the_compact_command_compacts() {
     assert_eq!(prompt_texts(&out), ["/compact"]);
     assert!(snapshot.compacting);
 }
+
+fn held_to_verdict() -> (AcpProvider, ChatSnapshot) {
+    let schema = json!({
+        "type": "object",
+        "required": ["verdict"],
+        "properties": { "verdict": { "enum": ["pass", "reject"] } }
+    });
+    ready_provider(
+        AcpProvider::new("/wt".into(), None)
+            .held_to(Some(&schema))
+            .unwrap(),
+    )
+}
+
+fn reply(
+    provider: &mut AcpProvider,
+    snapshot: &mut ChatSnapshot,
+    id: u64,
+    text: &str,
+) -> ProviderOutput {
+    let chunk = json!({
+        "sessionUpdate": "agent_message_chunk",
+        "messageId": format!("reply-{id}"),
+        "content": { "type": "text", "text": text },
+    });
+    feed(provider, snapshot, update(chunk));
+    feed(
+        provider,
+        snapshot,
+        response(id, json!({ "stopReason": "end_turn" })),
+    )
+}
+
+fn last_assistant(snapshot: &ChatSnapshot) -> &str {
+    &items_of(snapshot, ItemKind::Assistant).last().unwrap().text
+}
+
+#[test]
+fn a_held_session_asks_for_the_schema_and_ends_on_its_json() {
+    let (mut provider, mut snapshot) = held_to_verdict();
+    let sent = send(&mut provider, &mut snapshot, "review");
+    let texts = prompt_texts(&sent);
+    assert_eq!(texts[0], "review");
+    assert!(texts[1].contains("\"verdict\""), "{}", texts[1]);
+    reply(
+        &mut provider,
+        &mut snapshot,
+        3,
+        "Done.\n```json\n{\"verdict\": \"pass\"}\n```",
+    );
+    assert_eq!(last_assistant(&snapshot), r#"{"verdict":"pass"}"#);
+    assert_eq!(snapshot.status, ChatStatus::Idle);
+    assert!(!snapshot.has_error());
+}
+
+#[test]
+fn a_reply_that_is_already_the_json_is_kept_as_it_is() {
+    let (mut provider, mut snapshot) = held_to_verdict();
+    send(&mut provider, &mut snapshot, "review");
+    reply(&mut provider, &mut snapshot, 3, "{\"verdict\": \"pass\"}");
+    reply_count_is(&snapshot, 1);
+}
+
+fn reply_count_is(snapshot: &ChatSnapshot, count: usize) {
+    assert_eq!(items_of(snapshot, ItemKind::Assistant).len(), count);
+}
+
+#[test]
+fn a_reply_off_the_schema_is_sent_back_until_it_matches() {
+    let (mut provider, mut snapshot) = held_to_verdict();
+    send(&mut provider, &mut snapshot, "review");
+    let correction = reply(&mut provider, &mut snapshot, 3, "{\"verdict\": \"maybe\"}");
+    let texts = prompt_texts(&correction);
+    assert!(
+        texts[0].contains("does not match the required JSON schema"),
+        "{}",
+        texts[0]
+    );
+    assert!(texts[0].contains("/verdict"), "{}", texts[0]);
+    assert_eq!(snapshot.status, ChatStatus::Busy);
+    reply(&mut provider, &mut snapshot, 4, "{\"verdict\": \"reject\"}");
+    assert_eq!(last_assistant(&snapshot), "{\"verdict\": \"reject\"}");
+    assert_eq!(snapshot.status, ChatStatus::Idle);
+    assert!(!snapshot.has_error());
+}
+
+#[test]
+fn a_reply_still_off_the_schema_after_the_corrections_fails_the_turn() {
+    let (mut provider, mut snapshot) = held_to_verdict();
+    send(&mut provider, &mut snapshot, "review");
+    reply(&mut provider, &mut snapshot, 3, "No JSON.");
+    reply(&mut provider, &mut snapshot, 4, "Still none.");
+    let last = reply(&mut provider, &mut snapshot, 5, "Nope.");
+    assert!(prompt_texts(&last).is_empty());
+    let errors = items_of(&snapshot, ItemKind::Error);
+    assert_eq!(
+        errors.last().unwrap().text,
+        "The reply does not match the result schema: the reply holds no JSON object"
+    );
+    assert_eq!(snapshot.status, ChatStatus::Idle);
+}
+
+#[test]
+fn a_cancelled_held_turn_is_not_sent_back() {
+    let (mut provider, mut snapshot) = held_to_verdict();
+    send(&mut provider, &mut snapshot, "review");
+    let out = feed(
+        &mut provider,
+        &mut snapshot,
+        response(3, json!({ "stopReason": "cancelled" })),
+    );
+    assert!(prompt_texts(&out).is_empty());
+    assert!(items_of(&snapshot, ItemKind::Error).is_empty());
+}
+
+#[test]
+fn a_session_held_to_an_invalid_schema_does_not_start() {
+    let error = AcpProvider::new("/wt".into(), None)
+        .held_to(Some(&json!({ "type": 3 })))
+        .err()
+        .unwrap();
+    assert!(error.starts_with("Invalid result schema"), "{error}");
+}
+
+#[test]
+fn a_replayed_prompt_leaves_out_its_schema_instructions() {
+    let (provider, _) = held_to_verdict();
+    let instructions = provider.output.as_ref().unwrap().instructions().to_string();
+    let chunk = |text: &str| {
+        json!({
+            "sessionUpdate": "user_message_chunk",
+            "messageId": "msg_user",
+            "content": { "type": "text", "text": text },
+        })
+    };
+    let items = replayed_items(&[chunk("review"), chunk(&instructions)]);
+    let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+    assert_eq!(texts, ["review"]);
+}

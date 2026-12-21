@@ -437,7 +437,7 @@ fn opencode_chats_and_runs_unattended_and_renames_archives_rewinds_steers_and_co
             tool_rules: true,
             classifier_approval: false,
             read_only: true,
-            structured_output: false,
+            structured_output: true,
         }
     );
     assert_eq!(opencode.fork_method(), ForkMethod::Relaunch);
