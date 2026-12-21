@@ -63,6 +63,7 @@ import {
   totals,
 } from "../../services/chat";
 import { agentPresentation, describeAgent } from "../../services/agents";
+import { AgentSignIn } from "./AgentSignIn";
 import { useAgentCatalog } from "../../hooks/useAgentCatalog";
 import { AgentId } from "../../types";
 
@@ -668,8 +669,20 @@ export function ChatPane({
                       ? status.message
                       : `Session ended${status.kind === "exited" && status.code !== null ? ` (exit ${status.code})` : ""}`)}
                 </span>
+                {!readOnly && !aside && controls.signIn && (
+                  <AgentSignIn
+                    agent={agent}
+                    agentLabel={agentLabel}
+                    folders={folders}
+                    onSignedIn={() => void restart()}
+                  />
+                )}
                 {!readOnly && !aside && (
-                  <Button onClick={() => void restart()} className="h-8 text-xs">
+                  <Button
+                    variant={controls.signIn ? "secondary" : undefined}
+                    onClick={() => void restart()}
+                    className="h-8 text-xs"
+                  >
                     Restart chat
                   </Button>
                 )}

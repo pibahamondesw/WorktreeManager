@@ -6,7 +6,7 @@ use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 
 use super::super::agents::permission::UnattendedPolicy;
 use super::super::agents::{
-    claude::Claude, codex::Codex, opencode::OpenCode, AgentAdapter, LaunchContext,
+    claude::Claude, codex::Codex, grok::Grok, opencode::OpenCode, AgentAdapter, LaunchContext,
 };
 use super::headless::HeadlessRequest;
 use super::history::{chat_history, chat_rewind_preview, HistoryAction};
@@ -215,6 +215,24 @@ impl Fixture {
         ))
     }
 
+    fn sign_in(&self, agent: &str) -> (Result<(), String>, Vec<String>) {
+        let pages = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sent = pages.clone();
+        let result = tauri::async_runtime::block_on(chat_sign_in(
+            self.app.handle().clone(),
+            agent.into(),
+            self.repositories.folders.clone(),
+            Channel::new(move |body| {
+                sent.lock()
+                    .unwrap()
+                    .push(body.deserialize::<String>().unwrap());
+                Ok(())
+            }),
+        ));
+        let pages = pages.lock().unwrap().clone();
+        (result, pages)
+    }
+
     fn digest(&self, agent: &str, id: &str) -> Result<String, String> {
         tauri::async_runtime::block_on(chat_conversation_digest(
             self.app.handle().clone(),
@@ -344,6 +362,7 @@ fn apply(
 /// Claude and Codex run `program`; OpenCode runs the `opencode` next to it, if a test adds one.
 fn fixture_agents(program: &str, home: &std::path::Path) -> Agents {
     let opencode = home.with_file_name("opencode");
+    let grok = home.with_file_name("grok");
     Agents::with_adapters(vec![
         std::sync::Arc::new(Claude::new(program, Some(home.to_path_buf()))),
         std::sync::Arc::new(Codex::new(
@@ -352,6 +371,7 @@ fn fixture_agents(program: &str, home: &std::path::Path) -> Agents {
             Some(home.join(".codex")),
         )),
         std::sync::Arc::new(OpenCode::new(opencode.to_string_lossy())),
+        std::sync::Arc::new(Grok::new(grok.to_string_lossy())),
     ])
 }
 
@@ -1472,6 +1492,34 @@ fn codex_catalogue_lists_renames_and_archives_over_the_app_server() {
     assert_eq!(
         fixture.sessions("codex").unwrap_err(),
         "test thread/list failed"
+    );
+}
+
+#[test]
+fn agents_that_sign_in_from_their_own_cli_refuse_to_sign_in() {
+    let fixture = Fixture::new();
+    assert_eq!(
+        fixture.sign_in("codex"),
+        (
+            Err("This agent signs in from its own CLI".into()),
+            Vec::new()
+        )
+    );
+}
+
+#[test]
+fn signing_in_sends_the_page_where_the_user_finishes() {
+    let fixture = Fixture::new();
+    let grok = fixture.repositories.dir.join("grok");
+    fs::write(
+        &grok,
+        "#!/bin/sh\necho '  https://example.test/login' >&2\n",
+    )
+    .unwrap();
+    fs::set_permissions(&grok, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        fixture.sign_in("grok"),
+        (Ok(()), vec!["https://example.test/login".to_string()])
     );
 }
 

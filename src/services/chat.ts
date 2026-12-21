@@ -161,6 +161,8 @@ export interface ChatControls {
   usage: PlanUsage | null;
   hooks?: HookControls;
   mcp?: McpControls;
+  /** The session failed because the agent is signed out, and the app can sign it in. */
+  signIn?: boolean;
 }
 
 export type McpServerStatus = "connected" | "pending" | "needsAuth" | "failed" | "disabled";
@@ -437,6 +439,13 @@ export interface ChatSessionList {
 
 export const chatSessions = (taskId: string, agent: AgentId, folders: string[]) =>
   invoke<ChatSessionList>("chat_sessions", { taskId, agent, folders });
+
+/** Signs `agent` in to its account, handing `onPage` each page where the user finishes signing in. */
+export function chatSignIn(agent: AgentId, folders: string[], onPage: (url: string) => void) {
+  const pages = new Channel<string>();
+  pages.onmessage = onPage;
+  return invoke<void>("chat_sign_in", { agent, folders, pages });
+}
 
 /** A task's conversation as another task's agent reads it: a digest of its turns. */
 export const chatConversationDigest = (

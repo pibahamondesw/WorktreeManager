@@ -1,0 +1,415 @@
+//! Grok Build. The chat speaks ACP to `grok agent stdio`; Grok's own ACP extensions rename its
+//! conversations and fork them at a message, over a short-lived `grok agent stdio` like listing
+//! and history. Conversations live in the user's Grok history, shared with its terminal, and a
+//! replay names each user message, so a resumed chat can rewind to any of them. Sessions run in
+//! the permission mode the user's Grok settings pick; unattended runs are not offered yet.
+
+use std::cell::RefCell;
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use super::permission::{PermissionMode, PermissionPolicy};
+use super::{
+    AgentAdapter, AgentCapabilities, ChatRequest, ConversationFork, ForkLaunch, ForkMethod,
+    ForkRequest, LaunchContext, LaunchSpec,
+};
+use crate::commands::agent_alerts::AlertHooks;
+use crate::commands::agent_usage::{NoUsage, UsageSource};
+use crate::commands::chat::acp::{
+    initialize_params, replayed_items, sign_in_error, AcpHooks, AcpProvider,
+};
+use crate::commands::chat::{
+    exchange, truncate, ChatItem, Launch, SessionList, SessionSummary, LIST_LIMIT,
+};
+use crate::commands::login_shell::{cli_available, LoginShell};
+use crate::commands::process::OwnedProcess;
+
+const SIGN_IN_PATIENCE: Duration = Duration::from_secs(600);
+const FOLDER_TRUST_ENV: &str = "GROK_FOLDER_TRUST";
+const NO_AUTO_UPDATE: &str = "--no-auto-update";
+const SIGN_IN: &str = "Sign in with `grok login` in a terminal";
+const MISSING_CLI: &str = "grok CLI not found on PATH (see Doctor)";
+const ONLY_ATTENDED: &str = "Grok Build chats only with someone to answer its requests";
+
+pub struct Grok {
+    program: String,
+    sign_in_patience: Duration,
+}
+
+impl Grok {
+    pub(crate) fn new(program: impl Into<String>) -> Self {
+        Self {
+            program: program.into(),
+            sign_in_patience: SIGN_IN_PATIENCE,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_sign_in_patience(mut self, patience: Duration) -> Self {
+        self.sign_in_patience = patience;
+        self
+    }
+
+    fn require_cli(&self) -> Result<(), String> {
+        if self.installed() {
+            Ok(())
+        } else {
+            Err(MISSING_CLI.into())
+        }
+    }
+
+    fn command(&self, cwd: &str) -> Command {
+        self.agent(cwd).command()
+    }
+
+    fn agent(&self, cwd: &str) -> LoginShell {
+        LoginShell::program(&self.program, [NO_AUTO_UPDATE, "agent", "stdio"]).current_dir(cwd)
+    }
+
+    /// Task worktrees are new checkouts Grok has never been asked to trust, and without trust it
+    /// skips the repository's instructions, skills and hooks, as no other chat agent does. Only
+    /// the chat needs them; reading a conversation must not run the repository's hooks.
+    fn chat_command(&self, cwd: &str) -> Command {
+        self.agent(cwd).env(FOLDER_TRUST_ENV, "0").command()
+    }
+
+    /// The result of `method` sent to a short-lived agent in `cwd`, with the session updates it
+    /// sent before answering.
+    fn ask(&self, cwd: &str, method: &str, params: Value) -> Result<(Value, Vec<Value>), String> {
+        let lines = [
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": initialize_params() }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": method, "params": params }),
+        ];
+        let updates = RefCell::new(Vec::new());
+        let result = exchange(self.command(cwd), &lines, |message| {
+            if message["method"] == "session/update" {
+                updates
+                    .borrow_mut()
+                    .push(message["params"]["update"].clone());
+                return None;
+            }
+            let answer = message["id"] == 2 && message.get("method").is_none();
+            answer.then(|| match message.get("error") {
+                Some(error) => Err(error_message(error)),
+                None => Ok(message["result"].clone()),
+            })
+        })?;
+        Ok((result, updates.into_inner()))
+    }
+
+    fn load(&self, cwd: &str, id: &str) -> Result<Vec<Value>, String> {
+        let params = json!({ "sessionId": id, "cwd": cwd, "mcpServers": [] });
+        self.ask(cwd, "session/load", params)
+            .map(|(_, updates)| updates)
+    }
+
+    /// A new conversation holding `source`'s turns up to `last` (the prompt index of the last one
+    /// kept), or an empty one when none is kept.
+    fn fork(&self, cwd: &str, source: &str, last: Option<u64>) -> Result<String, String> {
+        let (method, params, field) = match last {
+            Some(index) => (
+                "_x.ai/session/fork",
+                json!({
+                    "sourceSessionId": source, "sourceCwd": cwd, "newCwd": cwd,
+                    "targetPromptIndex": index,
+                }),
+                "newSessionId",
+            ),
+            None => (
+                "session/new",
+                json!({ "cwd": cwd, "mcpServers": [] }),
+                "sessionId",
+            ),
+        };
+        let (result, _) = self.ask(cwd, method, params)?;
+        result[field]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| "Grok Build did not name the fork".into())
+    }
+}
+
+impl AgentAdapter for Grok {
+    fn id(&self) -> &'static str {
+        "grok"
+    }
+
+    fn label(&self) -> &'static str {
+        "Grok Build"
+    }
+
+    fn installed(&self) -> bool {
+        cli_available(&self.program)
+    }
+
+    fn capabilities(&self) -> AgentCapabilities {
+        AgentCapabilities {
+            fork: Some(ForkMethod::Relaunch),
+            review: false,
+            rename: true,
+            archive: false,
+            models: true,
+            effort: true,
+            permission_modes: &[PermissionMode::Interactive],
+            interrupt: true,
+            steer: true,
+            compact: false,
+            images: true,
+            headless: true,
+            tool_rules: false,
+            classifier_approval: false,
+            read_only: false,
+            structured_output: false,
+        }
+    }
+
+    fn chat_launch(&self, request: ChatRequest) -> Result<Launch, String> {
+        self.require_cli()?;
+        let unattended = matches!(request.permission, PermissionPolicy::Unattended(_));
+        if unattended || request.output_schema.is_some() {
+            return Err(ONLY_ATTENDED.into());
+        }
+        let mut provider = AcpProvider::new(request.cwd.clone(), request.resume)
+            .continuing(request.handoff)
+            .with_hooks(Box::new(PromptIds));
+        if request.pinned {
+            provider = provider.pinned();
+        }
+        Ok(Launch {
+            command: self.chat_command(&request.cwd),
+            provider: Box::new(provider),
+            history: Vec::new(),
+        })
+    }
+
+    fn fork_method(&self) -> ForkMethod {
+        ForkMethod::Relaunch
+    }
+
+    /// Grok copies the turns before `item_id` into a conversation it names, keeping each
+    /// message's id; the chat then resumes the copy.
+    fn fork_launch(&self, request: ForkRequest) -> Result<ForkLaunch, String> {
+        self.require_cli()?;
+        let rewind = |error: String| format!("Cannot rewind the Grok Build conversation: {error}");
+        let updates = self.load(request.cwd, request.source).map_err(rewind)?;
+        let kept = messages_before(&updates, request.item_id)
+            .ok_or_else(|| rewind("Grok Build has no id for this message yet".into()))?;
+        let last = kept.last().map(|(_, index)| *index);
+        let conversation = self
+            .fork(request.cwd, request.source, last)
+            .map_err(rewind)?;
+        let handoff = request
+            .handoff
+            .filter(|_| kept.is_empty())
+            .map(String::from);
+        let launch = self.chat_launch(ChatRequest {
+            cwd: request.cwd.to_string(),
+            extra_dirs: request.extra_dirs.to_vec(),
+            resume: Some(conversation.clone()),
+            pinned: true,
+            fork: None,
+            handoff,
+            permission: PermissionPolicy::Interactive,
+            output_schema: None,
+            name: None,
+        })?;
+        Ok(ForkLaunch {
+            launch,
+            source: request.source.to_string(),
+            conversation,
+            copied: kept.into_iter().map(|(id, _)| (id.clone(), id)).collect(),
+        })
+    }
+
+    fn terminal_launch(&self, ctx: &LaunchContext) -> Result<LaunchSpec, String> {
+        self.require_cli()?;
+        Ok(LoginShell::program(&self.program, [] as [&str; 0])
+            .current_dir(ctx.canonical_dir)
+            .terminal())
+    }
+
+    fn sessions(&self, cwd: &str, current: Option<&str>) -> Result<SessionList, String> {
+        self.require_cli()?;
+        let (listed, _) = self
+            .ask(cwd, "session/list", json!({ "cwd": cwd }))
+            .map_err(|error| format!("Cannot list Grok Build conversations: {error}"))?;
+        Ok(SessionList {
+            sessions: summaries(&listed["sessions"], current),
+            can_rename: true,
+            can_archive: false,
+        })
+    }
+
+    fn history(
+        &self,
+        cwd: &str,
+        id: &str,
+        _fork: Option<&ConversationFork>,
+    ) -> Result<Vec<ChatItem>, String> {
+        self.require_cli()?;
+        Ok(replayed_items(&self.load(cwd, id)?))
+    }
+
+    fn rename_session(&self, cwd: &str, id: &str, title: &str) -> Result<(), String> {
+        self.require_cli()?;
+        let params = json!({ "sessionId": id, "title": title });
+        self.ask(cwd, "_x.ai/session/rename", params)
+            .map(drop)
+            .map_err(|error| format!("Cannot rename the Grok Build conversation: {error}"))
+    }
+
+    /// `grok login` prints its sign-in page instead of opening it when it has no terminal, and
+    /// exits once the user finishes there. ACP's `authenticate` waits without opening anything.
+    fn sign_in(&self, cwd: &str, open: &dyn Fn(&str)) -> Result<(), String> {
+        self.require_cli()?;
+        let command = LoginShell::program(&self.program, [NO_AUTO_UPDATE, "login"])
+            .current_dir(cwd)
+            .command();
+        log_in(command, open, self.sign_in_patience)
+            .map_err(|error| format!("Cannot sign in to Grok Build: {error}"))
+    }
+
+    /// Grok keeps a conversation renamed from another process, so no rename needs the live one.
+    fn live_session_renames_itself(&self) -> bool {
+        false
+    }
+
+    fn alert_hooks(&self) -> AlertHooks {
+        AlertHooks {
+            agent: "grok",
+            config: std::env::temp_dir().join("wtm-grok-agent-hooks.json"),
+            specs: &[],
+            async_handlers: false,
+        }
+    }
+
+    fn usage_source(&self) -> Box<dyn UsageSource> {
+        Box::new(NoUsage)
+    }
+}
+
+/// Grok names the user message of a turn in its `session/prompt` result.
+struct PromptIds;
+
+impl AcpHooks for PromptIds {
+    fn last_user_message_id(&self, _session_id: &str) -> Option<String> {
+        None
+    }
+
+    fn prompt_message_id(&self, result: &Value) -> Option<String> {
+        result["_meta"]["promptId"].as_str().map(String::from)
+    }
+
+    fn sign_in_hint(&self) -> Option<&'static str> {
+        Some(SIGN_IN)
+    }
+}
+
+/// Runs `command`, handing `open` each page it prints, until it exits or prints nothing for
+/// `patience`.
+fn log_in(mut command: Command, open: &dyn Fn(&str), patience: Duration) -> Result<(), String> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut process = OwnedProcess::spawn(&mut command)?;
+    let output = process
+        .child_mut()
+        .stderr
+        .take()
+        .ok_or("no sign-in output")?;
+    let (lines, received) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            let _ = lines.send(line);
+        }
+    });
+    let mut last = String::from("grok login failed");
+    loop {
+        match received.recv_timeout(patience) {
+            Ok(line) => {
+                let line = line.trim();
+                if line.starts_with("https://") {
+                    open(line);
+                } else if !line.is_empty() {
+                    last = line.to_string();
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => return Err("it was not finished in time".into()),
+        }
+    }
+    match process.child_mut().wait() {
+        Ok(status) if status.success() => Ok(()),
+        _ => Err(last),
+    }
+}
+
+fn error_message(error: &Value) -> String {
+    if let Some(hinted) = sign_in_error(error, SIGN_IN) {
+        return hinted;
+    }
+    let message = error["message"].as_str().unwrap_or("Grok Build failed");
+    match error["data"].as_str() {
+        Some(detail) => format!("{message}: {detail}"),
+        None => message.to_string(),
+    }
+}
+
+/// The user messages a replay sent before `item_id`, with their prompt indexes; `None` when the
+/// replay never named `item_id`.
+fn messages_before(updates: &[Value], item_id: &str) -> Option<Vec<(String, u64)>> {
+    let mut messages: Vec<(String, u64)> = Vec::new();
+    for update in updates {
+        if update["sessionUpdate"] != "user_message_chunk" {
+            continue;
+        }
+        let meta = &update["_meta"];
+        let (Some(id), Some(index)) = (meta["messageId"].as_str(), meta["promptIndex"].as_u64())
+        else {
+            continue;
+        };
+        if id == item_id {
+            return Some(messages);
+        }
+        if messages.last().map(|(last, _)| last.as_str()) != Some(id) {
+            messages.push((id.to_string(), index));
+        }
+    }
+    None
+}
+
+/// The folder's conversations, newest first.
+fn summaries(sessions: &Value, current: Option<&str>) -> Vec<SessionSummary> {
+    let mut summaries: Vec<SessionSummary> = sessions
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|session| {
+            let id = session["sessionId"].as_str()?;
+            Some(SessionSummary {
+                current: current == Some(id),
+                id: id.to_string(),
+                title: truncate(session["title"].as_str().unwrap_or_default()),
+                updated_at: seconds(session["updatedAt"].as_str().unwrap_or_default()),
+            })
+        })
+        .collect();
+    summaries.sort_by_key(|summary| std::cmp::Reverse(summary.updated_at));
+    summaries.truncate(LIST_LIMIT);
+    summaries
+}
+
+fn seconds(timestamp: &str) -> u64 {
+    timestamp
+        .parse::<jiff::Timestamp>()
+        .map_or(0, |time| time.as_second().max(0) as u64)
+}
+
+#[cfg(test)]
+#[path = "grok_tests.rs"]
+mod tests;

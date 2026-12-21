@@ -471,6 +471,9 @@ pub struct ChatControls {
     pub hooks: Option<Box<HookControls>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp: Option<Box<McpControls>>,
+    /// The session failed because the agent is signed out, and its adapter can sign it in.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sign_in: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]

@@ -213,6 +213,7 @@ pub fn run() {
                 commands::chat::tabs::chat_tab_set_agent,
                 commands::chat::tabs::chat_tab_close,
                 commands::chat::chat_sessions,
+                commands::chat::chat_sign_in,
                 commands::chat::chat_conversation_digest,
                 commands::chat::chat_session_rename,
                 commands::chat::chat_session_archive,

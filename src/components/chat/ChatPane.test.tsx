@@ -1404,6 +1404,88 @@ describe("ChatPane", () => {
     );
   });
 
+  const signedOut = () =>
+    snapshot({
+      items: [],
+      status: { kind: "failed", message: "Authentication required" },
+      controls: { ...snapshot().controls, signIn: true },
+    });
+
+  const signInCalls = () =>
+    mocks.invoke.mock.calls.filter(([command]) => command === "chat_sign_in");
+
+  it("signs a signed-out agent in from its failed chat and restarts it", async () => {
+    let finish: () => void = () => undefined;
+    mocks.openUrl.mockReset().mockResolvedValue(undefined);
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "chat_open") return Promise.resolve(signedOut());
+      if (command === "chat_sign_in") return new Promise<void>((resolve) => (finish = resolve));
+      return Promise.resolve(undefined);
+    });
+    render(<ChatPane taskId="t1" agent="codex" folders={["/wt/a"]} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in to Codex" }));
+    await screen.findByText("Opening the sign-in page for Codex…");
+    expect(signInCalls()[0][1]).toMatchObject({ agent: "codex", folders: ["/wt/a"] });
+    const pages = mocks.channels[mocks.channels.length - 1];
+    act(() => pages.onmessage?.("https://example.test/login"));
+    await screen.findByText("Finish signing in to Codex in your browser.");
+    expect(screen.getByText("https://example.test/login")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open sign-in page" }));
+    expect(mocks.openUrl).toHaveBeenCalledTimes(2);
+    mocks.invoke.mockClear();
+    act(() => finish());
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        "chat_open",
+        expect.objectContaining({ mode: "restart" })
+      )
+    );
+  });
+
+  it("leaves a chat restarted meanwhile alone once signing in finishes", async () => {
+    let finish: () => void = () => undefined;
+    let opened = signedOut();
+    mocks.openUrl.mockReset().mockResolvedValue(undefined);
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "chat_open") return Promise.resolve(opened);
+      if (command === "chat_sign_in") return new Promise<void>((resolve) => (finish = resolve));
+      return Promise.resolve(undefined);
+    });
+    render(<ChatPane taskId="t1" agent="codex" folders={["/wt/a"]} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in to Codex" }));
+    opened = snapshot();
+    fireEvent.click(screen.getByRole("button", { name: "Restart chat" }));
+    await screen.findByText("Fix the bug");
+    mocks.invoke.mockClear();
+    act(() => finish());
+    await act(async () => undefined);
+    expect(mocks.invoke).not.toHaveBeenCalledWith("chat_open", expect.anything());
+  });
+
+  it("says why signing in failed and offers it again", async () => {
+    let fail: (error: string) => void = () => undefined;
+    mocks.openUrl.mockReset().mockRejectedValueOnce(new Error("no browser"));
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "chat_open") return Promise.resolve(signedOut());
+      if (command === "chat_sign_in") return new Promise<void>((_, reject) => (fail = reject));
+      return Promise.resolve(undefined);
+    });
+    render(<ChatPane taskId="t1" agent="codex" folders={["/wt/a"]} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in to Codex" }));
+    const pages = mocks.channels[mocks.channels.length - 1];
+    act(() => pages.onmessage?.("https://example.test/login"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not open the sign-in page: Error: no browser"
+    );
+    act(() => fail("Cannot sign in to Grok Build: Sign-in was cancelled"));
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Cannot sign in to Grok Build: Sign-in was cancelled"
+      )
+    );
+    expect(screen.getByRole("button", { name: "Sign in to Codex" })).toBeEnabled();
+  });
+
   it("detaches its own generation on unmount without closing the session", async () => {
     const view = render(<ChatPane taskId="t1" agent="codex" folders={["/wt/a"]} />);
     await screen.findByText("Fix the bug");

@@ -1929,6 +1929,25 @@ pub async fn chat_sessions<R: Runtime>(
     blocking(move || adapter.sessions(&cwd, current.as_deref())).await
 }
 
+/// Signs `agent` in to its account from the task's main folder, for a chat it refused signed out,
+/// sending `pages` each page where the user finishes signing in.
+#[tauri::command]
+pub async fn chat_sign_in<R: Runtime>(
+    app: AppHandle<R>,
+    agent: String,
+    folders: Vec<String>,
+    pages: Channel<String>,
+) -> Result<(), String> {
+    let adapter = Agents::of(&app).get(&agent)?;
+    let cwd = primary_folder(&folders)?;
+    blocking(move || {
+        adapter.sign_in(&cwd, &|page| {
+            let _ = pages.send(page.to_string());
+        })
+    })
+    .await
+}
+
 /// A task's conversation as another task's agent reads it on demand, through `wtm task conversation`.
 #[tauri::command]
 pub async fn chat_conversation_digest<R: Runtime>(
