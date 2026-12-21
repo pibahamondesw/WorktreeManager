@@ -54,7 +54,33 @@ impl Grant {
         Grant::PrReply,
         Grant::PrReady,
     ];
+
+    /// The shell commands the grant allows, as patterns where `*` matches anything.
+    pub fn commands(self) -> &'static [&'static str] {
+        match self {
+            Grant::Commit => &["git add *", "git commit *"],
+            Grant::Push => &["git push *"],
+            Grant::PrCreate => &["gh pr create *"],
+            Grant::PrUpdate => &["gh pr edit *"],
+            Grant::PrComment => &["gh pr comment *"],
+            Grant::PrReply => &["gh api repos/*/pulls/*/comments/*/replies *"],
+            Grant::PrReady => &["gh pr ready *"],
+        }
+    }
 }
+
+/// Commands no grant ever allows: merging, skipping hooks and force pushing (`--force`,
+/// `--force-with-lease`, `--force-if-includes`, `-f` and `+refspec`), which only the engine's
+/// `git.push` effect may do.
+pub const ALWAYS_DENIED_COMMANDS: [&str; 7] = [
+    "gh pr merge *",
+    "git * --no-verify*",
+    "git push *--force*",
+    "git push -f*",
+    "git push * -f*",
+    "git push +*",
+    "git push * +*",
+];
 
 /// What an unattended session does with a tool call no rule allows or denies.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
