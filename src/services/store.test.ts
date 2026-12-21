@@ -465,7 +465,6 @@ describe("loadEditorApp", () => {
   it.each([
     { editorApp: "vscode", expected: "vscode-web", kind: "editor" },
     { editorApp: "vscode-claude", expected: "vscode-web", kind: "editor" },
-    { editorApp: "opencode", expected: "opencode-web", kind: "opencode" },
   ])("migrates $editorApp to an embedded task surface", async ({ editorApp, expected, kind }) => {
     seed(STORE, { editorApp });
     const module = await loadModule();
@@ -494,6 +493,22 @@ describe("loadAgentViews", () => {
     seed(STORE, {});
     expect(await (await loadModule()).loadAgentViews()).toEqual({});
   });
+
+  it.each(["opencode-web", "opencode"])(
+    "moves the %s editor to the OpenCode agent in its remembered view",
+    async (editorApp) => {
+      seed(STORE, { editorApp, agentViews: { opencode: "terminal" } });
+      const module = await loadModule();
+
+      const editor = await module.loadEditorApp();
+
+      expect(editor).toBe("opencode");
+      expect(taskSurfaceFor(editor, await module.loadAgentViews())).toEqual({
+        kind: "terminal",
+        agent: "opencode",
+      });
+    }
+  );
 
   it("maps the retired chat editor ids back to their agents", async () => {
     seed(STORE, { editorApp: "codex-chat" });

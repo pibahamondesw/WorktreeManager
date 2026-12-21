@@ -91,7 +91,7 @@ fn open_editor_blocking(
         "vscode-web" => open_workspace_editor(VSCODE_APP),
         #[cfg(not(windows))]
         "vscode-web" => Err("VS Code runs embedded; use vscode_open".to_string()),
-        "opencode-web" => Err("OpenCode runs embedded; use opencode_open".to_string()),
+        "opencode" => Err("OpenCode runs embedded; use terminal_open".to_string()),
         "zed" => Ok(OpenEditorResult::message(open_zed(&folders)?)),
         _ => Err(format!("Unknown editor: {}", editor)),
     }
@@ -230,9 +230,9 @@ pub fn check_app_installed(editor: String) -> Result<bool, String> {
         "vscode-web" => Ok(cli_available(windows_cli(VSCODE_APP))),
         #[cfg(not(windows))]
         "vscode-web" => Ok(true),
-        "opencode-web" => Ok(cli_available("opencode")),
         "claude-code" => Ok(Agents::default().get("claude")?.installed()),
         "codex" => Ok(Agents::default().get("codex")?.installed()),
+        "opencode" => Ok(Agents::default().get("opencode")?.installed()),
         "zed" => Ok(gui_app_exists("Zed")),
         _ => Err(format!("Unknown editor: {}", editor)),
     }
@@ -563,7 +563,7 @@ mod tests {
 
     #[test]
     fn retired_external_editors_are_no_longer_supported() {
-        for editor in ["vscode", "opencode"] {
+        for editor in ["vscode", "opencode-web"] {
             let opened = open_editor_blocking(
                 editor.into(),
                 vec!["/tmp".into()],
@@ -580,25 +580,6 @@ mod tests {
     }
 
     #[test]
-    fn opencode_embedded_runs_inside_the_app_and_needs_its_cli() {
-        let opened = open_editor_blocking(
-            "opencode-web".into(),
-            vec!["/tmp".into()],
-            "t1",
-            None,
-            &TaskWorkspaceFiles::default(),
-        );
-        assert_eq!(
-            opened.err().as_deref(),
-            Some("OpenCode runs embedded; use opencode_open")
-        );
-        assert_eq!(
-            check_app_installed("opencode-web".into()),
-            Ok(cli_available("opencode"))
-        );
-    }
-
-    #[test]
     fn zed_opens_every_folder_through_its_cli() {
         let opened = open_editor_blocking(
             "zed".into(),
@@ -612,8 +593,33 @@ mod tests {
     }
 
     #[test]
+    fn embedded_agents_open_through_the_terminal_instead() {
+        for (editor, label) in [
+            ("claude-code", "Claude Code"),
+            ("codex", "Codex"),
+            ("opencode", "OpenCode"),
+        ] {
+            let opened = open_editor_blocking(
+                editor.into(),
+                vec!["/tmp".into()],
+                "t1",
+                None,
+                &TaskWorkspaceFiles::default(),
+            );
+            assert_eq!(
+                opened.err(),
+                Some(format!("{label} runs embedded; use terminal_open"))
+            );
+        }
+    }
+
+    #[test]
     fn embedded_agents_are_installed_when_their_cli_resolves() {
-        for (editor, cli) in [("claude-code", "claude"), ("codex", "codex")] {
+        for (editor, cli) in [
+            ("claude-code", "claude"),
+            ("codex", "codex"),
+            ("opencode", "opencode"),
+        ] {
             assert_eq!(check_app_installed(editor.into()), Ok(cli_available(cli)));
         }
     }

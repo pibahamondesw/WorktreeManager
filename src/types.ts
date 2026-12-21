@@ -163,7 +163,7 @@ export interface IssueLinearInfo {
   labels?: TaskLabel[];
 }
 
-export type EditorApp = "cursor" | "vscode-web" | "claude-code" | "codex" | "opencode-web" | "zed";
+export type EditorApp = "cursor" | "vscode-web" | "claude-code" | "codex" | "opencode" | "zed";
 
 export const DEFAULT_EDITOR_APP: EditorApp = "vscode-web";
 
@@ -193,7 +193,7 @@ export const EDITOR_CONFIG_PATHS: Record<EditorApp, string[]> = {
   "vscode-web": [".vscode", ".claude"],
   "claude-code": [".claude"],
   codex: [".codex", ".agents"],
-  "opencode-web": [".opencode"],
+  opencode: [".opencode"],
   zed: [".zed", ".claude"],
 };
 
@@ -213,16 +213,16 @@ export const EDITOR_REQUIREMENTS: Record<
   "vscode-web": { apps: [], clis: IS_WINDOWS ? ["code"] : [], optionalClis: [] },
   "claude-code": { apps: [], clis: ["claude"], optionalClis: [] },
   codex: { apps: [], clis: ["codex"], optionalClis: [] },
-  "opencode-web": { apps: [], clis: ["opencode"], optionalClis: [] },
+  opencode: { apps: [], clis: ["opencode"], optionalClis: [] },
   zed: { apps: ["Zed"], clis: [], optionalClis: ["zed"] },
 };
 
 export const EDITOR_APPS: { id: EditorApp; label: string; isCli: boolean }[] = [
   { id: "vscode-web", label: "VSCode", isCli: false },
   { id: "cursor", label: "Cursor", isCli: false },
-  { id: "opencode-web", label: "OpenCode", isCli: false },
   { id: "claude-code", label: "Claude Code", isCli: true },
   { id: "codex", label: "Codex", isCli: true },
+  { id: "opencode", label: "OpenCode", isCli: true },
   { id: "zed", label: "Zed", isCli: false },
 ];
 
