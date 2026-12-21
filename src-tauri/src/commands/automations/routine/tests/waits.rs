@@ -1164,8 +1164,10 @@ steps:
 
 fn publishes_again_with_its_tracker_issue(harness: &Harness, run_id: &str) {
     wait_until(|| {
-        let item = &harness.state(run_id).items[0];
-        item.steps.len() > 3 && item.status != ItemStatus::Active
+        harness.state(run_id).items[0]
+            .steps
+            .iter()
+            .any(|attempt| attempt.step == "ci" && attempt.attempt == 2)
     });
     let run = harness.state(run_id);
     assert_eq!(
