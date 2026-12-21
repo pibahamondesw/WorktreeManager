@@ -1,8 +1,9 @@
 //! Grok Build. The chat speaks ACP to `grok agent stdio`; Grok's own ACP extensions rename its
 //! conversations and fork them at a message, over a short-lived `grok agent stdio` like listing
 //! and history. Conversations live in the user's Grok history, shared with its terminal, and a
-//! replay names each user message, so a resumed chat can rewind to any of them. Sessions run in
-//! the permission mode the user's Grok settings pick; unattended runs are not offered yet.
+//! replay names each user message, so a resumed chat can rewind to any of them. Chats run in the
+//! permission mode the user's Grok and Claude settings pick; unattended ones run in the mode their
+//! policy names, with its rules.
 
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader};
@@ -12,7 +13,8 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::permission::{PermissionMode, PermissionPolicy};
+use super::claude::tool_rules;
+use super::permission::{PermissionMode, PermissionPolicy, UnattendedMode, UnattendedPolicy};
 use super::{
     AgentAdapter, AgentCapabilities, ChatRequest, ConversationFork, ForkLaunch, ForkMethod,
     ForkRequest, LaunchContext, LaunchSpec,
@@ -30,10 +32,11 @@ use crate::commands::process::OwnedProcess;
 
 const SIGN_IN_PATIENCE: Duration = Duration::from_secs(600);
 const FOLDER_TRUST_ENV: &str = "GROK_FOLDER_TRUST";
+const AUTO_MODE_ENV: &str = "GROK_AUTO_PERMISSION_MODE";
+const EDITING_TOOLS: [&str; 1] = ["Edit"];
 const NO_AUTO_UPDATE: &str = "--no-auto-update";
 const SIGN_IN: &str = "Sign in with `grok login` in a terminal";
 const MISSING_CLI: &str = "grok CLI not found on PATH (see Doctor)";
-const ONLY_ATTENDED: &str = "Grok Build chats only with someone to answer its requests";
 
 pub struct Grok {
     program: String,
@@ -73,8 +76,17 @@ impl Grok {
     /// Task worktrees are new checkouts Grok has never been asked to trust, and without trust it
     /// skips the repository's instructions, skills and hooks, as no other chat agent does. Only
     /// the chat needs them; reading a conversation must not run the repository's hooks.
-    fn chat_command(&self, cwd: &str) -> Command {
-        self.agent(cwd).env(FOLDER_TRUST_ENV, "0").command()
+    fn chat_command(&self, cwd: &str, permission: &PermissionPolicy) -> Command {
+        let PermissionPolicy::Unattended(policy) = permission else {
+            return self.agent(cwd).env(FOLDER_TRUST_ENV, "0").command();
+        };
+        let mut shell = LoginShell::program(&self.program, unattended_args(policy))
+            .current_dir(cwd)
+            .env(FOLDER_TRUST_ENV, "0");
+        if policy.mode == UnattendedMode::Strict {
+            shell = shell.env(AUTO_MODE_ENV, "0");
+        }
+        shell.command()
     }
 
     /// The result of `method` sent to a short-lived agent in `cwd`, with the session updates it
@@ -154,33 +166,38 @@ impl AgentAdapter for Grok {
             archive: false,
             models: true,
             effort: true,
-            permission_modes: &[PermissionMode::Interactive],
+            permission_modes: &[PermissionMode::Interactive, PermissionMode::Unattended],
             interrupt: true,
             steer: true,
             compact: false,
             images: true,
             headless: true,
-            tool_rules: false,
-            classifier_approval: false,
-            read_only: false,
-            structured_output: false,
+            tool_rules: true,
+            classifier_approval: true,
+            read_only: true,
+            structured_output: true,
         }
     }
 
     fn chat_launch(&self, request: ChatRequest) -> Result<Launch, String> {
         self.require_cli()?;
-        let unattended = matches!(request.permission, PermissionPolicy::Unattended(_));
-        if unattended || request.output_schema.is_some() {
-            return Err(ONLY_ATTENDED.into());
+        if let PermissionPolicy::Unattended(policy) = &request.permission {
+            refuse_split_rules(policy)?;
         }
         let mut provider = AcpProvider::new(request.cwd.clone(), request.resume)
             .continuing(request.handoff)
+            .held_to(request.output_schema.as_ref())?
             .with_hooks(Box::new(PromptIds));
         if request.pinned {
             provider = provider.pinned();
         }
+        if let PermissionPolicy::Unattended(policy) = &request.permission {
+            provider = provider
+                .without_lasting_approvals()
+                .opened_with(session_meta(policy));
+        }
         Ok(Launch {
-            command: self.chat_command(&request.cwd),
+            command: self.chat_command(&request.cwd, &request.permission),
             provider: Box::new(provider),
             history: Vec::new(),
         })
@@ -290,6 +307,48 @@ impl AgentAdapter for Grok {
     fn usage_source(&self) -> Box<dyn UsageSource> {
         Box::new(NoUsage)
     }
+}
+
+/// Grok enforces `--allow` and `--deny` rules given before `agent stdio` in every session of the
+/// process, above the user's own rules; deny wins over any allow. It runs a separate process, not
+/// the shared leader those flags cannot reach.
+fn unattended_args(policy: &UnattendedPolicy) -> Vec<String> {
+    let (allow, deny) = tool_rules(policy, &EDITING_TOOLS);
+    let rules = allow
+        .into_iter()
+        .flat_map(|rule| ["--allow".to_string(), rule])
+        .chain(
+            deny.into_iter()
+                .flat_map(|rule| ["--deny".to_string(), rule]),
+        );
+    std::iter::once(NO_AUTO_UPDATE.to_string())
+        .chain(rules)
+        .chain(["agent", "--no-leader", "stdio"].map(String::from))
+        .collect()
+}
+
+/// Grok reads a comma, or a space after a closing parenthesis, as the start of another rule, and
+/// stops the launch on the malformed halves; refusing those rules says why.
+fn refuse_split_rules(policy: &UnattendedPolicy) -> Result<(), String> {
+    match policy
+        .allow
+        .iter()
+        .chain(&policy.deny)
+        .find(|rule| rule.contains(',') || rule.contains(") "))
+    {
+        Some(rule) => Err(format!(
+            "Grok Build splits tool rules at a comma or at a space after `)`; rewrite the rule without them: {rule}"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Grok ignores `--permission-mode` here and seeds a session's mode from the user's Grok and
+/// Claude settings. `auto` asks for its classifier in the session's `_meta`; `strict` turns Auto
+/// mode off for the process, so the session asks. Either way a call no rule decides reaches the
+/// app as a request, which the pending timeout resolves; always-approve is never turned on.
+fn session_meta(policy: &UnattendedPolicy) -> Value {
+    json!({ "autoMode": policy.mode == UnattendedMode::Auto, "yoloMode": false })
 }
 
 /// Grok names the user message of a turn in its `session/prompt` result.

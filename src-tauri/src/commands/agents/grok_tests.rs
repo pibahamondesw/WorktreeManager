@@ -3,9 +3,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::*;
-use crate::commands::agents::permission::UnattendedPolicy;
+use crate::commands::agents::permission::{Grant, UnattendedPolicy};
 use crate::commands::chat::test_support::{
-    ChatEvent, ChatProvider, ChatSnapshot, ChatStatus, ProviderOutput,
+    ChatEvent, ChatProvider, ChatSnapshot, ChatStatus, PendingKind, ProviderOutput,
 };
 use crate::commands::chat::ItemKind;
 
@@ -162,7 +162,7 @@ fn answered(id: u64, result: Value) -> Value {
 }
 
 #[test]
-fn grok_chats_steers_rewinds_and_renames_but_does_not_archive_or_run_unattended() {
+fn grok_chats_steers_rewinds_renames_and_runs_unattended_but_does_not_archive() {
     let grok = Grok::new("/missing-test-agent");
     assert_eq!((grok.id(), grok.label()), ("grok", "Grok Build"));
     assert_eq!(
@@ -174,16 +174,16 @@ fn grok_chats_steers_rewinds_and_renames_but_does_not_archive_or_run_unattended(
             archive: false,
             models: true,
             effort: true,
-            permission_modes: &[PermissionMode::Interactive],
+            permission_modes: &[PermissionMode::Interactive, PermissionMode::Unattended],
             interrupt: true,
             steer: true,
             compact: false,
             images: true,
             headless: true,
-            tool_rules: false,
-            classifier_approval: false,
-            read_only: false,
-            structured_output: false,
+            tool_rules: true,
+            classifier_approval: true,
+            read_only: true,
+            structured_output: true,
         }
     );
     assert_eq!(grok.fork_method(), ForkMethod::Relaunch);
@@ -247,26 +247,204 @@ fn chat_runs_the_acp_agent_in_the_worktree_without_updating_itself() {
     assert!(launch.history.is_empty());
 }
 
-#[test]
-fn unattended_or_schema_bound_chats_are_refused() {
-    let fake = Fake::new("unattended");
-    let grok = fake.adapter();
-    let unattended = ChatRequest {
-        permission: PermissionPolicy::Unattended(UnattendedPolicy::default()),
+fn unattended(fake: &Fake, policy: UnattendedPolicy) -> ChatRequest {
+    ChatRequest {
+        permission: PermissionPolicy::Unattended(policy),
         ..chat_request(&fake.work())
-    };
-    assert_eq!(
-        grok.chat_launch(unattended).err().as_deref(),
-        Some(ONLY_ATTENDED)
+    }
+}
+
+fn env_of(command: &Command, key: &str) -> Option<String> {
+    command
+        .get_envs()
+        .find(|(name, _)| *name == key)
+        .and_then(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()))
+}
+
+/// The provider of `request`'s launch, through its `initialize`, and what it sent to open the
+/// session.
+fn opened(fake: &Fake, request: ChatRequest) -> (Box<dyn ChatProvider>, Value) {
+    let mut provider = fake.adapter().chat_launch(request).unwrap().provider;
+    provider.start(&mut ProviderOutput::default());
+    let out = feed(
+        provider.as_mut(),
+        answered(1, json!({ "agentCapabilities": { "loadSession": true } })),
     );
+    let sent = serde_json::from_str(&out.writes[0]).unwrap();
+    (provider, sent)
+}
+
+#[test]
+fn unattended_chats_run_the_policy_rules_in_their_own_agent() {
+    let fake = Fake::new("unattended-rules");
+    let policy = UnattendedPolicy {
+        allow: vec!["Bash(cargo test *)".into()],
+        deny: vec!["WebFetch".into()],
+        grants: vec![Grant::Push],
+        ..UnattendedPolicy::default()
+    };
+    let launch = fake
+        .adapter()
+        .chat_launch(unattended(&fake, policy))
+        .unwrap();
+    let args = args_of(&launch.command);
+    let flags = &args[args.iter().position(|arg| *arg == fake.program()).unwrap() + 1..];
+    let pairs = |flag: &str| -> Vec<String> {
+        flags
+            .windows(2)
+            .filter(|pair| pair[0] == flag)
+            .map(|pair| pair[1].clone())
+            .collect()
+    };
+    assert_eq!(flags[0], NO_AUTO_UPDATE);
+    assert_eq!(flags[flags.len() - 3..], ["agent", "--no-leader", "stdio"]);
+    assert_eq!(pairs("--allow"), ["Bash(cargo test *)", "Bash(git push *)"]);
+    let deny = pairs("--deny");
+    assert_eq!(deny[0], "WebFetch");
+    assert!(deny.contains(&"Bash(gh pr create *)".to_string()));
+    assert!(deny.contains(&"Bash(git push *--force*)".to_string()));
+    assert!(deny.contains(&"Bash(* git push *--force*)".to_string()));
+    assert!(!deny.contains(&"Bash(git push *)".to_string()));
+    assert_eq!(
+        env_of(&launch.command, FOLDER_TRUST_ENV).as_deref(),
+        Some("0")
+    );
+    assert_eq!(env_of(&launch.command, AUTO_MODE_ENV), None);
+}
+
+#[test]
+fn rules_grok_would_split_refuse_the_launch() {
+    let fake = Fake::new("unattended-split");
+    for rule in ["Bash(gh pr view --json title,body)", "Bash(echo a) Edit(x)"] {
+        let policy = UnattendedPolicy {
+            deny: vec![rule.into()],
+            ..UnattendedPolicy::default()
+        };
+        let error = fake
+            .adapter()
+            .chat_launch(unattended(&fake, policy))
+            .err()
+            .unwrap();
+        assert!(error.ends_with(rule), "{error}");
+    }
+}
+
+#[test]
+fn read_only_chats_deny_edits_and_every_operation() {
+    let fake = Fake::new("unattended-read-only");
+    let policy = UnattendedPolicy {
+        grants: vec![Grant::Commit],
+        read_only: true,
+        ..UnattendedPolicy::default()
+    };
+    let launch = fake
+        .adapter()
+        .chat_launch(unattended(&fake, policy))
+        .unwrap();
+    let args = args_of(&launch.command);
+    assert!(!args.contains(&"--allow".to_string()));
+    let denied: Vec<&String> = args
+        .windows(2)
+        .filter(|pair| pair[0] == "--deny")
+        .map(|pair| &pair[1])
+        .collect();
+    assert!(denied.contains(&&"Edit".to_string()));
+    assert!(denied.contains(&&"Bash(git commit *)".to_string()));
+}
+
+#[test]
+fn auto_chats_ask_for_the_classifier_and_never_always_approve() {
+    let fake = Fake::new("unattended-auto");
+    let (_, sent) = opened(&fake, unattended(&fake, UnattendedPolicy::default()));
+    assert_eq!(sent["method"], "session/new");
+    assert_eq!(
+        sent["params"]["_meta"],
+        json!({ "autoMode": true, "yoloMode": false })
+    );
+}
+
+#[test]
+fn strict_chats_turn_auto_mode_off_so_their_calls_ask() {
+    let fake = Fake::new("unattended-strict");
+    let policy = UnattendedPolicy {
+        mode: UnattendedMode::Strict,
+        ..UnattendedPolicy::default()
+    };
+    let launch = fake
+        .adapter()
+        .chat_launch(unattended(&fake, policy.clone()))
+        .unwrap();
+    assert_eq!(env_of(&launch.command, AUTO_MODE_ENV).as_deref(), Some("0"));
+    let resumed = ChatRequest {
+        resume: Some(SOURCE.into()),
+        ..unattended(&fake, policy)
+    };
+    let (_, sent) = opened(&fake, resumed);
+    assert_eq!(sent["method"], "session/load");
+    assert_eq!(sent["params"]["sessionId"], SOURCE);
+    assert_eq!(
+        sent["params"]["_meta"],
+        json!({ "autoMode": false, "yoloMode": false })
+    );
+}
+
+#[test]
+fn attended_chats_open_their_session_without_settings() {
+    let fake = Fake::new("attended-meta");
+    let (_, sent) = opened(&fake, chat_request(&fake.work()));
+    assert!(sent["params"].get("_meta").is_none());
+}
+
+#[test]
+fn unattended_requests_offer_no_always_allow() {
+    let fake = Fake::new("unattended-once");
+    let (mut provider, _) = opened(&fake, unattended(&fake, UnattendedPolicy::default()));
+    feed(
+        provider.as_mut(),
+        answered(2, json!({ "sessionId": "ses" })),
+    );
+    let asked = feed(
+        provider.as_mut(),
+        json!({ "jsonrpc": "2.0", "id": 9, "method": "session/request_permission", "params": {
+            "sessionId": "ses",
+            "toolCall": { "toolCallId": "call_1", "title": "rm", "kind": "execute", "rawInput": { "command": "rm x" } },
+            "options": [
+                { "optionId": "always", "kind": "allow_always", "name": "Yes, and don't ask again" },
+                { "optionId": "once", "kind": "allow_once", "name": "Yes" },
+                { "optionId": "reject", "kind": "reject_once", "name": "No" },
+            ],
+        } }),
+    );
+    let mut snapshot = ChatSnapshot::new(1);
+    for event in &asked.events {
+        snapshot.apply(event);
+    }
+    let PendingKind::Approval { decisions, .. } = &snapshot.pending[0].kind else {
+        panic!("not an approval");
+    };
+    let ids: Vec<&str> = decisions
+        .iter()
+        .map(|decision| decision.id.as_str())
+        .collect();
+    assert_eq!(ids, ["allow", "deny"]);
+}
+
+#[test]
+fn schema_bound_chats_hold_their_replies_to_the_schema() {
+    let fake = Fake::new("schema");
     let bound = ChatRequest {
         output_schema: Some(json!({ "type": "object" })),
-        ..chat_request(&fake.work())
+        ..unattended(&fake, UnattendedPolicy::default())
     };
-    assert_eq!(
-        grok.chat_launch(bound).err().as_deref(),
-        Some(ONLY_ATTENDED)
+    let (mut provider, _) = opened(&fake, bound);
+    feed(
+        provider.as_mut(),
+        answered(2, json!({ "sessionId": "ses" })),
     );
+    let mut out = ProviderOutput::default();
+    provider.send("Review it", &[], &mut out).unwrap();
+    let prompt = out.writes.last().unwrap();
+    assert!(prompt.contains("result-schema"), "{prompt}");
 }
 
 #[test]

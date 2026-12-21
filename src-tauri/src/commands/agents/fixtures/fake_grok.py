@@ -73,7 +73,7 @@ def main():
     append("launches.jsonl", {
         "args": args, "cwd": os.getcwd(), "folderTrust": os.environ.get("GROK_FOLDER_TRUST"),
     })
-    if args[-2:] == ["agent", "stdio"]:
+    if args[-1:] == ["stdio"]:
         serve()
     elif args[-1:] == ["login"]:
         log_in()

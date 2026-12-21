@@ -542,9 +542,8 @@ fn session_args(
 /// Interactive sessions let Claude's classifier approve what it can and ask about the rest.
 /// Unattended `auto` sessions keep the classifier; what it refuses is denied, and once it refuses
 /// too often Claude asks again, which the pending timeout resolves. `strict` and read-only ones
-/// never prompt: only the allowed tools run, every other request is denied. Granted operations
-/// become allow rules; the rest are denied outright so no user-wide rule can allow them, and deny
-/// rules always precede the classifier.
+/// never prompt: only the allowed tools run, every other request is denied. Deny rules always
+/// precede the classifier.
 fn permission_args(policy: &PermissionPolicy) -> Vec<String> {
     let PermissionPolicy::Unattended(policy) = policy else {
         return [
@@ -555,13 +554,35 @@ fn permission_args(policy: &PermissionPolicy) -> Vec<String> {
         .map(String::from)
         .to_vec();
     };
+    let (allow, deny) = tool_rules(policy, &EDITING_TOOLS);
+    let mut args = vec![
+        "--permission-mode".to_string(),
+        unattended_mode(policy).to_string(),
+    ];
+    for (flag, rules) in [("--allowedTools", allow), ("--disallowedTools", deny)] {
+        if !rules.is_empty() {
+            args.push(flag.to_string());
+            args.extend(rules);
+        }
+    }
+    args
+}
+
+/// The allow and deny rules, in Claude's syntax, that hold `policy`: granted operations become
+/// allow rules and the rest are denied outright so no user-wide rule can allow them. Read-only
+/// sessions also deny `editing_tools`.
+pub(super) fn tool_rules(
+    policy: &UnattendedPolicy,
+    editing_tools: &[&str],
+) -> (Vec<String>, Vec<String>) {
     let granted = |grant: &Grant| !policy.read_only && policy.grants.contains(grant);
     let (allowed, refused): (Vec<Grant>, Vec<Grant>) = Grant::ALL.into_iter().partition(granted);
     let allow = policy
         .allow
         .iter()
         .cloned()
-        .chain(allowed.into_iter().flat_map(grant_rules));
+        .chain(allowed.into_iter().flat_map(grant_rules))
+        .collect();
     let deny = policy
         .deny
         .iter()
@@ -572,24 +593,12 @@ fn permission_args(policy: &PermissionPolicy) -> Vec<String> {
         .chain(
             policy
                 .read_only
-                .then_some(EDITING_TOOLS.map(String::from))
+                .then_some(editing_tools.iter().map(|tool| tool.to_string()))
                 .into_iter()
                 .flatten(),
-        );
-    let mut args = vec![
-        "--permission-mode".to_string(),
-        unattended_mode(policy).to_string(),
-    ];
-    for (flag, rules) in [
-        ("--allowedTools", allow.collect::<Vec<_>>()),
-        ("--disallowedTools", deny.collect()),
-    ] {
-        if !rules.is_empty() {
-            args.push(flag.to_string());
-            args.extend(rules);
-        }
-    }
-    args
+        )
+        .collect();
+    (allow, deny)
 }
 
 /// Read-only sessions stay strict: the classifier would approve Bash commands that edit files.
