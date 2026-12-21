@@ -22,7 +22,6 @@ import {
 } from "../services/agentActivity";
 import { sessionRegistry } from "../embedded/sessionTransports";
 import { isSideTab } from "../services/chat";
-import { onOpenCodeActivity } from "../services/opencode";
 import { TerminalStatus } from "../services/terminal";
 import { loadAgentAlerts, persist } from "../services/store";
 import { agentAppEvent, emitAppEvent } from "../services/automationEvents";
@@ -135,16 +134,6 @@ export function useAgentActivity({
       }),
     [record]
   );
-
-  useEffect(() => {
-    const unlisten = onOpenCodeActivity(({ taskId, state, at }) => {
-      const task = latest.current.tasks.find((t) => t.id === taskId);
-      if (task) record(task, { state, agent: "opencode", surface: "opencode", at });
-    });
-    return () => {
-      void unlisten.then((stop) => stop());
-    };
-  }, [record]);
 
   useEffect(() => {
     setActivities((current) => pruneActivities(current, tasks));

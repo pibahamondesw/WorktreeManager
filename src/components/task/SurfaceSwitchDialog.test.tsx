@@ -23,7 +23,7 @@ const prompt: SurfaceSwitchPrompt = {
   phase: "asking",
   taskId: "t1",
   current: { kind: "chat", agent: "claude" },
-  requested: { kind: "opencode" },
+  requested: { kind: "editor" },
   closing: [{ kind: "chat", agent: "claude" }],
 };
 
@@ -49,7 +49,7 @@ describe("SurfaceSwitchDialog", () => {
     render(<SurfaceSwitchDialog prompt={prompt} onChoose={onChoose} />);
     expect(
       screen.getByText(
-        "This task already has Claude Code chat open. Opening it in OpenCode will close it."
+        "This task already has Claude Code chat open. Opening it in VSCode will close it."
       )
     ).toBeTruthy();
     expect(useEditorOcclusion).toHaveBeenCalledWith(true);
@@ -63,9 +63,7 @@ describe("SurfaceSwitchDialog", () => {
   it("closes the live surface and opens the requested one on the second action", () => {
     const onChoose = vi.fn();
     render(<SurfaceSwitchDialog prompt={prompt} onChoose={onChoose} />);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Close Claude Code chat and open OpenCode" })
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Close Claude Code chat and open VSCode" }));
     expect(onChoose).toHaveBeenCalledWith("replace");
   });
 

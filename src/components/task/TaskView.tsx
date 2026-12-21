@@ -166,7 +166,6 @@ function TaskSurfaceView({
 }) {
   switch (surface.kind) {
     case "editor":
-    case "opencode":
       return (
         <EmbeddedSurfacePane
           key={surface.kind}

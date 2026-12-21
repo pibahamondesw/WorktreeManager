@@ -3,7 +3,7 @@ import { sessionHasError, TerminalStatus } from "../services/terminal";
 
 export type SessionKind = Exclude<TaskSurface["kind"], "external">;
 
-const SESSION_KINDS: SessionKind[] = ["editor", "opencode", "chat", "terminal"];
+const SESSION_KINDS: SessionKind[] = ["editor", "chat", "terminal"];
 
 export type SurfaceOf<Kind extends SessionKind> = Extract<TaskSurface, { kind: Kind }>;
 
@@ -65,25 +65,21 @@ export function createSessionRegistry<Sessions extends Record<SessionKind, unkno
 ) {
   const entries: Record<SessionKind, Map<string, Entry>> = {
     editor: new Map(),
-    opencode: new Map(),
     chat: new Map(),
     terminal: new Map(),
   };
   const reported: { [Kind in SessionKind]: Map<string, Sessions[Kind]> } = {
     editor: new Map(),
-    opencode: new Map(),
     chat: new Map(),
     terminal: new Map(),
   };
   const eventListeners: { [Kind in SessionKind]: Set<SessionEventListener<Sessions[Kind]>> } = {
     editor: new Set(),
-    opencode: new Set(),
     chat: new Set(),
     terminal: new Set(),
   };
   const listRequests: Record<SessionKind, number> = {
     editor: 0,
-    opencode: 0,
     chat: 0,
     terminal: 0,
   };

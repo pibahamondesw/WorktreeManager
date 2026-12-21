@@ -8,15 +8,11 @@ import { isWithinPath } from "../platform";
 export type AgentActivityState = "working" | "waiting" | "done";
 
 /** Where the agent runs: an embedded surface, or outside the app (Cursor, a terminal). */
-export type AgentSurfaceKind = "chat" | "terminal" | "editor" | "opencode" | "external";
-
-/** Agents whose activity is tracked: the CLI agents, and OpenCode embedded. The surface tells an
- * `opencode` chat or terminal apart from the embedded OpenCode web, which share the id. */
-type ActivityAgent = AgentId | "opencode";
+export type AgentSurfaceKind = "chat" | "terminal" | "editor" | "external";
 
 export interface AgentActivity {
   state: AgentActivityState;
-  agent: ActivityAgent;
+  agent: AgentId;
   surface: AgentSurfaceKind;
   /** A finished or waiting agent stays unread until its task is opened. */
   unread: boolean;
@@ -36,7 +32,7 @@ export type AgentActivities = Record<string, AgentActivity>;
 
 export interface AgentEvent {
   state: AgentActivityState;
-  agent: ActivityAgent;
+  agent: AgentId;
   cwd?: string;
   at: number;
   /** Set by embedded sessions, which know their task; external agents are matched by cwd. */
@@ -54,12 +50,7 @@ export interface AgentEvent {
   background?: boolean;
 }
 
-export const EMBEDDED_SURFACES: readonly AgentSurfaceKind[] = [
-  "chat",
-  "terminal",
-  "editor",
-  "opencode",
-];
+export const EMBEDDED_SURFACES: readonly AgentSurfaceKind[] = ["chat", "terminal", "editor"];
 
 export const AGENT_ACTIVITY_STATES: readonly AgentActivityState[] = ["working", "waiting", "done"];
 
@@ -386,13 +377,12 @@ export const INDICATOR_LABELS: Record<TaskIndicator, string> = {
   ended: "Agent session ended",
 };
 
-export const activityAgentLabel = (agent: ActivityAgent) =>
-  agent === "opencode" ? "OpenCode" : describeAgent(agent).label;
+export const activityAgentLabel = (agent: AgentId) => describeAgent(agent).label;
 
 export interface NotificationTarget {
   taskId: string;
   surface: AgentSurfaceKind;
-  agent: ActivityAgent;
+  agent: AgentId;
   /** The automation Inbox entry the notification announces; the Inbox opens it. */
   inboxEntry?: string;
 }
@@ -400,7 +390,6 @@ export interface NotificationTarget {
 export function embeddedSurface(
   target: Pick<NotificationTarget, "surface" | "agent">
 ): TaskSurface | null {
-  if (target.surface === "opencode") return { kind: "opencode" };
   if (target.surface === "chat" || target.surface === "terminal")
     return { kind: target.surface, agent: target.agent };
   if (target.surface === "editor") return { kind: "editor" };

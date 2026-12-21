@@ -10,7 +10,6 @@ const mocks = vi.hoisted(() => ({
   editorProbe: vi.fn(),
   editorInstall: vi.fn(),
   editorInstallStatus: vi.fn(),
-  openCodeOpen: vi.fn(),
   attach: vi.fn(),
   release: vi.fn(),
   update: vi.fn(),
@@ -23,11 +22,6 @@ vi.mock("../../services/codeEditor", () => ({
   editorInstallStatus: mocks.editorInstallStatus,
   onEditorSession: vi.fn(),
   editorPresentation: { attach: mocks.attach },
-}));
-vi.mock("../../services/opencode", () => ({
-  openCodeOpen: mocks.openCodeOpen,
-  openCodeClose: vi.fn(),
-  onOpenCodeSession: vi.fn(),
 }));
 import { EmbeddedSurfacePane } from "./EmbeddedSurfacePane";
 import { embeddedSurfaces } from "./embeddedSurfaces";
@@ -69,7 +63,7 @@ beforeEach(() => {
   mocks.editorInstall.mockResolvedValue({ ready: true });
   mocks.editorInstallStatus.mockResolvedValue({ phase: "", active: false, logs: [] });
   surface = {
-    kind: "opencode",
+    kind: "editor",
     name: "Stub",
     testId: "stub-pane",
     restartLabel: "Restart stub",
@@ -95,7 +89,7 @@ describe("EmbeddedSurfacePane lifecycle", () => {
     });
     expect(mocks.attach).toHaveBeenCalledWith(
       "a",
-      "opencode",
+      "editor",
       expect.anything(),
       expect.any(Function)
     );
@@ -182,12 +176,9 @@ describe("EmbeddedSurfacePane lifecycle", () => {
 describe("embedded surfaces", () => {
   const task = { taskId: "a", workspaceId: "workspace", folders: ["/a", "/b"] };
 
-  it("opens VS Code on the task's workspace and OpenCode on its folders", async () => {
+  it("opens VS Code on the task's workspace", async () => {
     await embeddedSurfaces.editor.open(task);
-    await embeddedSurfaces.opencode.open(task);
     expect(mocks.editorOpen).toHaveBeenCalledWith("a", "workspace", ["/a", "/b"]);
-    expect(mocks.openCodeOpen).toHaveBeenCalledWith("a", ["/a", "/b"]);
-    expect("install" in embeddedSurfaces.opencode).toBe(false);
   });
 
   it("gates VS Code on a finished, ready installation", async () => {

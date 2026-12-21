@@ -293,6 +293,7 @@ impl<A: Adapter> Surfaces<A> {
         Ok(slot)
     }
 
+    #[cfg(test)]
     pub async fn open(
         &self,
         app: &AppHandle<A::Runtime>,

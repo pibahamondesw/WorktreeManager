@@ -18,9 +18,8 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, State, Wry};
 
 pub use super::embedded::EditorRegistry;
-pub(crate) use profile::{canonical_folders, key as task_key};
+pub(crate) use profile::key as task_key;
 pub use theme::EditorTheme;
-pub(crate) use view::open_external;
 
 use super::embedded::{Adapter, Lease, SessionInfo, Slot};
 
