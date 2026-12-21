@@ -87,6 +87,13 @@ describe("agent catalog", () => {
     expect(opencode.alertHooksConfig).toBeUndefined();
   });
 
+  it("draws Grok Build in its own color, without a mark or alert hooks", () => {
+    const grok = agents.agentPresentation("grok");
+    expect(grok.tone.text).toBe("text-agent-grok");
+    expect(grok.icon).toBeUndefined();
+    expect(grok.alertHooksConfig).toBeUndefined();
+  });
+
   it("offers alert hooks only for agents that have a hooks config", () => {
     const replay = { ...AGENT_CATALOG[0], id: "replay", label: "Replay" };
     expect(agents.alertHookAgents([...AGENT_CATALOG, replay])).toEqual(AGENT_CATALOG);

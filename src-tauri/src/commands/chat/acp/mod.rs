@@ -27,6 +27,7 @@ use transcript::Transcript;
 
 const PROTOCOL_VERSION: u64 = 1;
 const METHOD_NOT_FOUND: i64 = -32601;
+const AUTH_REQUIRED: i64 = -32000;
 const NOT_READY: &str = "The agent is not ready yet";
 const COMPACTED: &str = "Context compacted";
 
@@ -36,6 +37,16 @@ pub trait AcpHooks: Send {
     /// `session_id`, for agents that only send it when they replay a conversation. Without it a
     /// resumed conversation cannot rewind to the messages sent before it was resumed.
     fn last_user_message_id(&self, session_id: &str) -> Option<String>;
+    /// The id of the turn's user message in the agent's `session/prompt` result, for agents that
+    /// name it there; it wins over `last_user_message_id`.
+    fn prompt_message_id(&self, _result: &Value) -> Option<String> {
+        None
+    }
+    /// What the user does to sign the agent in, added to the error of a session it refused for
+    /// lack of authentication.
+    fn sign_in_hint(&self) -> Option<&'static str> {
+        None
+    }
     /// The prompt that has the agent summarize the conversation, for agents that compact through
     /// a command they do not list.
     fn compact_command(&self) -> Option<&'static str> {
@@ -542,10 +553,8 @@ impl AcpProvider {
         self.set_compacting(false, out);
         out.events.extend(self.transcript.close());
         let result = &message["result"];
-        let stop = (
-            message["error"]["message"].as_str(),
-            result["stopReason"].as_str(),
-        );
+        let error = self.error_text(&message["error"]);
+        let stop = (error.as_deref(), result["stopReason"].as_str());
         let finished = matches!(stop, (None, None | Some("end_turn"))) && !turn.compaction;
         match stop {
             (Some(error), _) => {
@@ -569,8 +578,8 @@ impl AcpProvider {
             }
             _ => {}
         }
-        if !message["result"].is_null() && !turn.compaction {
-            self.bind_agent_id(&turn.item, out);
+        if !result.is_null() && !turn.compaction {
+            self.bind_agent_id(&turn.item, result, out);
         }
         if finished {
             self.hold_reply(&turn, out);
@@ -614,19 +623,41 @@ impl AcpProvider {
 
     /// A turn that stored no message, like a cancelled one, leaves the hook naming an earlier
     /// message, whose checkpoints must stay its own.
-    fn bind_agent_id(&mut self, item: &str, out: &mut ProviderOutput) {
+    fn bind_agent_id(&mut self, item: &str, result: &Value, out: &mut ProviderOutput) {
         let (Some(hooks), Some(session)) = (&self.hooks, &self.session_id) else {
             return;
         };
-        let agent_id = hooks.last_user_message_id(session);
+        let agent_id = hooks
+            .prompt_message_id(result)
+            .or_else(|| hooks.last_user_message_id(session));
         if let Some(agent_id) = agent_id.filter(|id| self.transcript.claim(id)) {
             self.agent_ids.insert(item.to_string(), agent_id.clone());
             out.agent_ids.push((item.to_string(), agent_id));
         }
     }
 
+    /// The agent refused for lack of sign-in, and its adapter can sign it in.
+    fn offers_sign_in(&self, error: &Value) -> bool {
+        let hinted = self.hooks.as_ref().and_then(|hooks| hooks.sign_in_hint());
+        hinted.is_some() && error["code"] == AUTH_REQUIRED
+    }
+
+    fn error_text(&self, error: &Value) -> Option<String> {
+        let message = error["message"].as_str()?;
+        let hinted = self
+            .hooks
+            .as_ref()
+            .and_then(|hooks| hooks.sign_in_hint())
+            .and_then(|hint| sign_in_error(error, hint));
+        Some(hinted.unwrap_or_else(|| message.to_string()))
+    }
+
     fn handle_response(&mut self, call: Call, message: &Value, out: &mut ProviderOutput) {
-        let error = message["error"]["message"].as_str().map(String::from);
+        if matches!(call, Call::OpenSession) && self.offers_sign_in(&message["error"]) {
+            self.controls.sign_in = true;
+            out.controls(&self.controls);
+        }
+        let error = self.error_text(&message["error"]);
         let result = &message["result"];
         match (call, error) {
             (Call::Initialize, Some(error)) => fail(out, error),
@@ -973,6 +1004,12 @@ impl ChatProvider for AcpProvider {
             ..Default::default()
         }
     }
+}
+
+/// `error` followed by `hint` when the agent refused for lack of sign-in.
+pub fn sign_in_error(error: &Value, hint: &str) -> Option<String> {
+    let message = error["message"].as_str()?;
+    (error["code"] == AUTH_REQUIRED).then(|| format!("{message}. {hint}"))
 }
 
 pub fn initialize_params() -> Value {

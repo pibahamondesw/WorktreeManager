@@ -101,6 +101,9 @@ interface ToolMeta {
  */
 const BASE_CLIS = ["git", "gh", "node", "npm", "pnpm", "yarn", "bun", "doppler"];
 
+/** Chat agents that are not editor options: shown once installed, never reported missing. */
+const CHAT_AGENT_CLIS = ["grok"];
+
 /** Display order; anything unlisted sorts last. */
 const CLI_ORDER = [
   "git",
@@ -113,6 +116,7 @@ const CLI_ORDER = [
   "doppler",
   "code",
   "claude",
+  "grok",
   "zed",
 ];
 
@@ -209,6 +213,12 @@ const CLI_TOOLS: Record<string, ToolMeta> = forPlatform({
     install: "brew install opencode",
     url: "https://opencode.ai/docs",
   },
+  grok: {
+    label: "Grok Build CLI",
+    reason: "Runs the Grok Build chat. Sign in with grok login.",
+    install: "curl -fsSL https://x.ai/cli/unified/install.sh | bash",
+    url: "https://docs.grok.com",
+  },
   zed: {
     label: "Zed CLI",
     reason:
@@ -284,7 +294,12 @@ export async function runDoctor(
   const requirements = EDITOR_REQUIREMENTS[config.editor];
 
   const apps = [...requirements.apps, ...(config.vaultEnabled ? ["Obsidian"] : [])];
-  const clis = unique([...BASE_CLIS, ...requirements.clis, ...requirements.optionalClis]);
+  const clis = unique([
+    ...BASE_CLIS,
+    ...CHAT_AGENT_CLIS,
+    ...requirements.clis,
+    ...requirements.optionalClis,
+  ]);
 
   const [probe, linear, embedded, vaultAgents] = await Promise.all([
     deps.probe({ clis, apps, repoPaths: config.repoPaths }),
@@ -404,9 +419,10 @@ function cliChecks(
   if (managers.length > 0) repository.add("node");
   if (doppler) repository.add("doppler");
 
-  const optional = new Set(["gh", ...requirements.optionalClis]);
-
   const byName = new Map(probe.clis.map((c) => [c.name, c]));
+  const installedAgents = CHAT_AGENT_CLIS.filter((name) => byName.get(name)?.path);
+  const optional = new Set(["gh", ...requirements.optionalClis, ...installedAgents]);
+
   return unique([...required, ...optional, ...repository])
     .sort(byCliOrder)
     .map((name) => ({

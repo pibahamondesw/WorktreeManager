@@ -85,6 +85,13 @@ const PRESENTATION: Record<AgentId, AgentPresentation> = {
       text: "text-agent-opencode",
     },
   },
+  grok: {
+    tone: {
+      chip: "bg-agent-grok/15 text-agent-grok hover:bg-agent-grok/25",
+      focus: "focus-within:border-agent-grok",
+      text: "text-agent-grok",
+    },
+  },
 };
 
 export const agentPresentation = (id: AgentId): AgentPresentation =>

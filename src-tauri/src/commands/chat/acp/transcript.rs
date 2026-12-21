@@ -66,7 +66,7 @@ impl Transcript {
 
     pub fn user_chunk(&mut self, update: &Value) -> Vec<ChatEvent> {
         let content = &update["content"];
-        let message = update["messageId"].as_str().map(String::from);
+        let message = message_id(update);
         if let Some(text) = content["text"]
             .as_str()
             .filter(|text| shell::is_context(text))
@@ -127,7 +127,7 @@ impl Transcript {
         let Some(text) = update["content"]["text"].as_str() else {
             return Vec::new();
         };
-        let message = update["messageId"].as_str().map(String::from);
+        let message = message_id(update);
         if let Some(open) = &self.open {
             if open.kind == kind && open.message == message {
                 let id = open.item.clone();
@@ -230,6 +230,14 @@ impl Transcript {
         self.used.insert(id.clone());
         id
     }
+}
+
+/// The agent's id for the message an update belongs to; some agents name it in `_meta`.
+fn message_id(update: &Value) -> Option<String> {
+    update["messageId"]
+        .as_str()
+        .or_else(|| update["_meta"]["messageId"].as_str())
+        .map(String::from)
 }
 
 /// The items a `session/load` replays, from the session updates it sent.

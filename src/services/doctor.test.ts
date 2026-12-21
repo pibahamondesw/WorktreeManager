@@ -174,6 +174,7 @@ describe("runDoctor", () => {
     const zed = await probed("zed", true);
     expect(zed.apps).toEqual(["Zed", "Obsidian"]);
     expect(zed.clis).toContain("zed");
+    expect(zed.clis).toContain("grok");
     expect(zed.repoPaths).toEqual(["/repos/app"]);
     expect(new Set(zed.clis).size).toBe(zed.clis.length);
 
@@ -257,6 +258,22 @@ describe("runDoctor", () => {
     expect(withPnpm.warnings).toBe(0);
     expect(check(withPnpm, "cli:node")?.severity).toBe("warning");
     expect(check(withPnpm, "cli:yarn")).toBeUndefined();
+  });
+
+  it("shows the Grok Build CLI once installed and never reports it missing", async () => {
+    const missing = await run(
+      config(),
+      healthyProbe({ clis: [found("git"), found("gh"), absent("grok")] })
+    );
+    expect(check(missing, "cli:grok")).toBeUndefined();
+    expect(missing.warnings).toBe(0);
+
+    const installed = await run(
+      config(),
+      healthyProbe({ clis: [found("git"), found("gh"), found("grok", "grok 2.0.25")] })
+    );
+    expect(check(installed, "cli:grok")?.severity).toBe("ok");
+    expect(check(installed, "cli:grok")?.detail).toBe("grok 2.0.25");
   });
 
   it("only asks for doppler when a repo commits a Doppler config", async () => {

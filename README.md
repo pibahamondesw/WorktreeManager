@@ -39,6 +39,8 @@ For embedded Codex, install Codex CLI (`brew install --cask codex`), select **Co
 
 OpenCode chats in the composer too: install its CLI 1.18.0 or newer (`brew install opencode`), set up a provider with `opencode auth login`, and select **OpenCode**. Its conversations are the same ones `opencode` lists in the terminal.
 
+Grok Build chats in the composer as well: install its CLI (`curl -fsSL https://x.ai/cli/unified/install.sh | bash`), select **Grok Build**, and sign in with `grok login` or the chat's **Sign in to Grok Build** button. It runs in the permission mode your Grok settings pick, and the chat treats task worktrees as trusted folders, so it reads the repository's instructions, skills and hooks. Its conversations are the same ones Grok lists in that folder. Automations do not offer it yet.
+
 **VSCode** is the default editor. Click **Install editor** when opening your first task. Existing external VS Code preferences switch to the integrated version automatically, and the retired OpenCode web view switches to the OpenCode chat. Conversations of that web view stay in the app data folder, under `opencode/tasks/`. Editors and agent terminals keep running while you switch tasks. Close them explicitly, delete the task, or quit the app to end their sessions.
 
 The embedded VSCode follows the app theme as a default: it recolors its built-in Dark Modern or Light Modern theme and never writes your editor settings. A theme you pick inside the editor wins over the app theme. To follow the app again, remove `workbench.colorTheme` from the editor's user settings.

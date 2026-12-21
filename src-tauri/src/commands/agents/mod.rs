@@ -5,6 +5,7 @@
 
 pub mod claude;
 pub mod codex;
+pub mod grok;
 pub mod opencode;
 pub mod permission;
 #[cfg(debug_assertions)]
@@ -160,6 +161,11 @@ pub(crate) trait AgentAdapter: Send + Sync {
     }
     /// The live session owns its transcript, so renaming its own conversation goes through it.
     fn live_session_renames_itself(&self) -> bool;
+    /// Signs the agent in to its account, for a chat that failed because it was signed out,
+    /// handing `open` the page where the user finishes signing in.
+    fn sign_in(&self, _cwd: &str, _open: &dyn Fn(&str)) -> Result<(), String> {
+        Err("This agent signs in from its own CLI".into())
+    }
 
     fn alert_hooks(&self) -> AlertHooks;
     /// A hook event the agent resolves without the user, so it must not alert.
@@ -188,6 +194,7 @@ fn user_agents() -> Vec<Arc<dyn AgentAdapter>> {
         Arc::new(user_claude()),
         Arc::new(user_codex()),
         Arc::new(opencode::OpenCode::new("opencode")),
+        Arc::new(grok::Grok::new("grok")),
     ]
 }
 
@@ -329,7 +336,7 @@ mod tests {
             .iter()
             .map(|adapter| adapter.id())
             .collect();
-        assert_eq!(ids[..3], ["claude", "codex", "opencode"]);
+        assert_eq!(ids[..4], ["claude", "codex", "opencode", "grok"]);
     }
 
     #[test]
