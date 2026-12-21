@@ -79,7 +79,7 @@ const RETIRED_EDITOR_IDS: Record<string, EditorApp> = {
   "cursor-claude": "cursor",
   vscode: "vscode-web",
   "vscode-claude": "vscode-web",
-  opencode: "opencode-web",
+  "opencode-web": "opencode",
   "zed-claude": "zed",
   "claude-chat": "claude-code",
   "codex-chat": "codex",

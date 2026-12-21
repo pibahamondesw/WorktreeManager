@@ -185,7 +185,7 @@ describe("runDoctor", () => {
     expect(codex.apps).toEqual([]);
     expect(codex.clis).toContain("codex");
 
-    const openCode = await probed("opencode-web");
+    const openCode = await probed("opencode");
     expect(openCode.apps).toEqual([]);
     expect(openCode.clis).toContain("opencode");
   });

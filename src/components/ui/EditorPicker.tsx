@@ -114,7 +114,7 @@ function EditorIcon({ editor, size }: { editor: EditorApp; size: number }) {
         </svg>
       );
     case "codex":
-    case "opencode-web":
+    case "opencode":
       return (
         <svg
           width={s}

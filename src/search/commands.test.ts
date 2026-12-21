@@ -48,7 +48,7 @@ function ids(overrides: Partial<Parameters<typeof buildCommands>[0]> = {}) {
 describe("buildCommands", () => {
   it.each([
     { label: "VSCode", editor: "vscode-web" },
-    { label: "OpenCode", editor: "opencode-web" },
+    { label: "OpenCode", editor: "opencode" },
   ] as const)("offers $label with the existing embedded editor preference", ({ label, editor }) => {
     const commands = buildCommands({
       workspaces,
