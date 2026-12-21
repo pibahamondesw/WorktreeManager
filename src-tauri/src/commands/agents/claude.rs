@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 
 use super::permission::{
     Grant, PermissionMode, PermissionPolicy, UnattendedMode, UnattendedPolicy,
+    ALWAYS_DENIED_COMMANDS,
 };
 use super::{
     AgentAdapter, AgentCapabilities, ChatRequest, ConversationFork, ForkLaunch, ForkMethod,
@@ -520,18 +521,6 @@ fn write_marker(ctx: &LaunchContext, slug: &str) -> Result<(), String> {
     fs::write(&path, body.to_string()).map_err(|e| format!("write session marker: {e}"))
 }
 
-/// Rules no grant ever allows: merging, skipping hooks and force pushing (`--force`,
-/// `--force-with-lease`, `--force-if-includes`, `-f` and `+refspec`), which only the engine's
-/// `git.push` effect may do.
-const ALWAYS_DENIED: [&str; 7] = [
-    "Bash(gh pr merge *)",
-    "Bash(git * --no-verify*)",
-    "Bash(git push *--force*)",
-    "Bash(git push -f*)",
-    "Bash(git push * -f*)",
-    "Bash(git push +*)",
-    "Bash(git push * +*)",
-];
 /// Tools a read-only session must not use.
 const EDITING_TOOLS: [&str; 3] = ["Edit", "Write", "NotebookEdit"];
 
@@ -568,23 +557,17 @@ fn permission_args(policy: &PermissionPolicy) -> Vec<String> {
     };
     let granted = |grant: &Grant| !policy.read_only && policy.grants.contains(grant);
     let (allowed, refused): (Vec<Grant>, Vec<Grant>) = Grant::ALL.into_iter().partition(granted);
-    let allow = policy.allow.iter().cloned().chain(
-        allowed
-            .into_iter()
-            .flat_map(grant_rules)
-            .map(|rule| rule.to_string()),
-    );
+    let allow = policy
+        .allow
+        .iter()
+        .cloned()
+        .chain(allowed.into_iter().flat_map(grant_rules));
     let deny = policy
         .deny
         .iter()
         .cloned()
-        .chain(
-            refused
-                .into_iter()
-                .flat_map(grant_rules)
-                .map(|rule| rule.to_string()),
-        )
-        .chain(ALWAYS_DENIED.map(String::from))
+        .chain(refused.into_iter().flat_map(grant_rules))
+        .chain(ALWAYS_DENIED_COMMANDS.map(bash_rule))
         .flat_map(with_prefixed_form)
         .chain(
             policy
@@ -627,16 +610,12 @@ fn with_prefixed_form(rule: String) -> impl Iterator<Item = String> {
     std::iter::once(rule).chain(prefixed)
 }
 
-fn grant_rules(grant: Grant) -> &'static [&'static str] {
-    match grant {
-        Grant::Commit => &["Bash(git add *)", "Bash(git commit *)"],
-        Grant::Push => &["Bash(git push *)"],
-        Grant::PrCreate => &["Bash(gh pr create *)"],
-        Grant::PrUpdate => &["Bash(gh pr edit *)"],
-        Grant::PrComment => &["Bash(gh pr comment *)"],
-        Grant::PrReply => &["Bash(gh api repos/*/pulls/*/comments/*/replies *)"],
-        Grant::PrReady => &["Bash(gh pr ready *)"],
-    }
+fn grant_rules(grant: Grant) -> impl Iterator<Item = String> {
+    grant.commands().iter().copied().map(bash_rule)
+}
+
+fn bash_rule(command: &str) -> String {
+    format!("Bash({command})")
 }
 
 /// Derive `wm-…` session slug from branch name, with path fallback.

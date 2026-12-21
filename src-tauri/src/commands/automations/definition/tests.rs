@@ -6,8 +6,9 @@ use serde_json::{json, Value};
 use super::fields::{duration_secs, is_step_id, string_list, template, Fields, Report};
 use super::*;
 use crate::commands::agents::{
+    opencode::OpenCode,
     permission::{PermissionMode, UnenforcedRules},
-    AgentCapabilities, AgentDescriptor,
+    AgentAdapter, AgentCapabilities, AgentDescriptor,
 };
 
 mod call;
@@ -103,6 +104,11 @@ fn env() -> Environment {
                     ..capabilities(true)
                 },
                 ..descriptor("plain", true, true)
+            },
+            AgentDescriptor {
+                label: "OpenCode",
+                capabilities: OpenCode::new("/missing-test-agent").capabilities(),
+                ..descriptor("opencode", true, true)
             },
         ],
         workspaces: stored_workspaces(&json!({ "workspaces": workspaces() })),
@@ -946,6 +952,28 @@ fn unattended_steps_default_to_auto_and_agents_without_a_classifier_run_strict()
         "strict"
     );
     assert_eq!(mode("{ id: sandboxed, permission: auto }"), "strict");
+}
+
+#[test]
+fn opencode_steps_run_strict_with_tool_rules_and_read_only_but_without_a_result() {
+    let opencode = |agent: &str| routine(&format!("steps:\n  - id: review\n    agent: {agent}\n"));
+    let definition = valid(&opencode(
+        "{ id: opencode, fresh_session: true, readonly: true, permission: { mode: auto, allow: ['bash(git diff*)'], deny: [webfetch] } }",
+    ));
+    let permission = &kind(only_step(&definition))["agent"]["agent"]["permission"];
+    assert_eq!(permission["mode"], "strict");
+    assert_eq!(permission["allow"], json!(["bash(git diff*)"]));
+    valid(
+        &opencode("{ id: opencode }")
+            .replace("steps:", "authorization: { allow: [commit, push] }\nsteps:"),
+    );
+    assert_eq!(
+        message(
+            &opencode("{ id: opencode, fresh_session: true, result: verdict }"),
+            "steps[0].agent"
+        ),
+        "OpenCode lacks the structured_output capability this step needs"
+    );
 }
 
 #[test]

@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use super::permission::PermissionMode;
+use super::permission::{PermissionMode, PermissionPolicy};
 use super::{
     AgentAdapter, AgentCapabilities, ChatRequest, ConversationFork, ForkLaunch, ForkMethod,
     ForkRequest, LaunchContext, LaunchSpec,
@@ -38,6 +38,8 @@ use crate::commands::opencode::server::{task_config, USERNAME};
 
 #[path = "opencode_requests.rs"]
 mod requests;
+#[path = "opencode_permission.rs"]
+mod session_rules;
 use requests::HttpRequests;
 
 const MINIMUM_VERSION: [u64; 3] = [1, 18, 0];
@@ -125,14 +127,25 @@ impl OpenCode {
         resume: Option<String>,
         pinned: bool,
         handoff: Option<String>,
+        permission: &PermissionPolicy,
     ) -> Result<Launch, String> {
+        let unattended = matches!(permission, PermissionPolicy::Unattended(_));
+        let opening = match permission {
+            PermissionPolicy::Interactive => Opening::Reopen,
+            PermissionPolicy::Unattended(policy) => {
+                Opening::Restrict(session_rules::unattended_rules(policy)?)
+            }
+        };
         let api = Api::new()?;
         let command = self.command(&["acp"], &cwd, extra_dirs, &api);
         let mut provider = AcpProvider::new(cwd, resume)
             .continuing(handoff)
-            .with_hooks(Box::new(SessionApi::new(api)));
+            .with_hooks(Box::new(SessionApi::new(api, opening)));
         if pinned {
             provider = provider.pinned();
+        }
+        if unattended {
+            provider = provider.without_lasting_approvals();
         }
         Ok(Launch {
             command,
@@ -182,15 +195,15 @@ impl AgentAdapter for OpenCode {
             archive: true,
             models: true,
             effort: true,
-            permission_modes: &[PermissionMode::Interactive],
+            permission_modes: &[PermissionMode::Interactive, PermissionMode::Unattended],
             interrupt: true,
             steer: true,
             compact: true,
             images: true,
             headless: true,
-            tool_rules: false,
+            tool_rules: true,
             classifier_approval: false,
-            read_only: false,
+            read_only: true,
             structured_output: false,
         }
     }
@@ -203,6 +216,7 @@ impl AgentAdapter for OpenCode {
             request.resume,
             request.pinned,
             request.handoff,
+            &request.permission,
         )
     }
 
@@ -224,7 +238,8 @@ impl AgentAdapter for OpenCode {
             .filter(|_| copied.is_empty())
             .map(String::from);
         let (cwd, dirs) = (request.cwd.to_string(), request.extra_dirs);
-        let launch = self.launch(cwd, dirs, Some(fork.clone()), true, handoff)?;
+        let interactive = PermissionPolicy::Interactive;
+        let launch = self.launch(cwd, dirs, Some(fork.clone()), true, handoff, &interactive)?;
         Ok(ForkLaunch {
             launch,
             source: request.source.to_string(),
@@ -368,6 +383,20 @@ impl Api {
         self.request(reqwest::Method::GET, path, query, None)
     }
 
+    /// Fails unless the conversation's rules now end with `rules`: an OpenCode that accepts the
+    /// change but does not keep them would otherwise run the session without them.
+    fn add_permissions(&self, session_id: &str, rules: Vec<Value>) -> Result<(), String> {
+        let path = format!("/session/{session_id}");
+        let change = json!({ "permission": &rules });
+        let session = self.request(reqwest::Method::PATCH, &path, &[], Some(change))?;
+        let stored = session["permission"].as_array().map(Vec::as_slice);
+        if stored.is_some_and(|stored| stored.ends_with(&rules)) {
+            Ok(())
+        } else {
+            Err("OpenCode did not keep them".into())
+        }
+    }
+
     fn messages(&self, session_id: &str) -> Result<Value, String> {
         self.get(&format!("/session/{session_id}/message"), &[])
     }
@@ -411,18 +440,40 @@ impl Api {
     }
 }
 
+/// What a chat does to the permissions of the conversation it opens.
+enum Opening {
+    /// An unattended session adds its step's rules, so they hold before its first message.
+    Restrict(Vec<Value>),
+    /// The owner's chat asks again for what earlier steps decided.
+    Reopen,
+}
+
 /// The HTTP API of the process that holds a chat.
 struct SessionApi {
     api: Arc<Api>,
     requests: HttpRequests,
+    opening: Opening,
 }
 
 impl SessionApi {
-    fn new(api: Api) -> Self {
+    fn new(api: Api, opening: Opening) -> Self {
         let api = Arc::new(api);
         Self {
             requests: HttpRequests::new(api.clone()),
             api,
+            opening,
+        }
+    }
+
+    /// Leaves the step's rules in place when they cannot be read or changed: the calls they
+    /// decided keep failing instead of running unasked.
+    fn reopen(&self, session_id: &str) {
+        let Ok(session) = self.api.get(&format!("/session/{session_id}"), &[]) else {
+            return;
+        };
+        let rules = session_rules::reopened_rules(&session["permission"]);
+        if !rules.is_empty() {
+            let _ = self.api.add_permissions(session_id, rules);
         }
     }
 }
@@ -444,6 +495,23 @@ impl AcpHooks for SessionApi {
 
     fn rename(&self, session_id: &str, title: &str) -> Result<(), String> {
         self.api.rename(session_id, title)
+    }
+
+    fn session_opened(&mut self, session_id: &str) -> Result<(), String> {
+        match &self.opening {
+            Opening::Restrict(rules) => self
+                .api
+                .add_permissions(session_id, rules.clone())
+                .map_err(|error| {
+                    format!(
+                        "Cannot apply the step's permissions to the OpenCode conversation: {error}"
+                    )
+                }),
+            Opening::Reopen => {
+                self.reopen(session_id);
+                Ok(())
+            }
+        }
     }
 
     fn watch(&mut self, session_id: &str, wake: Wake) {

@@ -3,7 +3,7 @@
 `--version` prints `version`. `serve` and `acp` record their arguments, folder and environment in
 `launches.jsonl` and answer HTTP on `--port` behind the password they were given: `sessions.json`
 for `/session`, `messages-<id>.json` (else `messages.json`) for `/session/<id>/message`, `fork.json`
-for `POST /session/<id>/fork` and the change itself for `PATCH /session/<id>`, logging each request
+for `POST /session/<id>/fork` and the change itself (else `patched.json`) for `PATCH /session/<id>`, logging each request
 in `requests.jsonl`. `session-info.json` (by id) answers `/session/<id>`, `permissions.json` and
 `questions.json` answer `/permission` and `/question`, and POSTs to their replies answer `true`.
 `/event` streams `events.jsonl` and closes, so the client reconnects. A `status` file makes every
@@ -121,7 +121,7 @@ class Api(BaseHTTPRequestHandler):
     def do_PATCH(self):
         changed = self.change()
         if changed:
-            self.answer(200, changed[1])
+            self.answer(200, read_json("patched.json", changed[1]))
 
     def do_POST(self):
         changed = self.change()

@@ -7,9 +7,9 @@ use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
 use super::*;
-use crate::commands::agents::permission::PermissionPolicy;
+use crate::commands::agents::permission::{PermissionPolicy, UnattendedPolicy};
 use crate::commands::chat::test_support::{
-    ChatEvent, ChatProvider, ChatResponse, ChatSnapshot, PendingKind, ProviderOutput,
+    ChatEvent, ChatProvider, ChatResponse, ChatSnapshot, ChatStatus, PendingKind, ProviderOutput,
 };
 use crate::commands::chat::ItemKind;
 
@@ -373,11 +373,7 @@ fn the_hook_reads_the_recent_messages_of_the_session() {
     );
     let opencode = fake.adapter();
     let found = opencode.with_server(&fake.work(), |api| {
-        let hook = SessionApi::new(Api {
-            port: api.port,
-            password: api.password.clone(),
-        });
-        Ok(hook.last_user_message_id(LOADED_SESSION))
+        Ok(session_api(api).last_user_message_id(LOADED_SESSION))
     });
     assert_eq!(found, Ok(Some("msg_user".to_string())));
     let request = &fake.records("requests.jsonl")[0];
@@ -390,7 +386,7 @@ fn the_hook_reads_the_recent_messages_of_the_session() {
 
 #[test]
 fn the_hook_gives_no_id_without_an_answer() {
-    let hook = SessionApi::new(Api::new().unwrap());
+    let hook = SessionApi::new(Api::new().unwrap(), Opening::Reopen);
     assert_eq!(hook.last_user_message_id(LOADED_SESSION), None);
 }
 
@@ -420,7 +416,7 @@ fn opencode_path(fake: &Fake) -> String {
 }
 
 #[test]
-fn opencode_chats_in_the_composer_and_renames_archives_rewinds_steers_and_compacts() {
+fn opencode_chats_and_runs_unattended_and_renames_archives_rewinds_steers_and_compacts() {
     let opencode = OpenCode::new("/missing-test-agent");
     assert_eq!((opencode.id(), opencode.label()), ("opencode", "OpenCode"));
     assert_eq!(
@@ -432,15 +428,15 @@ fn opencode_chats_in_the_composer_and_renames_archives_rewinds_steers_and_compac
             archive: true,
             models: true,
             effort: true,
-            permission_modes: &[PermissionMode::Interactive],
+            permission_modes: &[PermissionMode::Interactive, PermissionMode::Unattended],
             interrupt: true,
             steer: true,
             compact: true,
             images: true,
             headless: true,
-            tool_rules: false,
+            tool_rules: true,
             classifier_approval: false,
-            read_only: false,
+            read_only: true,
             structured_output: false,
         }
     );
@@ -544,10 +540,13 @@ fn http_errors_name_the_status_without_the_password() {
 }
 
 fn session_api(api: &Api) -> SessionApi {
-    SessionApi::new(Api {
-        port: api.port,
-        password: api.password.clone(),
-    })
+    SessionApi::new(
+        Api {
+            port: api.port,
+            password: api.password.clone(),
+        },
+        Opening::Reopen,
+    )
 }
 
 #[test]
@@ -561,7 +560,7 @@ fn the_open_conversation_is_renamed_through_its_own_process_and_compacts_with_a_
     assert_eq!(patch["path"], "/session/ses_live");
     assert_eq!(patch["body"], json!({ "title": "Live" }));
     assert_eq!(
-        SessionApi::new(Api::new().unwrap()).compact_command(),
+        SessionApi::new(Api::new().unwrap(), Opening::Reopen).compact_command(),
         Some("/compact")
     );
 }
@@ -608,7 +607,7 @@ fn summaries_a_compaction_left_replay_as_compactions() {
             "prt_reasoning".to_string()
         ]))
     );
-    assert!(SessionApi::new(Api::new().unwrap())
+    assert!(SessionApi::new(Api::new().unwrap(), Opening::Reopen)
         .summaries("ses_1")
         .is_empty());
 }
@@ -785,6 +784,65 @@ fn a_fork_opencode_refuses_fails_with_its_status() {
 const MAIN_SESSION: &str = "ses_main";
 const DEADLINE: Duration = Duration::from_secs(20);
 
+/// Waits until the launched fake answers HTTP, as `opencode acp` does before it reads ACP.
+fn wait_for_api(fake: &Fake) {
+    let started = Instant::now();
+    loop {
+        let launch = fake.records("launches.jsonl").into_iter().next();
+        let api = launch.map(|launch| {
+            let args = launch["args"].as_array().unwrap().clone();
+            let port = args
+                .iter()
+                .skip_while(|arg| *arg != "--port")
+                .nth(1)
+                .and_then(|port| port.as_str()?.parse().ok())
+                .unwrap();
+            Api {
+                port,
+                password: launch["env"]["OPENCODE_SERVER_PASSWORD"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+            }
+        });
+        if api.is_some_and(|api| api.healthy()) {
+            return;
+        }
+        assert!(started.elapsed() < DEADLINE, "the fake never answered HTTP");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Starts the fake `opencode acp` for `request` and opens `MAIN_SESSION` in it.
+fn open_main_session(
+    fake: &Fake,
+    request: ChatRequest,
+) -> (Child, Box<dyn ChatProvider>, ProviderOutput) {
+    let mut launch = fake.adapter().chat_launch(request).unwrap();
+    let child = launch
+        .command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut provider = launch.provider;
+    let snapshot = ChatSnapshot::new(1);
+    let mut out = ProviderOutput::default();
+    provider.start(&mut out);
+    provider.handle_line(
+        &json!({ "jsonrpc": "2.0", "id": 1, "result": { "agentCapabilities": {} } }).to_string(),
+        &snapshot,
+        &mut out,
+    );
+    wait_for_api(fake);
+    provider.handle_line(
+        &json!({ "jsonrpc": "2.0", "id": 2, "result": { "sessionId": MAIN_SESSION } }).to_string(),
+        &snapshot,
+        &mut out,
+    );
+    (child, provider, out)
+}
+
 /// A running fake `opencode acp` whose provider follows `MAIN_SESSION`.
 struct Following {
     child: Child,
@@ -807,32 +865,14 @@ impl Following {
             })
             .to_string(),
         );
-        let mut launch = fake
-            .adapter()
-            .chat_launch(chat_request(&fake.work(), Vec::new()))
-            .unwrap();
-        let child = launch
-            .command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut provider = launch.provider;
-        let snapshot = ChatSnapshot::new(1);
-        let mut out = ProviderOutput::default();
-        provider.start(&mut out);
-        for answer in [
-            json!({ "jsonrpc": "2.0", "id": 1, "result": { "agentCapabilities": {} } }),
-            json!({ "jsonrpc": "2.0", "id": 2, "result": { "sessionId": MAIN_SESSION } }),
-        ] {
-            provider.handle_line(&answer.to_string(), &snapshot, &mut out);
-        }
+        let (child, mut provider, _) =
+            open_main_session(fake, chat_request(&fake.work(), Vec::new()));
         let signals = provider.side_channel().unwrap();
         Self {
             child,
             provider,
             signals,
-            snapshot,
+            snapshot: ChatSnapshot::new(1),
             resolved: Vec::new(),
         }
     }
@@ -1146,4 +1186,189 @@ fn a_request_opencode_settles_on_its_own_is_withdrawn() {
             &mut out
         )
         .is_err());
+}
+
+/// Stops the fake `opencode acp` a test started.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn unattended(fake: &Fake, policy: &UnattendedPolicy) -> ChatRequest {
+    ChatRequest {
+        permission: PermissionPolicy::Unattended(policy.clone()),
+        ..chat_request(&fake.work(), Vec::new())
+    }
+}
+
+fn statuses(out: &ProviderOutput) -> Vec<ChatStatus> {
+    out.events
+        .iter()
+        .filter_map(|event| match event {
+            ChatEvent::Status { status } => Some(status.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_unattended_session_adds_its_steps_rules_before_its_first_message() {
+    let fake = Fake::new("unattended", "1.18.31");
+    fake.write("agent.jsonl", "");
+    let policy = UnattendedPolicy {
+        read_only: true,
+        ..UnattendedPolicy::default()
+    };
+    let (child, _, out) = open_main_session(&fake, unattended(&fake, &policy));
+    let _running = Running(child);
+    let patches = requests_of(&fake, "PATCH");
+    assert_eq!(patches.len(), 1);
+    assert_eq!(patches[0]["path"], format!("/session/{MAIN_SESSION}"));
+    assert_eq!(
+        patches[0]["body"],
+        json!({ "permission": session_rules::unattended_rules(&policy).unwrap() })
+    );
+    assert!(requests_of(&fake, "GET").is_empty());
+    assert_eq!(out.conversation.as_deref(), Some(MAIN_SESSION));
+    assert_eq!(statuses(&out).last(), Some(&ChatStatus::Idle));
+}
+
+#[test]
+fn an_unattended_session_whose_rules_cannot_be_applied_fails_without_a_conversation() {
+    let fake = Fake::new("unattended-refused", "1.18.31");
+    fake.write("agent.jsonl", "");
+    fake.write("status", "500");
+    let (child, _, out) = open_main_session(&fake, unattended(&fake, &UnattendedPolicy::default()));
+    let _running = Running(child);
+    assert_eq!(out.conversation, None);
+    assert_eq!(
+        statuses(&out),
+        [ChatStatus::Failed {
+            message: "Cannot apply the step's permissions to the OpenCode conversation: HTTP status server error (500 Internal Server Error)".into()
+        }]
+    );
+}
+
+#[test]
+fn an_unattended_session_fails_when_opencode_does_not_keep_its_rules() {
+    let fake = Fake::new("unattended-dropped", "1.18.31");
+    fake.write("agent.jsonl", "");
+    fake.write("patched.json", &json!({ "id": MAIN_SESSION }).to_string());
+    let (child, _, out) = open_main_session(&fake, unattended(&fake, &UnattendedPolicy::default()));
+    let _running = Running(child);
+    assert_eq!(out.conversation, None);
+    assert_eq!(
+        statuses(&out),
+        [ChatStatus::Failed {
+            message: "Cannot apply the step's permissions to the OpenCode conversation: OpenCode did not keep them".into()
+        }]
+    );
+}
+
+#[test]
+fn an_unattended_session_offers_no_always_allow() {
+    let fake = Fake::new("unattended-once", "1.18.31");
+    fake.write("agent.jsonl", "");
+    let (child, mut provider, _) =
+        open_main_session(&fake, unattended(&fake, &UnattendedPolicy::default()));
+    let _running = Running(child);
+    let mut snapshot = ChatSnapshot::new(1);
+    let mut out = ProviderOutput::default();
+    provider.handle_line(
+        &json!({ "jsonrpc": "2.0", "id": 9, "method": "session/request_permission", "params": {
+            "sessionId": MAIN_SESSION,
+            "toolCall": { "toolCallId": "call_1", "title": "ls", "kind": "execute", "rawInput": { "command": "ls" } },
+            "options": [
+                { "optionId": "once", "kind": "allow_once", "name": "Allow once" },
+                { "optionId": "always", "kind": "allow_always", "name": "Always allow" },
+                { "optionId": "reject", "kind": "reject_once", "name": "Reject" },
+            ],
+        } })
+        .to_string(),
+        &snapshot,
+        &mut out,
+    );
+    for event in &out.events {
+        snapshot.apply(event);
+    }
+    let PendingKind::Approval { decisions, .. } = &snapshot.pending[0].kind else {
+        panic!("not an approval");
+    };
+    assert!(decisions
+        .iter()
+        .all(|decision| decision.id != "allowAlways"));
+}
+
+#[test]
+fn an_unattended_rule_outside_the_opencode_form_refuses_the_launch() {
+    let fake = Fake::new("unattended-rule", "1.18.31");
+    let policy = UnattendedPolicy {
+        deny: vec!["Bash(git push *)".into()],
+        ..UnattendedPolicy::default()
+    };
+    let error = fake
+        .adapter()
+        .chat_launch(unattended(&fake, &policy))
+        .err()
+        .unwrap();
+    assert!(error.ends_with(": Bash(git push *)"), "{error}");
+    assert!(fake.records("launches.jsonl").is_empty());
+}
+
+fn reopened_with(tag: &str, stored: Value) -> (Fake, Running, ProviderOutput) {
+    let fake = Fake::new(tag, "1.18.31");
+    fake.write("agent.jsonl", "");
+    fake.write(
+        "session-info.json",
+        &json!({ MAIN_SESSION: { "id": MAIN_SESSION, "permission": stored } }).to_string(),
+    );
+    let (child, _, out) = open_main_session(&fake, chat_request(&fake.work(), Vec::new()));
+    (fake, Running(child), out)
+}
+
+#[test]
+fn the_owners_chat_asks_again_for_what_a_step_decided() {
+    let (fake, _running, out) = reopened_with(
+        "reopen",
+        json!([
+            { "permission": "bash", "pattern": "git push *", "action": "deny" },
+            { "permission": "bash", "pattern": "git diff*", "action": "allow" },
+            { "permission": "edit", "pattern": "*", "action": "ask" },
+        ]),
+    );
+    let patches = requests_of(&fake, "PATCH");
+    assert_eq!(patches.len(), 1);
+    assert_eq!(
+        patches[0]["body"],
+        json!({ "permission": [
+            { "permission": "bash", "pattern": "git push *", "action": "ask" },
+            { "permission": "bash", "pattern": "git diff*", "action": "ask" },
+        ] })
+    );
+    assert_eq!(statuses(&out).last(), Some(&ChatStatus::Idle));
+}
+
+#[test]
+fn the_owners_chat_changes_nothing_in_a_conversation_without_decided_rules() {
+    let (fake, _running, out) = reopened_with(
+        "reopen-asked",
+        json!([{ "permission": "bash", "pattern": "*", "action": "ask" }]),
+    );
+    assert_eq!(requests_of(&fake, "GET").len(), 1);
+    assert!(requests_of(&fake, "PATCH").is_empty());
+    assert_eq!(out.conversation.as_deref(), Some(MAIN_SESSION));
+}
+
+#[test]
+fn the_owners_chat_opens_when_its_conversation_cannot_be_read() {
+    let fake = Fake::new("reopen-unreadable", "1.18.31");
+    fake.write("agent.jsonl", "");
+    let (child, _, out) = open_main_session(&fake, chat_request(&fake.work(), Vec::new()));
+    let _running = Running(child);
+    assert!(requests_of(&fake, "PATCH").is_empty());
+    assert_eq!(statuses(&out).last(), Some(&ChatStatus::Idle));
 }

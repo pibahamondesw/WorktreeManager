@@ -48,6 +48,11 @@ pub trait AcpHooks: Send {
     fn rename(&self, _session_id: &str, _title: &str) -> Result<(), String> {
         Err("This agent cannot rename a running conversation".into())
     }
+    /// Prepares `session_id` before its first message, such as applying the session's
+    /// permissions; an error fails the session instead of running it without them.
+    fn session_opened(&mut self, _session_id: &str) -> Result<(), String> {
+        Ok(())
+    }
     /// Starts watching `session_id` for requests the agent raises outside ACP, such as approvals
     /// its subagents ask for; `wake` tells the provider to collect them with `requests`.
     fn watch(&mut self, _session_id: &str, _wake: Wake) {}
@@ -143,6 +148,7 @@ pub struct AcpProvider {
     cwd: String,
     resume: Option<String>,
     pinned: bool,
+    lasting_approvals: bool,
     hooks: Option<Box<dyn AcpHooks>>,
     wake: Option<Wake>,
     signals: Option<Receiver<()>>,
@@ -174,6 +180,7 @@ impl AcpProvider {
             cwd,
             resume,
             pinned: false,
+            lasting_approvals: true,
             hooks: None,
             wake: None,
             signals: None,
@@ -201,6 +208,13 @@ impl AcpProvider {
     /// A conversation the user picked fails instead of starting a new one when it can't resume.
     pub fn pinned(mut self) -> Self {
         self.pinned = true;
+        self
+    }
+
+    /// Requests offer no option that allows from then on, so answers cannot outlast the session's
+    /// rules.
+    pub fn without_lasting_approvals(mut self) -> Self {
+        self.lasting_approvals = false;
         self
     }
 
@@ -265,6 +279,15 @@ impl AcpProvider {
     fn adopt_session(&mut self, result: &Value, out: &mut ProviderOutput) {
         if let Some(id) = result["sessionId"].as_str() {
             self.session_id = Some(id.to_string());
+        }
+        if let (Some(hooks), Some(session)) = (&mut self.hooks, &self.session_id) {
+            if let Err(message) = hooks.session_opened(session) {
+                self.session_id = None;
+                self.replaying = false;
+                self.transcript.take_items();
+                fail(out, message);
+                return;
+            }
         }
         out.conversation = self.session_id.clone();
         if let (Some(hooks), Some(wake), Some(session)) =
@@ -691,7 +714,8 @@ impl ChatProvider for AcpProvider {
             }
             (_, Some("session/request_permission")) if !message["id"].is_null() => {
                 let asker = Asker::Agent(message["id"].clone());
-                self.ask(asker, permissions::permission(&message["params"]), out);
+                let lasting = self.lasting_approvals;
+                self.ask(asker, permissions::permission(&message["params"], lasting), out);
             }
             (_, Some(_)) if !message["id"].is_null() => out.write(json!({
                 "jsonrpc": "2.0",
@@ -792,7 +816,10 @@ impl ChatProvider for AcpProvider {
         };
         for request in requests {
             let (id, asked) = match request {
-                HookRequest::Permission { id, request } => (id, permissions::permission(&request)),
+                HookRequest::Permission { id, request } => (
+                    id,
+                    permissions::permission(&request, self.lasting_approvals),
+                ),
                 HookRequest::Question { id, questions } => (id, permissions::question(questions)),
                 HookRequest::Withdrawn { id } => {
                     self.withdraw(Asker::Hook(id).key(), out);
