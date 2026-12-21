@@ -29,8 +29,24 @@ function mockBackend(save: Saver = () => ({ status: "saved", entry: {} }), steps
   vi.mocked(invoke).mockImplementation(async (command, args) => {
     if (command === "agents_catalog") {
       return [
-        { id: "claude", label: "Claude", installed: true, capabilities: { headless: true } },
-        { id: "opencode", label: "OpenCode", installed: true, capabilities: { headless: false } },
+        {
+          id: "claude",
+          label: "Claude",
+          installed: true,
+          capabilities: { headless: true, permissionModes: ["interactive", "unattended"] },
+        },
+        {
+          id: "opencode",
+          label: "OpenCode",
+          installed: true,
+          capabilities: { headless: true, permissionModes: ["interactive"] },
+        },
+        {
+          id: "terminal",
+          label: "Terminal",
+          installed: true,
+          capabilities: { headless: false, permissionModes: ["unattended"] },
+        },
       ];
     }
     if (command === "automation_steps_source") return { hash: "h1", steps };
@@ -70,6 +86,7 @@ it("configures an agent step and saves every step with its source", async () => 
   expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   await screen.findByRole("option", { name: "Claude" });
   expect(settings().queryByRole("option", { name: "OpenCode" })).not.toBeInTheDocument();
+  expect(settings().queryByRole("option", { name: "Terminal" })).not.toBeInTheDocument();
 
   fireEvent.change(settings().getByLabelText("Agent"), { target: { value: "claude" } });
   fireEvent.change(settings().getByLabelText("Model"), { target: { value: "opus" } });

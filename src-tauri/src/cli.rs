@@ -42,6 +42,7 @@ task chat <id> --shell <command> [--tab <tab>]
                                      the tab --tab names, continuing its chat if it is
                                      still running, else resuming its conversation, even
                                      after the tab was closed (which reopens it).
+                                     --agent is claude, codex or opencode.
                                      Sends only the message by default. --with-template
                                      prepends the first-prompt template when one is
                                      set; ignored with --tab.

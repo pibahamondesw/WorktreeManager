@@ -428,7 +428,10 @@ function AgentFields({
   step: WrittenStep;
   onChange: (key: string, value: unknown) => void;
 }) {
-  const catalog = useAgentCatalog().filter(({ capabilities }) => capabilities.headless);
+  const catalog = useAgentCatalog().filter(
+    ({ capabilities }) =>
+      capabilities.headless && capabilities.permissionModes.includes("unattended")
+  );
   const agent = text(kindField(step, "id"));
   const known = catalog.some((descriptor) => descriptor.id === agent);
   const input = (key: string, label: string, placeholder = "Automation default") => (

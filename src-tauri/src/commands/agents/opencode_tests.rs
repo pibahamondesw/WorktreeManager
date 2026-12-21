@@ -420,7 +420,7 @@ fn opencode_path(fake: &Fake) -> String {
 }
 
 #[test]
-fn opencode_stays_out_of_the_composer_and_renames_archives_rewinds_and_compacts() {
+fn opencode_chats_in_the_composer_and_renames_archives_rewinds_steers_and_compacts() {
     let opencode = OpenCode::new("/missing-test-agent");
     assert_eq!((opencode.id(), opencode.label()), ("opencode", "OpenCode"));
     assert_eq!(
@@ -434,10 +434,10 @@ fn opencode_stays_out_of_the_composer_and_renames_archives_rewinds_and_compacts(
             effort: true,
             permission_modes: &[PermissionMode::Interactive],
             interrupt: true,
-            steer: false,
+            steer: true,
             compact: true,
             images: true,
-            headless: false,
+            headless: true,
             tool_rules: false,
             classifier_approval: false,
             read_only: false,

@@ -5,8 +5,7 @@
 //! OpenCode database, shared with its terminal, so names and archived ones match there. They are
 //! listed, archived, renamed while closed and forked over the HTTP API of a short-lived
 //! `opencode serve`, because ACP lists archived ones too and has no rename, archive or fork at a
-//! message. Its chat stays out of the composer (`headless: false`) until it supports every chat
-//! feature.
+//! message.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
@@ -185,10 +184,10 @@ impl AgentAdapter for OpenCode {
             effort: true,
             permission_modes: &[PermissionMode::Interactive],
             interrupt: true,
-            steer: false,
+            steer: true,
             compact: true,
             images: true,
-            headless: false,
+            headless: true,
             tool_rules: false,
             classifier_approval: false,
             read_only: false,
