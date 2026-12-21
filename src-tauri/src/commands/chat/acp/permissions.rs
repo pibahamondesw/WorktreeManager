@@ -81,7 +81,9 @@ fn decision_id(kind: &str) -> Option<&'static str> {
 }
 
 /// `params` as ACP `session/request_permission` sends them.
-pub(super) fn permission(params: &Value) -> (PendingRequest, Ask) {
+/// Without `lasting`, options that allow from then on are left out: an agent such as OpenCode
+/// checks them after a session's rules, so they would override its denials.
+pub(super) fn permission(params: &Value, lasting: bool) -> (PendingRequest, Ask) {
     let mut options: Vec<AgentOption> = Vec::new();
     let mut decisions = Vec::new();
     for option in params["options"].as_array().into_iter().flatten() {
@@ -89,6 +91,9 @@ pub(super) fn permission(params: &Value) -> (PendingRequest, Ask) {
             continue;
         };
         let kind = kind.unwrap_or_default();
+        if !lasting && kind == "allow_always" {
+            continue;
+        }
         let decision = decision_id(kind)
             .filter(|decision| !options.iter().any(|known| known.decision == *decision))
             .map_or_else(|| format!("option:{id}"), String::from);

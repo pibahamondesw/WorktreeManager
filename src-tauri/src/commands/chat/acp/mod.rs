@@ -148,6 +148,7 @@ pub struct AcpProvider {
     cwd: String,
     resume: Option<String>,
     pinned: bool,
+    lasting_approvals: bool,
     hooks: Option<Box<dyn AcpHooks>>,
     wake: Option<Wake>,
     signals: Option<Receiver<()>>,
@@ -179,6 +180,7 @@ impl AcpProvider {
             cwd,
             resume,
             pinned: false,
+            lasting_approvals: true,
             hooks: None,
             wake: None,
             signals: None,
@@ -206,6 +208,13 @@ impl AcpProvider {
     /// A conversation the user picked fails instead of starting a new one when it can't resume.
     pub fn pinned(mut self) -> Self {
         self.pinned = true;
+        self
+    }
+
+    /// Requests offer no option that allows from then on, so answers cannot outlast the session's
+    /// rules.
+    pub fn without_lasting_approvals(mut self) -> Self {
+        self.lasting_approvals = false;
         self
     }
 
@@ -705,7 +714,8 @@ impl ChatProvider for AcpProvider {
             }
             (_, Some("session/request_permission")) if !message["id"].is_null() => {
                 let asker = Asker::Agent(message["id"].clone());
-                self.ask(asker, permissions::permission(&message["params"]), out);
+                let lasting = self.lasting_approvals;
+                self.ask(asker, permissions::permission(&message["params"], lasting), out);
             }
             (_, Some(_)) if !message["id"].is_null() => out.write(json!({
                 "jsonrpc": "2.0",
@@ -806,7 +816,10 @@ impl ChatProvider for AcpProvider {
         };
         for request in requests {
             let (id, asked) = match request {
-                HookRequest::Permission { id, request } => (id, permissions::permission(&request)),
+                HookRequest::Permission { id, request } => (
+                    id,
+                    permissions::permission(&request, self.lasting_approvals),
+                ),
                 HookRequest::Question { id, questions } => (id, permissions::question(questions)),
                 HookRequest::Withdrawn { id } => {
                     self.withdraw(Asker::Hook(id).key(), out);

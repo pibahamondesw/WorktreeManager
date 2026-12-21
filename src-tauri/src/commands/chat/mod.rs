@@ -58,7 +58,8 @@ pub(crate) use model::{ChatItem, ItemKind, PlanUsage, Question, QuestionOption, 
 #[cfg(test)]
 pub(crate) mod test_support {
     pub(crate) use super::model::{
-        ChatEvent, ChatProvider, ChatResponse, ChatSnapshot, PendingKind, ProviderOutput,
+        ChatEvent, ChatProvider, ChatResponse, ChatSnapshot, ChatStatus, PendingKind,
+        ProviderOutput,
     };
 }
 pub(crate) use sessions::{

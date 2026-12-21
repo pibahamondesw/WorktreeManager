@@ -1147,6 +1147,37 @@ fn an_unattended_deny_without_reject_once_cancels_instead_of_rejecting_always() 
 }
 
 #[test]
+fn a_session_without_lasting_approvals_offers_no_always_allow() {
+    let (mut provider, mut snapshot) =
+        ready_provider(AcpProvider::new("/wt".into(), None).without_lasting_approvals());
+    send(&mut provider, &mut snapshot, "go");
+    feed(
+        &mut provider,
+        &mut snapshot,
+        permission_request(70, opencode_options()),
+    );
+    let PendingKind::Approval { decisions, .. } = &snapshot.pending[0].kind else {
+        panic!("not an approval");
+    };
+    let ids: Vec<_> = decisions
+        .iter()
+        .map(|decision| decision.id.as_str())
+        .collect();
+    assert_eq!(ids, ["allow", "deny"]);
+    let answer = respond(
+        &mut provider,
+        &mut snapshot,
+        "agent-70",
+        &decided("allowAlways"),
+    )
+    .unwrap();
+    assert_eq!(
+        outcome(&answer),
+        json!({ "outcome": "selected", "optionId": "reject" })
+    );
+}
+
+#[test]
 fn options_of_a_repeated_or_unknown_kind_keep_the_agents_id() {
     let options = json!([
         { "optionId": "once", "kind": "allow_once", "name": "Allow once" },

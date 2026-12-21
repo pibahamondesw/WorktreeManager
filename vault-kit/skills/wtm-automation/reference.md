@@ -65,7 +65,7 @@ Payloads from events and the CLI are untrusted data.
 
 ## Agent
 
-`id` (from the agent catalog, such as `claude` or `codex`), `model` (`default`), `effort`, `permission` (`auto` | `strict`, or `{mode, allow, deny, pending_timeout: 10m, pending_default: deny, unenforced_rules: refuse}`). Steps override any field. Features need agent capabilities: `readonly` needs `read_only`, `result` needs `structured_output`, rules and granted verbs need `tool_rules` unless `unenforced_rules: ignore` accepts running without them (Codex: only the instructions forbid merge, force push and `--no-verify`; its sandbox has no network and cannot commit in a worktree, so commit in a `command` step and publish with `publish` steps).
+`id` (from the agent catalog, such as `claude`, `codex` or `opencode`), `model` (`default`), `effort`, `permission` (`auto` | `strict`, or `{mode, allow, deny, pending_timeout: 10m, pending_default: deny, unenforced_rules: refuse}`; rules are agent-native: `Bash(git status *)` for Claude, `bash(git status*)` or `webfetch` for OpenCode). Steps override any field. Features need agent capabilities: `readonly` needs `read_only`, `result` needs `structured_output`, rules and granted verbs need `tool_rules` unless `unenforced_rules: ignore` accepts running without them (Codex: only the instructions forbid merge, force push and `--no-verify`; its sandbox has no network and cannot commit in a worktree, so commit in a `command` step and publish with `publish` steps). OpenCode has no classifier and no `result`: `strict` refuses only what its rules deny, and other calls follow the owner's OpenCode configuration; its rules stay in the conversation, and the owner's chat asks again for what they decided.
 
 ## Steps
 
