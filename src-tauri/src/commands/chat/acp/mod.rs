@@ -189,6 +189,7 @@ pub struct AcpProvider {
     selection: Option<ModelSelection>,
     errors: u64,
     output: Option<HeldOutput>,
+    session_meta: Option<Value>,
 }
 
 impl AcpProvider {
@@ -220,6 +221,7 @@ impl AcpProvider {
             selection: None,
             errors: 0,
             output: None,
+            session_meta: None,
         }
     }
 
@@ -246,6 +248,24 @@ impl AcpProvider {
     pub fn held_to(mut self, schema: Option<&Value>) -> Result<Self, String> {
         self.output = schema.map(HeldOutput::new).transpose()?;
         Ok(self)
+    }
+
+    /// Sends `meta` as the `_meta` of every request that opens the session, for agents that take
+    /// per-session settings there.
+    pub fn opened_with(mut self, meta: Value) -> Self {
+        self.session_meta = Some(meta);
+        self
+    }
+
+    fn session_params(&self, id: Option<&str>) -> Value {
+        let mut params = json!({ "cwd": self.cwd.clone(), "mcpServers": [] });
+        if let Some(id) = id {
+            params["sessionId"] = json!(id);
+        }
+        if let Some(meta) = &self.session_meta {
+            params["_meta"] = meta.clone();
+        }
+        params
     }
 
     pub fn with_hooks(mut self, hooks: Box<dyn AcpHooks>) -> Self {
@@ -279,22 +299,21 @@ impl AcpProvider {
     }
 
     fn open_session(&mut self, out: &mut ProviderOutput) {
-        let cwd = self.cwd.clone();
         match self.resume.take() {
             Some(id) if self.capabilities.load => {
                 self.replaying = true;
-                self.session_id = Some(id.clone());
-                let params = json!({ "sessionId": id, "cwd": cwd, "mcpServers": [] });
+                let params = self.session_params(Some(&id));
+                self.session_id = Some(id);
                 self.call(out, Call::OpenSession, "session/load", params);
             }
             Some(id) if self.capabilities.resume => {
-                self.session_id = Some(id.clone());
-                let params = json!({ "sessionId": id, "cwd": cwd, "mcpServers": [] });
+                let params = self.session_params(Some(&id));
+                self.session_id = Some(id);
                 self.call(out, Call::OpenSession, "session/resume", params);
             }
             Some(_) if self.pinned => fail(out, "This agent cannot resume conversations".into()),
             _ => {
-                let params = json!({ "cwd": cwd, "mcpServers": [] });
+                let params = self.session_params(None);
                 self.call(out, Call::OpenSession, "session/new", params);
             }
         }
@@ -340,7 +359,7 @@ impl AcpProvider {
         self.replaying = false;
         self.transcript.take_items();
         if resumed && !self.pinned {
-            let params = json!({ "cwd": self.cwd.clone(), "mcpServers": [] });
+            let params = self.session_params(None);
             self.call(out, Call::OpenSession, "session/new", params);
             return;
         }
