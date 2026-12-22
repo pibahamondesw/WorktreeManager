@@ -636,6 +636,33 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_turn_with_unchecked_actions_does_not_end_as_an_error() {
+        let registry = claude_registry();
+        registry.send(SESSION, "rebase the branch", &[]).unwrap();
+        agent_prints(
+            &registry,
+            json!({ "type": "assistant", "message": { "id": "m1", "content": [{ "type": "text", "text": "Rebased." }] } }),
+        );
+        agent_prints(
+            &registry,
+            json!({
+                "type": "result", "subtype": "success", "is_error": true, "result": "Rebased.",
+                "permission_denials": [{
+                    "tool_name": "Bash", "tool_use_id": "tu1", "tool_input": { "command": "ls" },
+                    "auto_mode_unchecked": "no_verdict",
+                }],
+            }),
+        );
+        assert_eq!(
+            registry.wait_turn(SESSION, Instant::now() + Duration::from_secs(10)),
+            TurnEnd::Completed {
+                reply: Some("Rebased.".into()),
+                error: false
+            }
+        );
+    }
+
+    #[test]
     fn a_stopped_turn_ends_as_an_error_and_the_next_one_clears_it() {
         let registry = claude_registry();
         registry.send(SESSION, "rebase the branch", &[]).unwrap();

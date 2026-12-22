@@ -992,7 +992,8 @@ impl ChatProvider for ClaudeProvider {
                         "interrupted-{}",
                         uuid::Uuid::new_v4()
                     )));
-                } else if message["is_error"] == true {
+                } else if message["is_error"] == true && !finished_with_unchecked_actions(&message)
+                {
                     let text = message["result"]
                         .as_str()
                         .map(String::from)
@@ -2197,6 +2198,23 @@ fn interrupted_result(result: &Value) -> bool {
         result["terminal_reason"].as_str(),
         Some("aborted_streaming" | "aborted_tools")
     )
+}
+
+/// Claude also flags a finished turn as an error when auto mode could not check some of its
+/// actions; `result` then repeats the final reply instead of describing a failure.
+fn finished_with_unchecked_actions(result: &Value) -> bool {
+    let unchecked = result["permission_denials"]
+        .as_array()
+        .is_some_and(|denials| {
+            denials
+                .iter()
+                .any(|denial| !denial["auto_mode_unchecked"].is_null())
+        });
+    unchecked
+        && result["subtype"] == "success"
+        && matches!(result["terminal_reason"].as_str(), None | Some("completed"))
+        && result["api_error_status"].is_null()
+        && result["api_error"].is_null()
 }
 
 /// Context goes in its own leading block; transcripts hide blocks that start with `<`.
@@ -3949,6 +3967,43 @@ mod tests {
             snapshot.items.last().unwrap().text,
             "Claude stopped with an error"
         );
+    }
+
+    fn unchecked_result(text: &str) -> Value {
+        json!({
+            "type": "result", "subtype": "success", "is_error": true, "result": text,
+            "terminal_reason": "completed",
+            "permission_denials": [{
+                "tool_name": "Bash", "tool_use_id": "tu1", "tool_input": { "command": "ls" },
+                "auto_mode_unchecked": "no_verdict",
+            }],
+        })
+    }
+
+    #[test]
+    fn a_finished_turn_with_unchecked_actions_does_not_repeat_its_reply_as_an_error() {
+        let (mut provider, mut snapshot) = started();
+        let out = feed(&mut provider, &mut snapshot, unchecked_result("All done"));
+        assert!(!snapshot.has_error());
+        assert!(snapshot.items.iter().all(|item| item.text != "All done"));
+        assert!(out.completes_turn);
+        assert_eq!(out.denials.len(), 1);
+    }
+
+    #[test]
+    fn a_failed_turn_with_unchecked_actions_still_shows_its_error() {
+        for (field, value) in [
+            ("api_error_status", json!(529)),
+            ("api_error", json!("usage_limit_reached")),
+            ("subtype", json!("error_during_execution")),
+            ("terminal_reason", json!("api_error")),
+        ] {
+            let (mut provider, mut snapshot) = started();
+            let mut failed = unchecked_result("API Error: overloaded");
+            failed[field] = value;
+            feed(&mut provider, &mut snapshot, failed);
+            assert!(snapshot.has_error(), "{field}");
+        }
     }
 
     #[test]
