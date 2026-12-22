@@ -33,6 +33,7 @@ import { EditorApp, Task, TaskSurface, VaultConfig } from "./types";
 import type { SetupRetry } from "./services/operations";
 import { listen } from "@tauri-apps/api/event";
 import { useCliBridge } from "./hooks/useCliBridge";
+import { AppBridge } from "./services/cliBridge";
 import { editorPresentation } from "./services/codeEditor";
 import { useAgentSessions } from "./hooks/useAgentSessions";
 import { useAgentActivity } from "./hooks/useAgentActivity";
@@ -111,6 +112,7 @@ function App() {
     updateAutoDeleteFinishedDays,
     updateThemeId,
     updateCustomColors,
+    interfaceSettings,
   } = useStore();
 
   useTaskProjects(state.tasks, state.workspaces, operations);
@@ -377,7 +379,11 @@ function App() {
     },
     [openAutomationConversation]
   );
-  const automationInbox = useAutomationInbox(automations.automations, openInboxEntry);
+  const automationInbox = useAutomationInbox(
+    automations.automations,
+    openInboxEntry,
+    automations.loaded
+  );
   const takenOverTasks = useMemo(
     () => takenOverTaskIds(automationInbox.items),
     [automationInbox.items]
@@ -395,16 +401,19 @@ function App() {
     agentActivities: agentActivity.activities,
     record: recordTaskActivity,
   });
-  const openForAttention = useCallback(
+  const dismissDialogs = useCallback(() => {
+    if (settingsSection !== null || automationsOpen) requestAnimationFrame(releaseRestoredFocus);
+    setShowAddWorkspace(false);
+    setSearch((current) => ({ ...current, open: false }));
+    setSettingsSection(null);
+    setWorkspaceAction(null);
+    setAutomationsOpen(false);
+    setRecentlyViewedOpen(false);
+    setDialogDismissals((count) => count + 1);
+  }, [settingsSection, automationsOpen]);
+  const showTaskOverDialogs = useCallback(
     (task: Task) => {
-      if (settingsSection !== null || automationsOpen) requestAnimationFrame(releaseRestoredFocus);
-      setShowAddWorkspace(false);
-      setSearch((current) => ({ ...current, open: false }));
-      setSettingsSection(null);
-      setWorkspaceAction(null);
-      setAutomationsOpen(false);
-      setRecentlyViewedOpen(false);
-      setDialogDismissals((count) => count + 1);
+      dismissDialogs();
       const activity = agentActivity.activities[task.id];
       if (!activity) return visitRecentTask(task);
       openNotificationTarget(task, {
@@ -413,13 +422,7 @@ function App() {
         agent: activity.agent,
       });
     },
-    [
-      agentActivity.activities,
-      openNotificationTarget,
-      visitRecentTask,
-      settingsSection,
-      automationsOpen,
-    ]
+    [agentActivity.activities, openNotificationTarget, visitRecentTask, dismissDialogs]
   );
   const attentionRotation = useAttentionRotation({
     tasks: state.tasks,
@@ -427,9 +430,8 @@ function App() {
     activities: agentActivity.activities,
     sessions: agentSessions,
     currentTaskId: openedTask?.taskId ?? null,
-    open: openForAttention,
+    open: showTaskOverDialogs,
   });
-  useCliBridge(operations, !loading, agentActivity.handleAgentEvent, attentionRotation.bridge);
   const { next: nextNeedingAttention, previous: previousNeedingAttention } = attentionRotation;
 
   useEffect(() => {
@@ -503,20 +505,63 @@ function App() {
     recheck: recheckDoctor,
   } = useDoctor(doctorConfig);
 
-  const handleVaultChange = async (vault: VaultConfig) => {
-    try {
-      await updateVault(vault);
-    } finally {
-      if (doctorConfig) {
-        const currentVault = operations.getState().vault;
-        void recheckDoctor({
-          ...doctorConfig,
-          vaultEnabled: currentVault.enabled,
-          vaultPath: currentVault.path,
-        });
+  const handleVaultChange = useCallback(
+    async (vault: VaultConfig) => {
+      try {
+        await updateVault(vault);
+      } finally {
+        if (doctorConfig) {
+          const currentVault = operations.getState().vault;
+          void recheckDoctor({
+            ...doctorConfig,
+            vaultEnabled: currentVault.enabled,
+            vaultPath: currentVault.path,
+          });
+        }
       }
-    }
-  };
+    },
+    [updateVault, doctorConfig, operations, recheckDoctor]
+  );
+
+  const { alerts, currentAlerts, updateAlerts } = agentActivity;
+  const cliApp = useMemo<AppBridge>(
+    () => ({
+      navigation: {
+        openTask: (task) => {
+          dismissDialogs();
+          visitRecentTask(task);
+        },
+        selectWorkspace: (workspaceId) => {
+          dismissDialogs();
+          handleSelectWorkspace(workspaceId);
+        },
+      },
+      inbox: automationInbox.bridge,
+      settings: {
+        ...interfaceSettings,
+        updateVault: handleVaultChange,
+        currentAlerts,
+        updateAlerts,
+      },
+    }),
+    [
+      visitRecentTask,
+      dismissDialogs,
+      handleSelectWorkspace,
+      automationInbox.bridge,
+      interfaceSettings,
+      handleVaultChange,
+      currentAlerts,
+      updateAlerts,
+    ]
+  );
+  useCliBridge(
+    operations,
+    !loading,
+    agentActivity.handleAgentEvent,
+    attentionRotation.bridge,
+    cliApp
+  );
 
   const handleRepairVaultAgents = async (agent?: VaultAgent) => {
     try {
@@ -822,8 +867,8 @@ function App() {
         vault={state.vault}
         onVaultChange={handleVaultChange}
         onRepairVaultAgents={handleRepairVaultAgents}
-        alerts={agentActivity.alerts}
-        onAlertsChange={agentActivity.updateAlerts}
+        alerts={alerts}
+        onAlertsChange={(next) => void updateAlerts(next)}
         keepRunningInBackground={keepRunningInBackground}
         onKeepRunningInBackgroundChange={(keepRunning) =>
           void updateKeepRunningInBackground(keepRunning)

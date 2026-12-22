@@ -4,6 +4,7 @@ import {
   githubPrStatus,
   invalidateGithubRepo,
   prKey,
+  refreshGithubPrs,
   refreshGithubRepo,
   setPrReadyPending,
 } from "./github";
@@ -47,11 +48,19 @@ import { closeTaskSessions } from "./taskSessions";
 import {
   ChatTab,
   chatConversationDigest,
+  chatHistory,
+  chatRewindPreview,
+  chatSessionArchive,
+  chatSessionRename,
   chatShell,
   chatTabClose,
   chatTabs,
+  chatUserMessages,
+  HistoryAction,
   MAIN_TAB,
 } from "./chat";
+import { loadSessions } from "./taskConversations";
+import { requestChatReattach } from "../embedded/chatReattach";
 import { VaultAgent, VAULT_AGENT_LABELS } from "./vault";
 import {
   SETUP_STAGES,
@@ -81,6 +90,11 @@ import {
 } from "./repoScripts";
 import { scriptCancel } from "./terminal";
 import { tauriWorktreeLifecycle, WorktreeLifecycle } from "./worktreeLifecycle";
+
+const MESSAGE_PREVIEW_LENGTH = 200;
+
+const clippedText = (text: string) =>
+  text.length > MESSAGE_PREVIEW_LENGTH ? `${text.slice(0, MESSAGE_PREVIEW_LENGTH)}…` : text;
 
 export type TaskReady = (task: Task) => Promise<boolean>;
 
@@ -303,6 +317,10 @@ export function operationError(error: unknown): OperationError {
       );
 }
 
+function chatFailure(error: unknown): never {
+  throw new OperationError("chat_failed", String(error));
+}
+
 /** Linear's own messages say what failed; they never carry the credential. */
 function linearFailure<T>(request: Promise<T>): Promise<T> {
   return request.catch((error: unknown) => {
@@ -396,6 +414,31 @@ export class Operations {
     });
     this.readyRequests.set(key, request);
     return request;
+  }
+
+  /** Marks ready the PR with this URL, loading its status first since no view may have. */
+  async markPrReadyByUrl(taskId: string, url: string): Promise<PullRequestInfo> {
+    const task = this.liveTask(taskId);
+    const workspace = this.workspace(task.workspaceId);
+    const wanted = url.replace(/\/+$/, "").toLowerCase();
+    const info = task.linearIssueId
+      ? await linearFailure(taskLinearStore.refreshIssues(workspace, [task.linearIssueId], true))
+      : {};
+    const pr = info[task.linearIssueId ?? ""]?.prs.find(
+      (item) => item.url.toLowerCase() === wanted
+    );
+    if (!pr)
+      throw new OperationError(
+        "not_found",
+        "No pull request of this task's Linear issue has that URL."
+      );
+    await refreshGithubPrs([pr], true);
+    await this.markPrReady(taskId, pr).catch((error: unknown) => {
+      throw error instanceof OperationError
+        ? error
+        : new OperationError("github_failed", String(error));
+    });
+    return pr;
   }
 
   private async write(patch: Partial<AppState>) {
@@ -712,6 +755,18 @@ export class Operations {
         ...(select ? { selectedWorkspaceId: workspace.id } : {}),
       });
       return workspace;
+    });
+  }
+
+  /** Moves a workspace to the place another one has in the sidebar. */
+  reorderWorkspaces(id: string, targetId: string) {
+    return this.change((state) => {
+      const from = state.workspaces.indexOf(this.workspace(id));
+      const to = state.workspaces.indexOf(this.workspace(targetId));
+      if (from === to) return {};
+      const workspaces = [...state.workspaces];
+      workspaces.splice(to, 0, ...workspaces.splice(from, 1));
+      return { workspaces };
     });
   }
 
@@ -1151,6 +1206,35 @@ export class Operations {
     return scriptCancel(taskId, scriptSession("setup", repoId));
   }
 
+  /** The member a setup command names, which it may omit in a task with a single repository. */
+  setupRepoId(taskId: string, repoId?: string): string {
+    const { members } = this.liveTask(taskId);
+    if (repoId === undefined && members.length !== 1)
+      throw new OperationError("invalid_params", "Name one of the task's repositories.");
+    const member = members.find((item) => repoId === undefined || item.repoId === repoId);
+    if (!member) throw new OperationError("not_found", "Repository not found in this task.");
+    return member.repoId;
+  }
+
+  /** Stops a repository's setup script, failing when none runs. */
+  async stopRepoSetup(taskId: string, repoId: string) {
+    const setup = getTaskSetup(taskId)?.repos.find((repo) => repo.repoId === repoId);
+    if (!setup?.steps.some((step) => step.stage === "script" && step.status === "running"))
+      throw new OperationError("setup_inactive", "This repository has no setup script running.");
+    await this.cancelRepoSetup(taskId, repoId);
+  }
+
+  /** The task's note, created when missing. */
+  async taskNote(id: string): Promise<string> {
+    const task = this.liveTask(id);
+    const { vault } = this.getState();
+    if (!vault.enabled)
+      throw new OperationError("vault_disabled", "Enable the vault in the app's settings first.");
+    const path = await ensureTaskNote(vault, this.workspace(task.workspaceId), task);
+    if (!path) throw new OperationError("note_failed", "Could not create the task note.");
+    return path;
+  }
+
   /**
    * Resolve each repository's teardown script, skipping missing worktrees. Repository scripts need
    * approval: unapproved ones stop the deletion before anything closes so the user can review them.
@@ -1419,30 +1503,124 @@ export class Operations {
       agent,
       task.members.map((member) => member.path),
       conversationId
-    ).catch((error: unknown) => {
-      throw new OperationError("chat_failed", String(error));
-    });
+    ).catch(chatFailure);
     return { taskId: id, agent, conversationId, digest };
   }
 
   /** Closes a chat tab and stops its agent; the conversation stays in the agent's history. */
   async closeTaskChatTab(id: string, tab: string) {
-    const open = await this.listTaskChatTabs(id);
-    const closing = open.find((entry) => entry.id === tab);
-    if (!closing) throw new OperationError("not_found", `No chat tab ${tab} is open in this task.`);
+    const closing = await this.openChatTab(id, tab);
     await chatTabClose(id, closing.agent, tab);
     return { taskId: id, tab, closed: true };
   }
 
   /** Runs a command in an open tab's chat as typing `!command` there does, once it ends. */
   async runTaskChatShell(id: string, command: string, tab = MAIN_TAB) {
-    const open = await this.listTaskChatTabs(id);
-    const target = open.find((entry) => entry.id === tab);
-    if (!target) throw new OperationError("not_found", `No chat tab ${tab} is open in this task.`);
-    const run = await chatShell(id, target.agent, command, tab, true).catch((error: unknown) => {
-      throw new OperationError("chat_failed", String(error));
-    });
+    const target = await this.openChatTab(id, tab);
+    const run = await chatShell(id, target.agent, command, tab, true).catch(chatFailure);
     return { taskId: id, tab, ...run };
+  }
+
+  private async openChatTab(id: string, tab: string): Promise<ChatTab> {
+    const open = (await this.listTaskChatTabs(id)).find((entry) => entry.id === tab);
+    if (!open) throw new OperationError("not_found", `No chat tab ${tab} is open in this task.`);
+    return open;
+  }
+
+  /** The conversations of every installed agent in the task's worktree, newest first. */
+  async listTaskConversations(id: string) {
+    const task = this.liveTask(id);
+    const tabs = await this.listTaskChatTabs(id).catch(chatFailure);
+    const { sessions, errors } = await loadSessions(
+      id,
+      task.agent ?? tabs[0]?.agent ?? null,
+      task.members.map((member) => member.path)
+    );
+    const conversations = sessions.map(({ current, canArchive, ...session }) => {
+      const tab = tabs.find(
+        (entry) => entry.agent === session.agent && entry.conversationId === session.id
+      );
+      return {
+        ...session,
+        tab: tab?.id ?? null,
+        canArchive: canArchive && !current && !tab,
+      };
+    });
+    return { conversations, errors };
+  }
+
+  private async taskConversation(id: string, conversationId: string) {
+    const { conversations, errors } = await this.listTaskConversations(id);
+    const found = conversations.find((conversation) => conversation.id === conversationId);
+    if (!found)
+      throw new OperationError(
+        "not_found",
+        ["No conversation of this task has that ID.", ...errors].join(" ")
+      );
+    return found;
+  }
+
+  async renameTaskConversation(id: string, conversationId: string, title: string) {
+    const { agent, canRename, tab } = await this.taskConversation(id, conversationId);
+    if (!canRename)
+      throw new OperationError("invalid_params", `${agent} cannot rename its conversations.`);
+    const folders = this.liveTask(id).members.map((member) => member.path);
+    await chatSessionRename(id, agent, folders, conversationId, title, tab ?? undefined).catch(
+      chatFailure
+    );
+    return { taskId: id, agent, conversationId, title };
+  }
+
+  async archiveTaskConversation(id: string, conversationId: string) {
+    const { agent, canArchive } = await this.taskConversation(id, conversationId);
+    if (!canArchive)
+      throw new OperationError(
+        "invalid_params",
+        "This conversation is open in the task, or its agent cannot archive conversations."
+      );
+    const folders = this.liveTask(id).members.map((member) => member.path);
+    await chatSessionArchive(id, agent, folders, conversationId).catch(chatFailure);
+    return { taskId: id, agent, conversationId, archived: true };
+  }
+
+  /** The messages the open chat of a tab can go back to with `rewindTaskChat`. */
+  async listTaskMessages(id: string, tab = MAIN_TAB) {
+    const { agent } = await this.openChatTab(id, tab);
+    const { messages } = await chatUserMessages(id, agent, tab).catch(chatFailure);
+    return {
+      taskId: id,
+      tab,
+      agent,
+      messages: messages.map((message) => ({ ...message, text: clippedText(message.text) })),
+    };
+  }
+
+  /**
+   * Goes back to before a message of a tab's open chat. Restoring code changes files, so without
+   * the preview's token it only returns the preview.
+   */
+  async rewindTaskChat(
+    id: string,
+    messageId: string,
+    action: HistoryAction,
+    { tab = MAIN_TAB, confirmation }: { tab?: string; confirmation?: string } = {}
+  ) {
+    const { agent } = await this.openChatTab(id, tab);
+    const { generation, messages } = await chatUserMessages(id, agent, tab).catch(chatFailure);
+    if (!messages.some((message) => message.id === messageId))
+      throw new OperationError("not_found", "No message of this chat has that ID.");
+    const target = { taskId: id, tab, message: messageId, action };
+    if (action !== "conversation" && !confirmation) {
+      const { token, files } = await chatRewindPreview(id, agent, generation, messageId, tab).catch(
+        chatFailure
+      );
+      return { ...target, applied: false, confirm: token, files };
+    }
+    await chatHistory(id, agent, generation, messageId, action, confirmation, tab).catch(
+      chatFailure
+    );
+    if (action !== "code") requestChatReattach(id, tab);
+    return { ...target, applied: true };
   }
 
   /** Appends an automation's entry to the task log once per key. */

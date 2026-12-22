@@ -16,6 +16,7 @@ const HELP: &str = r#"wtm — control the running WorktreeManager app (JSON outp
 
 Usage: wtm                         Open the app
        wtm [--local] <workspace|task> <operation> [id] [options]
+       wtm [--local] settings <list|get|set> [key] [value]
        wtm [--local] automation <operation> [name] [run_id] [options]
        wtm [--local] agent event <working|waiting|done> --agent <claude|codex>
        wtm [--local] lease <operation> [options] [-- <command>]
@@ -26,10 +27,38 @@ workspace get <id>
 workspace create --input <file|->
 workspace update <id> --input <file|->
 workspace delete <id> [--keep-worktrees|--delete-worktrees] [--force] [--skip-teardown]
+workspace select <id>                Shows the workspace's tasks in the app.
+workspace reorder <id> --to <workspace_id>
+                                     Moves it to that workspace's place in the sidebar.
 task list [--workspace <id>]
 task get <id> [--git]
 task create --input <file|->
 task link-issue <id> --issue <identifier>
+task open <id>                       Shows the task in the app, or its card in the list
+                                     when the task opens in an external editor.
+task pin <id>                        Pins it last among its workspace's pinned tasks.
+task unpin <id>
+task reorder <id> --to <task_id>     Moves a pinned task to that pinned task's place.
+task snooze <id> --until <when>      tomorrow, next-week, a local date (2030-01-31) or a
+                                     date and time (2030-01-31T09:00, local unless it
+                                     has an offset).
+task unsnooze <id>
+task move <id> <finished|active>     Moves it to Finished, or back to active. A snoozed
+                                     task goes back to active with unsnooze.
+task auto-finish <id> <on|off>       Whether it may move to Finished automatically.
+task rename <id> --title <text>      Renames its Linear issue.
+task pr-ready <id> --pr <url>        Marks a draft pull request of the task's Linear
+                                     issue ready for review.
+task note <id>                       Prints the path of the task note, creating the note
+                                     when it is missing. Needs the vault enabled.
+task setup <id>                      Setup steps per repository since the app started,
+                                     or null when none ran.
+task setup-retry <id> [--repo <id>] [--detected]
+                                     Runs a repository's setup again and waits for it;
+                                     --detected uses the detected setup instead of its
+                                     script. --repo may be omitted with one repository.
+                                     Setup needing approval still waits for the app.
+task setup-stop <id> [--repo <id>]   Stops a running setup script.
 task chat <id> --agent <id> --message <text|@file> [--model <m>] [--effort <e>]
           [--name <name>] [--tab <tab>] [--with-template] [--schema <file> --wait] [--wait]
           [--subagent]
@@ -75,7 +104,27 @@ task conversation <id> <conversation> [--agent <id>]
                                      user's messages, the agent's replies and a summary
                                      of the tools it used. --agent names the agent of a
                                      conversation no open tab of the task holds.
+task conversations <id>              The conversations of every installed agent in the
+                                     task's worktree, newest first, each with the tab
+                                     holding it, if any.
+task conversation-rename <id> <conversation> --title <text>
+task conversation-archive <id> <conversation>
+                                     Only for one that is not open, with agents that
+                                     can archive (canArchive).
+task messages <id> [--tab <tab>]     Your messages in a tab's open chat (the main tab
+                                     by default), to go back to one with rewind.
+task rewind <id> <message> <conversation|code|both> [--tab <tab>] [--confirm <token>]
+                                     Goes back to before that message, in a fork of the
+                                     conversation. code and both restore files, so they
+                                     first print the files they change and the token to
+                                     pass as --confirm. The agent must be idle.
 task delete <id> <--keep-worktrees|--delete-worktrees> [--force] [--skip-teardown]
+settings list                        Every setting: key, value and what it accepts.
+settings get <key>
+settings set <key> <value|@file> [--reassign]
+                                     Objects are JSON and change only the fields given.
+                                     --reassign lets a shortcut take keys in use.
+                                     Credentials are only set in the app.
 automation list
 automation get <name>
 automation runs <name> [--before <run_id>] [--limit <n>]   Newest first, 20 per
@@ -135,6 +184,12 @@ automation retry <run_id> [--item <id>] [--definition <current|original>] [--fro
                                      its run started with. An item blocked by an
                                      exhausted budget gets a fresh count of it.
                                      Publish effects already done are not repeated.
+automation inbox [--archived]        The Inbox entries, newest first, each with its key;
+                                     --archived lists the archived ones instead.
+                                     unavailable names the automations whose runs could
+                                     not be read.
+automation inbox-read <key>          Also inbox-unread, inbox-archive, inbox-unarchive.
+automation inbox-read-all            Marks every entry not archived as read.
 automation cancel <run_id>           Stops a starting, running or interrupted run:
                                      open items end canceled, agent turns in
                                      progress stop and runs it called are canceled.
@@ -178,8 +233,10 @@ Examples:
   wtm task link-issue TASK_ID --issue WOR-123
   wtm task chat TASK_ID --agent claude --name "Review" --message @prompt.md
   wtm task get TASK_ID --git
+  wtm task snooze TASK_ID --until 2030-01-31
   wtm task delete TASK_ID --delete-worktrees
   wtm automation runs babysitter --limit 5
+  wtm settings set typography '{"code":{"size":13}}'
 
 --local targets isolated development; default targets the installed/shared app.
 --force only works with --delete-worktrees and discards uncommitted files.
@@ -229,7 +286,10 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
                     json!(args.next().ok_or("--agent requires claude or codex")?),
                 );
             }
-            "--model" | "--effort" | "--name" if !params.contains_key(&arg[2..]) => {
+            "--model" | "--effort" | "--name" | "--title" | "--until" | "--to" | "--repo"
+            | "--pr" | "--confirm"
+                if !params.contains_key(&arg[2..]) =>
+            {
                 let value = args.next().ok_or(format!("{arg} requires a value"))?;
                 params.insert(arg[2..].into(), json!(value));
             }
@@ -325,6 +385,9 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
             "--test" if !params.contains_key("test") => {
                 params.insert("test".into(), json!(true));
             }
+            "--detected" | "--archived" | "--reassign" if !params.contains_key(&arg[2..]) => {
+                params.insert(arg[2..].into(), json!(true));
+            }
             "--git" if !params.contains_key("git") => {
                 params.insert("git".into(), json!(true));
             }
@@ -353,7 +416,9 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
     }
     let method = format!("{}.{}", words[0], words[1]);
     let (positional, needs_input, allowed): (&[&str], bool, &[&str]) = match method.as_str() {
-        "workspace.list" | "automation.list" => (&[], false, &[]),
+        "workspace.list" | "automation.list" | "automation.inbox-read-all" | "settings.list" => {
+            (&[], false, &[])
+        }
         "workspace.get" => (&["id"], false, &[]),
         "workspace.create" | "task.create" => (&[], true, &[]),
         "workspace.update" => (&["id"], true, &[]),
@@ -383,10 +448,30 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
                 "shell",
             ],
         ),
-        "task.tabs" => (&["id"], false, &[]),
+        "workspace.select" | "task.open" | "task.pin" | "task.unpin" | "task.unsnooze"
+        | "task.note" | "task.setup" | "task.tabs" | "task.conversations" => (&["id"], false, &[]),
+        "workspace.reorder" | "task.reorder" => (&["id"], false, &["to"]),
+        "task.snooze" => (&["id"], false, &["until"]),
+        "task.move" => (&["id", "section"], false, &[]),
+        "task.auto-finish" => (&["id", "state"], false, &[]),
+        "task.rename" => (&["id"], false, &["title"]),
+        "task.pr-ready" => (&["id"], false, &["pr"]),
+        "task.setup-retry" => (&["id"], false, &["repo", "detected"]),
+        "task.setup-stop" => (&["id"], false, &["repo"]),
         "task.attention" => (&[], false, &["direction"]),
         "task.tab-close" => (&["id", "tab"], false, &[]),
         "task.conversation" => (&["id", "conversation"], false, &["agent"]),
+        "task.conversation-rename" => (&["id", "conversation"], false, &["title"]),
+        "task.conversation-archive" => (&["id", "conversation"], false, &[]),
+        "task.messages" => (&["id"], false, &["tab"]),
+        "task.rewind" => (&["id", "message", "action"], false, &["tab", "confirm"]),
+        "settings.get" => (&["key"], false, &[]),
+        "settings.set" => (&["key", "value"], false, &["reassign"]),
+        "automation.inbox" => (&[], false, &["archived"]),
+        "automation.inbox-read"
+        | "automation.inbox-unread"
+        | "automation.inbox-archive"
+        | "automation.inbox-unarchive" => (&["key"], false, &[]),
         "agent.event" => (&["state"], false, &["agent"]),
         "automation.get" => (&["name"], false, &[]),
         "automation.runs" => (&["name"], false, &["before", "limit"]),
@@ -469,6 +554,28 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
             return Err("--schema requires --wait".into());
         }
     }
+    if let Some((key, error)) = required_option(&method) {
+        if !params.contains_key(key) {
+            return Err(error.into());
+        }
+    }
+    if method == "settings.set" {
+        if let Some(path) = word(&params, "value").strip_prefix('@') {
+            let value = json!(payload_file(path)?);
+            params.insert("value".into(), value);
+        }
+    }
+    if method == "task.rewind"
+        && !["conversation", "code", "both"].contains(&word(&params, "action"))
+    {
+        return Err("Provide conversation, code or both".into());
+    }
+    if method == "task.move" && !["finished", "active"].contains(&word(&params, "section")) {
+        return Err("Provide finished or active".into());
+    }
+    if method == "task.auto-finish" && !["on", "off"].contains(&word(&params, "state")) {
+        return Err("Provide on or off".into());
+    }
     if method == "task.link-issue" && !params.contains_key("issue") {
         return Err("Provide --issue with a Linear issue identifier".into());
     }
@@ -489,6 +596,29 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
         params,
         input,
     })
+}
+
+fn word<'a>(params: &'a Map<String, Value>, key: &str) -> &'a str {
+    params.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+fn required_option(method: &str) -> Option<(&'static str, &'static str)> {
+    match method {
+        "workspace.reorder" => Some(("to", "Provide --to with the workspace whose place it takes")),
+        "task.reorder" => Some((
+            "to",
+            "Provide --to with the pinned task whose place it takes",
+        )),
+        "task.snooze" => Some((
+            "until",
+            "Provide --until with tomorrow, next-week or a date",
+        )),
+        "task.rename" | "task.conversation-rename" => {
+            Some(("title", "Provide --title with the new title"))
+        }
+        "task.pr-ready" => Some(("pr", "Provide --pr with the pull request URL")),
+        _ => None,
+    }
 }
 
 fn payload(value: Option<&String>) -> Result<Value, String> {
@@ -1872,5 +2002,189 @@ mod tests {
         assert!(parse(&args("task attention --next --previous")).is_err());
         assert!(parse(&args("task attention t1")).is_err());
         assert!(parse(&args("task get t1 --next")).is_err());
+    }
+
+    #[test]
+    fn parses_task_and_workspace_list_actions() {
+        for (command, method, params) in [
+            (
+                "workspace select w1",
+                "workspace.select",
+                json!({ "id": "w1" }),
+            ),
+            (
+                "workspace reorder w1 --to w2",
+                "workspace.reorder",
+                json!({ "id": "w1", "to": "w2" }),
+            ),
+            ("task open t1", "task.open", json!({ "id": "t1" })),
+            ("task pin t1", "task.pin", json!({ "id": "t1" })),
+            ("task unpin t1", "task.unpin", json!({ "id": "t1" })),
+            (
+                "task reorder t1 --to t2",
+                "task.reorder",
+                json!({ "id": "t1", "to": "t2" }),
+            ),
+            (
+                "task snooze t1 --until tomorrow",
+                "task.snooze",
+                json!({ "id": "t1", "until": "tomorrow" }),
+            ),
+            ("task unsnooze t1", "task.unsnooze", json!({ "id": "t1" })),
+            (
+                "task move t1 finished",
+                "task.move",
+                json!({ "id": "t1", "section": "finished" }),
+            ),
+            (
+                "task auto-finish t1 off",
+                "task.auto-finish",
+                json!({ "id": "t1", "state": "off" }),
+            ),
+            (
+                "task rename t1 --title Title",
+                "task.rename",
+                json!({ "id": "t1", "title": "Title" }),
+            ),
+            (
+                "task pr-ready t1 --pr https://github.com/org/repo/pull/1",
+                "task.pr-ready",
+                json!({ "id": "t1", "pr": "https://github.com/org/repo/pull/1" }),
+            ),
+            ("task note t1", "task.note", json!({ "id": "t1" })),
+            ("task setup t1", "task.setup", json!({ "id": "t1" })),
+            (
+                "task setup-retry t1 --repo r1 --detected",
+                "task.setup-retry",
+                json!({ "id": "t1", "repo": "r1", "detected": true }),
+            ),
+            (
+                "task setup-stop t1",
+                "task.setup-stop",
+                json!({ "id": "t1" }),
+            ),
+        ] {
+            let parsed = parse(&args(command)).unwrap();
+            assert_eq!(parsed.method, method);
+            assert_eq!(Value::Object(parsed.params), params, "{command}");
+        }
+    }
+
+    #[test]
+    fn rejects_incomplete_task_and_workspace_list_actions() {
+        for invalid in [
+            "workspace reorder w1",
+            "task pin",
+            "task pin t1 --to t2",
+            "task reorder t1",
+            "task snooze t1",
+            "task snooze t1 --until",
+            "task move t1",
+            "task move t1 snoozed",
+            "task auto-finish t1 maybe",
+            "task rename t1",
+            "task pr-ready t1",
+            "task setup t1 --detected",
+        ] {
+            assert!(parse(&args(invalid)).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn parses_conversation_inbox_and_settings_actions() {
+        for (command, method, params) in [
+            (
+                "task conversations t1",
+                "task.conversations",
+                json!({ "id": "t1" }),
+            ),
+            (
+                "task conversation-rename t1 c1 --title Title",
+                "task.conversation-rename",
+                json!({ "id": "t1", "conversation": "c1", "title": "Title" }),
+            ),
+            (
+                "task conversation-archive t1 c1",
+                "task.conversation-archive",
+                json!({ "id": "t1", "conversation": "c1" }),
+            ),
+            (
+                "task messages t1 --tab tab-2",
+                "task.messages",
+                json!({ "id": "t1", "tab": "tab-2" }),
+            ),
+            (
+                "task rewind t1 m1 both --confirm token",
+                "task.rewind",
+                json!({ "id": "t1", "message": "m1", "action": "both", "confirm": "token" }),
+            ),
+            (
+                "automation inbox --archived",
+                "automation.inbox",
+                json!({ "archived": true }),
+            ),
+            (
+                "automation inbox-read k1",
+                "automation.inbox-read",
+                json!({ "key": "k1" }),
+            ),
+            (
+                "automation inbox-unarchive k1",
+                "automation.inbox-unarchive",
+                json!({ "key": "k1" }),
+            ),
+            (
+                "automation inbox-read-all",
+                "automation.inbox-read-all",
+                json!({}),
+            ),
+            ("settings list", "settings.list", json!({})),
+            (
+                "settings get theme",
+                "settings.get",
+                json!({ "key": "theme" }),
+            ),
+            (
+                "settings set shortcuts null --reassign",
+                "settings.set",
+                json!({ "key": "shortcuts", "value": "null", "reassign": true }),
+            ),
+        ] {
+            let parsed = parse(&args(command)).unwrap();
+            assert_eq!(parsed.method, method);
+            assert_eq!(Value::Object(parsed.params), params, "{command}");
+        }
+    }
+
+    #[test]
+    fn rejects_incomplete_conversation_inbox_and_settings_actions() {
+        for invalid in [
+            "task conversation-rename t1 c1",
+            "task conversation-archive t1",
+            "task rewind t1 m1",
+            "task rewind t1 m1 files",
+            "automation inbox-read",
+            "automation inbox-read-all k1",
+            "settings get",
+            "settings set theme",
+            "settings set theme @/missing/file",
+            "settings get theme --reassign",
+        ] {
+            assert!(parse(&args(invalid)).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn a_setting_value_can_come_from_a_file() {
+        let path = std::env::temp_dir().join(format!("wtm-cli-setting-{}.txt", std::process::id()));
+        fs::write(&path, "Work on {issue.identifier}").unwrap();
+        let value = format!("@{}", path.display());
+        let command = ["settings", "set", "firstPromptTemplate", &value].map(String::from);
+        let parsed = parse(&command);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(
+            parsed.unwrap().params["value"],
+            "Work on {issue.identifier}"
+        );
     }
 }

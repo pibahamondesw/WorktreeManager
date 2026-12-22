@@ -161,9 +161,9 @@ export async function isCatalogAgent(id: string): Promise<boolean> {
  * The installed agents that can run a chat, in catalog order; `current` always counts so the open
  * chat stays listed.
  */
-export function chatAgents(catalog: AgentDescriptor[], current: AgentId): AgentId[] {
+export function chatAgents(catalog: AgentDescriptor[], current: AgentId | null): AgentId[] {
   const ids = catalog
     .filter((agent) => agent.id === current || (agent.installed && agent.capabilities.headless))
     .map((agent) => agent.id);
-  return ids.includes(current) ? ids : [...ids, current];
+  return current === null || ids.includes(current) ? ids : [...ids, current];
 }

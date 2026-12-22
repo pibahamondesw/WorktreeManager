@@ -28,6 +28,26 @@ wtm task list [--workspace <id>]         # tasks with branch, issue, member path
 wtm task get <id> --git                  # plus ahead/behind/dirty per member repository
 wtm task create --input task.json        # or --input - for stdin
 wtm task link-issue <id> --issue WOR-123
+wtm task open <id>                       # show the task in the app
+wtm task pin|unpin <id>
+wtm task reorder <id> --to <task_id>     # move a pinned task to another pinned task's place
+wtm task snooze <id> --until tomorrow|next-week|<date>   # wtm task unsnooze <id> undoes it
+wtm task move <id> finished|active       # move to Finished or back; keeps the worktrees
+wtm task auto-finish <id> on|off         # whether it may move to Finished automatically
+wtm task rename <id> --title <text>      # renames its Linear issue
+wtm task pr-ready <id> --pr <url>        # mark a draft PR of its Linear issue ready for review
+wtm task note <id>                       # path of the task note, created if missing
+wtm task setup <id>                      # setup steps per repository
+wtm task setup-retry <id> [--repo <id>] [--detected]   # wtm task setup-stop <id> stops a running script
+wtm task conversations <id>              # its agents' conversations: id, agent, title, open tab
+wtm task conversation-rename <id> <conversation> --title <text>
+wtm task conversation-archive <id> <conversation>        # only one that is not open
+wtm task messages <id> [--tab <tab>]     # the user's messages in a tab's open chat
+wtm task rewind <id> <message> conversation|code|both [--tab <tab>] [--confirm <token>]   # code and both print the files and the token first
+wtm settings list                        # every setting: key, value, what it accepts
+wtm settings set <key> <value|@file>     # objects are JSON and change only the fields given; wtm settings get <key>
+wtm workspace select <id>                # show its tasks in the app
+wtm workspace reorder <id> --to <workspace_id>
 wtm task chat <id> --agent claude --message @prompt.md [--name <n>] [--tab <tab>] [--with-template] [--wait] [--subagent]   # main tab if unused, else a new tab, or continue --tab (resumes its conversation, reopening it if closed)
 wtm task tabs <id>                       # open chat tabs: id, agent, conversation, launchedBy
 wtm task chat <id> --shell <cmd> [--tab <tab>]   # run a command in the tab's open chat (main by default) as !<cmd> in its composer; its agent reads the output with the next message
@@ -53,7 +73,7 @@ Match `git rev-parse --show-toplevel` against `members[].path` in `wtm task list
 
 ## Safety rules
 
-- Create, link and delete only when the user asked for it or agreed to a proposal. Reads are always fine.
+- Create, change, link and delete only when the user asked for it or agreed to a proposal. Reads are always fine.
 - Never retry a mutation automatically after a disconnect or timeout: an accepted operation can still finish. Re-read `wtm task list` first.
 - `--force` discards uncommitted files; use it only when the user explicitly wants to lose local changes.
 - Deleting keeps Git branches and archives notes. Report `warnings` to the user; they are not failures.

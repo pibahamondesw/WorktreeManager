@@ -5,6 +5,8 @@ import App from "./App";
 import { ZoomControls } from "./components/ui/ZoomControls";
 import { DEFAULT_STATE, Task, Workspace } from "./types";
 import type { useStore } from "./hooks/useStore";
+import type { useCliBridge } from "./hooks/useCliBridge";
+import type { AppBridge } from "./services/cliBridge";
 import { useState } from "react";
 import type { InboxItem } from "./services/automationInbox";
 import { takeRequestedChatIntent } from "./embedded/chatIntents";
@@ -15,6 +17,8 @@ vi.mock("./hooks/useTaskProjects", () => ({ useTaskProjects: vi.fn() }));
 
 const mocks = vi.hoisted(() => ({
   selectWorkspace: vi.fn(),
+  updateAlerts: vi.fn(),
+  cliApp: undefined as AppBridge | undefined,
   historyBack: vi.fn(),
   historyForward: vi.fn(),
   visits: [] as unknown[],
@@ -61,6 +65,11 @@ vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
 }));
 
 vi.mock("./hooks/useStore", () => ({ useStore: mocks.useStore }));
+vi.mock("./hooks/useCliBridge", () => ({
+  useCliBridge: (...[, , , , app]: Parameters<typeof useCliBridge>) => {
+    mocks.cliApp = app;
+  },
+}));
 vi.mock("./hooks/useUpdater", () => ({ useUpdater: vi.fn() }));
 vi.mock("./hooks/useNavigationHistory", () => ({
   useNavigationHistory: (params: { onNavigate: (entry: unknown) => void }) => ({
@@ -85,7 +94,7 @@ vi.mock("./hooks/useAgentActivity", () => ({
     activities: mocks.activities,
     handleAgentEvent: vi.fn(),
     alerts: { sounds: {}, notifications: {} },
-    updateAlerts: vi.fn(),
+    updateAlerts: mocks.updateAlerts,
   }),
 }));
 // Shells out and calls Linear; keep it out of a render test.
@@ -220,6 +229,14 @@ describe("unified settings", () => {
     expect(view.queryByRole("dialog", { name: "Settings" })).toBeNull();
   });
 
+  it("saves the agent alerts it changes", () => {
+    const view = render(<App />);
+    fireEvent.click(view.getByRole("button", { name: "Settings" }));
+    fireEvent.click(view.getByRole("tab", { name: "Agent alerts" }));
+    fireEvent.click(view.getAllByRole("checkbox")[0]);
+    expect(mocks.updateAlerts).toHaveBeenCalledOnce();
+  });
+
   it("keeps Cmd+S in text fields and terminals available to their own content", () => {
     const view = render(<App />);
     const terminal = document.createElement("div");
@@ -229,6 +246,56 @@ describe("unified settings", () => {
     view.container.appendChild(terminal);
     fireEvent.keyDown(input, { key: "s", metaKey: true });
     expect(view.queryByRole("dialog", { name: "Settings" })).toBeNull();
+  });
+});
+
+it("checks the dependencies again when the CLI changes the vault", async () => {
+  const recheck = vi.fn();
+  mocks.useDoctor.mockReturnValue({ report: null, running: false, recheck });
+  const store = mocks.useStore();
+  const vault = { enabled: true, path: "/vault" };
+  const updateVault = vi.fn().mockResolvedValue(undefined);
+  mocks.useStore.mockReturnValue({
+    ...store,
+    updateVault,
+    operations: { getState: () => ({ ...store.state, vault }) } as ReturnType<
+      typeof useStore
+    >["operations"],
+  });
+  render(<App />);
+  await act(async () => mocks.cliApp?.settings?.updateVault(vault));
+  expect(updateVault).toHaveBeenCalledWith(vault);
+  expect(recheck).toHaveBeenCalledWith(
+    expect.objectContaining({ vaultEnabled: true, vaultPath: "/vault" })
+  );
+});
+
+describe("CLI navigation", () => {
+  it("shows a task's card, whatever surface its agent last used", () => {
+    const task: Task = {
+      id: "t1",
+      workspaceId: "second",
+      branchName: "feature",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      members: [],
+    };
+    mocks.activities = {
+      t1: { state: "done", agent: "claude", surface: "external", unread: true, at: 1 },
+    } as AgentActivities;
+    render(<App />);
+    mocks.invoke.mockClear();
+    act(() => mocks.cliApp?.navigation?.openTask(task));
+    expect(mocks.recordTaskVisit).toHaveBeenCalledWith(task);
+    expect(mocks.invoke.mock.calls.filter(([command]) => /open/.test(String(command)))).toEqual([]);
+  });
+
+  it("shows a workspace over the settings that were open", () => {
+    const view = render(<App />);
+    fireEvent.click(view.getByRole("button", { name: "Settings" }));
+    expect(view.getByRole("dialog")).toBeTruthy();
+    act(() => mocks.cliApp?.navigation?.selectWorkspace("first"));
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect(mocks.selectWorkspace).toHaveBeenCalledWith("first");
   });
 });
 

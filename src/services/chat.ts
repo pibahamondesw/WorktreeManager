@@ -512,6 +512,20 @@ export interface RewindPreview {
   files: string[];
 }
 
+export interface ChatUserMessage {
+  id: string;
+  text: string;
+  restoresCode: boolean;
+}
+
+/** The messages of a tab's open chat that `chatHistory` can go back to. */
+export const chatUserMessages = (taskId: string, agent: AgentId, tab?: string) =>
+  invoke<{ generation: number; messages: ChatUserMessage[] }>("chat_user_messages", {
+    taskId,
+    agent,
+    tab,
+  });
+
 export const chatRewindPreview = (
   taskId: string,
   agent: AgentId,

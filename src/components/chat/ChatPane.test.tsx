@@ -3588,7 +3588,7 @@ describe("Tool calls in chat", () => {
     await screen.findByText("Looking for the bug");
     expect(screen.getByRole("button", { name: /Ran 1 command/ })).toBeInTheDocument();
 
-    act(() => saveToolVisibility("zen"));
+    act(() => void saveToolVisibility("zen"));
 
     expect(screen.queryByText("Looking for the bug")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Ran 1 command/ })).not.toBeInTheDocument();

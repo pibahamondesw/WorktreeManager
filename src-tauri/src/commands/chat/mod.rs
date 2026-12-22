@@ -1047,6 +1047,16 @@ impl Sessions {
             .any(|chat| chat.owner.drives(task_id, slot) && chat.session.status().is_live())
     }
 
+    /// The live session holding a conversation, whichever tab or automation item runs it.
+    fn holder(&self, conversation_id: &str) -> Option<&ChatOwner> {
+        self.sessions()
+            .find(|(_, session)| {
+                session.status().is_live()
+                    && session.shared.lock().unwrap().turns.conversation() == Some(conversation_id)
+            })
+            .map(|(owner, _)| owner)
+    }
+
     fn sessions(&self) -> impl Iterator<Item = (&ChatOwner, &ChatSession)> {
         self.0.values().map(|chat| (&chat.owner, &chat.session))
     }
@@ -1989,6 +1999,15 @@ pub async fn chat_session_rename<R: Runtime>(
     if title.is_empty() {
         return Err("The name cannot be empty".into());
     }
+    let held_by_automation = registry
+        .sessions
+        .lock()
+        .unwrap()
+        .holder(&id)
+        .is_some_and(|owner| owner.origin == ChatOrigin::Automation);
+    if held_by_automation {
+        return Err(AUTOMATION_DRIVES_TAB.into());
+    }
     let cwd = primary_folder(&folders)?;
     let slot = tabs::slot(&agent, tab.as_deref());
     let current = conversation_store(&app)?.get(&task_id, &slot, &cwd);
@@ -2002,15 +2021,19 @@ pub async fn chat_session_rename<R: Runtime>(
             })
             .is_ok();
         if live {
+            tabs::announce(&app, &task_id);
             return Ok(());
         }
     }
-    blocking(move || adapter.rename_session(&cwd, &id, &title)).await
+    blocking(move || adapter.rename_session(&cwd, &id, &title)).await?;
+    tabs::announce(&app, &task_id);
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn chat_session_archive<R: Runtime>(
     app: AppHandle<R>,
+    registry: State<'_, ChatRegistry>,
     task_id: String,
     agent: String,
     folders: Vec<String>,
@@ -2024,6 +2047,9 @@ pub async fn chat_session_archive<R: Runtime>(
         == Some(id.as_str())
     {
         return Err("The current conversation cannot be archived".into());
+    }
+    if registry.sessions.lock().unwrap().holder(&id).is_some() {
+        return Err("An agent is working in this conversation; it cannot be archived".into());
     }
     blocking(move || adapter.archive_session(&cwd, &id)).await
 }

@@ -222,10 +222,13 @@ mod tests {
 
     use super::super::conversations::Conversation;
     use super::super::hand_over::{chat_hand_over, HandOver};
+    use super::super::history::chat_user_messages;
     use super::super::resume::{resume_due, ResumeStore, ScheduledResume};
     use super::super::tabs::chat_tab_has_messages;
     use super::super::tests::{insert_live_session, insert_live_tab_session, set_turn};
-    use super::super::{chat_open, OpenMode, AUTOMATION_DRIVES_TAB};
+    use super::super::{
+        chat_open, chat_session_archive, chat_session_rename, OpenMode, AUTOMATION_DRIVES_TAB,
+    };
     use super::*;
     use crate::commands::agents::claude::Claude;
     use crate::commands::login_shell::remember_availability;
@@ -665,6 +668,55 @@ mod tests {
         ));
 
         assert_eq!(handed.err().as_deref(), Some(AUTOMATION_DRIVES_TAB));
+    }
+
+    #[test]
+    fn a_conversation_an_automation_works_in_is_neither_renamed_nor_archived() {
+        let fixture = Fixture::new();
+        let session_id = fixture.start("claude", None).unwrap();
+        let owned = {
+            let sessions = fixture.registry().sessions.lock().unwrap();
+            let shared = sessions.get(&session_id).unwrap().shared.lock().unwrap();
+            shared.turns.conversation().unwrap().to_string()
+        };
+
+        let renamed = tauri::async_runtime::block_on(chat_session_rename(
+            fixture.app.handle().clone(),
+            fixture.app.state(),
+            "task".into(),
+            "claude".into(),
+            vec![fixture.cwd()],
+            owned.clone(),
+            "Title".into(),
+            None,
+        ));
+        fixture.remember("claude", "current");
+        let archived = tauri::async_runtime::block_on(chat_session_archive(
+            fixture.app.handle().clone(),
+            fixture.app.state(),
+            "task".into(),
+            "claude".into(),
+            vec![fixture.cwd()],
+            owned.clone(),
+        ));
+
+        assert_eq!(renamed.err().as_deref(), Some(AUTOMATION_DRIVES_TAB));
+        assert!(archived.unwrap_err().contains("An agent is working"));
+    }
+
+    #[test]
+    fn a_tab_an_automation_works_in_offers_no_messages_to_go_back_to() {
+        let fixture = Fixture::new();
+        fixture.start("claude", None).unwrap();
+
+        let messages = chat_user_messages(
+            fixture.app.state(),
+            "task".into(),
+            "claude".into(),
+            Some(MAIN_TAB.into()),
+        );
+
+        assert_eq!(messages.err().as_deref(), Some(AUTOMATION_DRIVES_TAB));
     }
 
     #[test]

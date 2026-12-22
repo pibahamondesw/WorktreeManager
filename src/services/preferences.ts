@@ -289,7 +289,7 @@ export function defaultInterfacePreferences(): InterfacePreferences {
 type PreferenceChange = (current: InterfacePreferences) => Partial<InterfacePreferences>;
 
 export class PreferenceSession {
-  private pending: Promise<void> = Promise.resolve();
+  private pending: Promise<unknown> = Promise.resolve();
   private saved: InterfacePreferences = defaultInterfacePreferences();
   private current: InterfacePreferences = this.saved;
   private changes: PreferenceChange[] = [];
@@ -324,10 +324,11 @@ export class PreferenceSession {
     this.publish(this.current);
   }
 
+  /** Resolves to whether the change was saved; `reportError` tells the user when it was not. */
   update(
     change: Partial<InterfacePreferences> | PreferenceChange,
     errorMessage: string
-  ): Promise<void> {
+  ): Promise<boolean> {
     const update: PreferenceChange = typeof change === "function" ? change : () => change;
     this.changes.push(update);
     this.refresh();
@@ -336,8 +337,10 @@ export class PreferenceSession {
       try {
         await this.save(persistedEntries(patch));
         this.saved = { ...this.saved, ...patch };
+        return true;
       } catch {
         this.reportError(errorMessage);
+        return false;
       } finally {
         this.changes.shift();
         this.refresh();

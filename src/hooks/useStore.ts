@@ -40,6 +40,7 @@ import {
 import { adjustThemeContrast, applyTypography, setContrast, Typography } from "../appearance";
 
 import { defaultInterfacePreferences, PreferenceSession } from "../services/preferences";
+import { InterfaceSettings } from "../services/cliSettings";
 import { followAppThemeInEditor } from "../services/codeEditor";
 
 export function useStore() {
@@ -261,21 +262,11 @@ export function useStore() {
 
   const reorderWorkspaces = useCallback(
     (fromIndex: number, toIndex: number) => {
-      void report(
-        operations.change((snapshot) => {
-          const workspaces = [...snapshot.workspaces];
-          if (
-            fromIndex < 0 ||
-            toIndex < 0 ||
-            fromIndex >= workspaces.length ||
-            toIndex >= workspaces.length
-          )
-            return {};
-          const [moved] = workspaces.splice(fromIndex, 1);
-          workspaces.splice(toIndex, 0, moved);
-          return { workspaces };
-        })
-      ).catch(() => {});
+      const { workspaces } = operations.getState();
+      const moved = workspaces[fromIndex];
+      const target = workspaces[toIndex];
+      if (!moved || !target) return;
+      void report(operations.reorderWorkspaces(moved.id, target.id)).catch(() => {});
     },
     [operations, report]
   );
@@ -409,6 +400,35 @@ export function useStore() {
     [preferenceSession]
   );
 
+  const interfaceSettings = useMemo<InterfaceSettings>(
+    () => ({
+      interfacePreferences: () => preferenceSession.value,
+      updateEditorApp,
+      updateThemeId,
+      updateCustomColors,
+      updateTypography,
+      updateContrast,
+      updateKeepRunningInBackground,
+      updateCompactIdleChats,
+      updateCloneCheckouts,
+      updateAutoShelveInactiveDays,
+      updateAutoDeleteFinishedDays,
+    }),
+    [
+      preferenceSession,
+      updateEditorApp,
+      updateThemeId,
+      updateCustomColors,
+      updateTypography,
+      updateContrast,
+      updateKeepRunningInBackground,
+      updateCompactIdleChats,
+      updateCloneCheckouts,
+      updateAutoShelveInactiveDays,
+      updateAutoDeleteFinishedDays,
+    ]
+  );
+
   const selectedWorkspace = useMemo(
     () => state.workspaces.find((w) => w.id === state.selectedWorkspaceId),
     [state.workspaces, state.selectedWorkspaceId]
@@ -468,5 +488,6 @@ export function useStore() {
     updateTypography,
     contrast,
     updateContrast,
+    interfaceSettings,
   };
 }

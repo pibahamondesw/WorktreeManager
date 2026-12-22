@@ -188,7 +188,7 @@ describe("useStore preferences", () => {
           finishSave = resolve;
         })
     );
-    const writes: Promise<void>[] = [];
+    const writes: Promise<boolean>[] = [];
 
     act(() => {
       writes.push(
@@ -259,5 +259,38 @@ describe("useStore preferences", () => {
       presetFor("ocean").colors.accent
     );
     expect(result.current.persistError).toBe("Failed to save theme preference");
+  });
+});
+
+describe("useStore workspace order", () => {
+  it("moves a workspace to another's place and ignores places that do not exist", async () => {
+    const { result } = renderHook(() => useStore());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const order = () => result.current.state.workspaces.map(({ id }) => id);
+
+    act(() => result.current.reorderWorkspaces(0, 5));
+    act(() => result.current.reorderWorkspaces(1, 0));
+    await waitFor(() => expect(order()).toEqual(["b", "a"]));
+
+    vi.mocked(persist).mockRejectedValueOnce(new Error("disk full"));
+    act(() => result.current.reorderWorkspaces(1, 0));
+    await waitFor(() => expect(result.current.persistError).toMatch("Could not save"));
+    expect(order()).toEqual(["b", "a"]);
+  });
+});
+
+describe("interface settings for the CLI", () => {
+  it("read and change the same preferences as the settings screen", async () => {
+    const { result } = renderHook(() => useStore());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const settings = result.current.interfaceSettings;
+
+    await act(async () => expect(await settings.updateContrast(110)).toBe(true));
+    expect(result.current.contrast).toBe(110);
+    expect(settings.interfacePreferences().contrast).toBe(110);
+
+    vi.mocked(persist).mockRejectedValueOnce(new Error("disk full"));
+    await act(async () => expect(await settings.updateContrast(90)).toBe(false));
+    expect(settings.interfacePreferences().contrast).toBe(110);
   });
 });

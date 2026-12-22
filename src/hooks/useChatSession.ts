@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AgentId } from "../types";
+import { onChatReattach } from "../embedded/chatReattach";
 import {
   ChatImage,
   chatHistory,
@@ -32,6 +33,7 @@ import {
   ChatOpenMode,
   DetailView,
   EMPTY_CONTROLS,
+  MAIN_TAB,
 } from "../services/chat";
 
 interface Attachment {
@@ -127,8 +129,14 @@ export function useChatSession(
     const intent = taken?.agent === agent ? taken : undefined;
     void open(intent?.mode ?? "attach", intent).catch(() => undefined);
 
+    const stopReattaching = onChatReattach((changedTask, changedTab) => {
+      if (sessionId || changedTask !== taskId || changedTab !== (tab ?? MAIN_TAB)) return;
+      void open("attach").catch(() => undefined);
+    });
+
     return () => {
       disposed = true;
+      stopReattaching();
       if (generation) void chatDetach(taskId, agent, generation, attachedSession, tab);
     };
   }, [taskId, agent, tab, foldersKey, takeIntent, sessionId]);

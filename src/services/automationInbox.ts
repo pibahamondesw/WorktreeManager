@@ -81,6 +81,15 @@ export interface InboxItem extends InboxEntry {
   archived: boolean;
 }
 
+/** The app's Inbox; the setters resolve to whether the marks were saved. */
+export interface InboxBridge {
+  items: InboxItem[];
+  /** Automations whose runs could not be read, so their entries are missing. */
+  unavailable: string[];
+  setRead: (keys: string[], read: boolean) => Promise<boolean>;
+  setArchived: (keys: string[], archived: boolean) => Promise<boolean>;
+}
+
 export interface AutomationRuns {
   entry: AutomationEntry;
   runs: AutomationRun[];
