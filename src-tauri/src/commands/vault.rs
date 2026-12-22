@@ -294,6 +294,10 @@ const RELEASED_SUPPORT_FILES: &[ReleasedSupportFile] = &[
         sha256: "80da9f3ae407451590d9c75baab28f7b5be37cc73216f99803cdd2656b1dc3e7",
     },
     ReleasedSupportFile {
+        rel_path: "skills/wtm/SKILL.md",
+        sha256: "12aaeea51a228d2deb5e29a228fdfd60b0249fcef1720c741becfc8409fcfd1b",
+    },
+    ReleasedSupportFile {
         rel_path: "skills/wtm-start-task/SKILL.md",
         sha256: "5383d48801a47bf203d60fd3b4de12a5052964482205191016a2a667864363cc",
     },
@@ -420,6 +424,10 @@ const RELEASED_SUPPORT_FILES: &[ReleasedSupportFile] = &[
     ReleasedSupportFile {
         rel_path: "skills/wtm-automation/reference.md",
         sha256: "dd1a7266b5943352423703c336e9ee5e2067f9b0f29ef4a6decc03a733cb6776",
+    },
+    ReleasedSupportFile {
+        rel_path: "skills/wtm-automation/reference.md",
+        sha256: "4bb4bc5182e8929bdf5f98ccae80762e2adeb1b9cd0ca9d81529295d45da2f3d",
     },
     ReleasedSupportFile {
         rel_path: "skills/wtm-automation/templates.md",

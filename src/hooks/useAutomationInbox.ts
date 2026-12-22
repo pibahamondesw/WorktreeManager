@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { AutomationRun, AutomationSummary, listAutomationRuns } from "../services/automations";
 import {
   EMPTY_INBOX_MARKS,
+  InboxBridge,
   InboxItem,
   InboxMarks,
   badgeCount,
@@ -21,10 +22,16 @@ const INBOX_RUNS = 50;
 const NOTIFICATION_OPEN_EVENT = "agent-notification-open";
 
 interface LoadedRuns {
+  /** Whether these are the runs of a loaded list of automations. */
+  settled: boolean;
+  /** Automations whose runs could not be read. */
+  unavailable: string[];
   /** Automations whose runs loaded, in the order listed. */
   loaded: string[];
   byName: Record<string, AutomationRun[]>;
 }
+
+const NO_RUNS: LoadedRuns = { settled: false, unavailable: [], loaded: [], byName: {} };
 
 function notify(item: InboxItem) {
   const target: NotificationTarget = {
@@ -45,9 +52,10 @@ function notify(item: InboxItem) {
  */
 export function useAutomationInbox(
   automations: AutomationSummary[],
-  onOpenEntry: (item: InboxItem) => void
+  onOpenEntry: (item: InboxItem) => void,
+  automationsLoaded = true
 ) {
-  const [runs, setRuns] = useState<LoadedRuns>({ loaded: [], byName: {} });
+  const [runs, setRuns] = useState<LoadedRuns>(NO_RUNS);
   const [marks, setMarks] = useState<InboxMarks | null>(null);
   const marksRef = useRef(marks);
 
@@ -66,9 +74,17 @@ export function useAutomationInbox(
     void Promise.allSettled(names.map((name) => listAutomationRuns(name, null, INBOX_RUNS))).then(
       (results) => {
         if (!current) return;
-        const next: LoadedRuns = { loaded: [], byName: {} };
+        const next: LoadedRuns = {
+          settled: automationsLoaded,
+          unavailable: [],
+          loaded: [],
+          byName: {},
+        };
         results.forEach((result, index) => {
-          if (result.status !== "fulfilled") return;
+          if (result.status !== "fulfilled") {
+            next.unavailable.push(names[index]);
+            return;
+          }
           next.loaded.push(names[index]);
           next.byName[names[index]] = result.value.runs;
         });
@@ -78,7 +94,7 @@ export function useAutomationInbox(
     return () => {
       current = false;
     };
-  }, [automations]);
+  }, [automations, automationsLoaded]);
 
   const items = useMemo(() => {
     const loaded = automations
@@ -97,7 +113,10 @@ export function useAutomationInbox(
     const next = update(marksRef.current ?? EMPTY_INBOX_MARKS);
     marksRef.current = next;
     setMarks(next);
-    void persist([["automationInbox", next]]).catch(() => undefined);
+    return persist([["automationInbox", next]]).then(
+      () => true,
+      () => false
+    );
   }, []);
 
   const setRead = useCallback(
@@ -119,7 +138,7 @@ export function useAutomationInbox(
     const unlisten = listen<NotificationTarget>(NOTIFICATION_OPEN_EVENT, ({ payload }) => {
       const item = latest.current.items.find((candidate) => candidate.key === payload.inboxEntry);
       if (!item) return;
-      latest.current.setRead([item.key], true);
+      void latest.current.setRead([item.key], true);
       latest.current.onOpenEntry(item);
     });
     return () => {
@@ -127,7 +146,14 @@ export function useAutomationInbox(
     };
   }, []);
 
+  const ready = marks !== null && runs.settled;
+  const bridge = useMemo<InboxBridge | undefined>(
+    () => (ready ? { items, unavailable: runs.unavailable, setRead, setArchived } : undefined),
+    [ready, items, runs.unavailable, setRead, setArchived]
+  );
+
   return {
+    bridge,
     items,
     unread: unreadCount(items),
     badge: badgeCount(items),

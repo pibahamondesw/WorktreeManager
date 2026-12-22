@@ -9,7 +9,7 @@ use super::super::agents::{
     claude::Claude, codex::Codex, grok::Grok, opencode::OpenCode, AgentAdapter, LaunchContext,
 };
 use super::headless::HeadlessRequest;
-use super::history::{chat_history, chat_rewind_preview, HistoryAction};
+use super::history::{chat_history, chat_rewind_preview, chat_user_messages, HistoryAction};
 use super::*;
 
 const AGENT: &str = r#"#!/usr/bin/env python3
@@ -259,6 +259,7 @@ impl Fixture {
     fn archive(&self, agent: &str, id: &str) -> Result<(), String> {
         tauri::async_runtime::block_on(chat_session_archive(
             self.app.handle().clone(),
+            self.app.state(),
             "task".into(),
             agent.into(),
             self.repositories.folders.clone(),
@@ -1456,6 +1457,32 @@ fn change_commands_read_turn_checkpoints_of_the_open_conversation() {
     assert!(mark_reviewed("file")
         .unwrap_err()
         .contains("no checkpoints"));
+}
+
+#[test]
+fn user_messages_name_what_an_open_chat_can_go_back_to() {
+    let fixture = Fixture::new();
+    let messages = || {
+        chat_user_messages(
+            fixture.app.state(),
+            "task".into(),
+            "claude".into(),
+            Some(tabs::MAIN_TAB.into()),
+        )
+        .map(|messages| serde_json::to_value(messages).unwrap())
+    };
+    assert_eq!(messages().unwrap_err(), "No chat session for this task");
+    let snapshot = fixture.open("claude", OpenMode::Attach).unwrap();
+    assert_eq!(
+        messages().unwrap(),
+        json!({
+            "generation": snapshot.generation,
+            "messages": [
+                {"id": "u1", "text": "first", "restoresCode": true},
+                {"id": "u2", "text": "second", "restoresCode": true},
+            ],
+        })
+    );
 }
 
 #[test]

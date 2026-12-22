@@ -3,19 +3,9 @@ import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { Modal } from "../ui/Modal";
 import { AgentIcon, PlusIcon, SpinnerIcon } from "../ui/Icons";
-import {
-  chatSessionArchive,
-  chatSessionRename,
-  chatSessions,
-  ChatSessionSummary,
-} from "../../services/chat";
-import {
-  agentPresentation,
-  cachedAgentCatalog,
-  describeAgent,
-  chatAgents,
-  loadAgentCatalog,
-} from "../../services/agents";
+import { chatSessionArchive, chatSessionRename } from "../../services/chat";
+import { agentPresentation, describeAgent } from "../../services/agents";
+import { AgentSession, loadSessions, MergedSessions } from "../../services/taskConversations";
 import { useAgentCatalog } from "../../hooks/useAgentCatalog";
 import { AgentId } from "../../types";
 
@@ -30,50 +20,6 @@ interface SessionListProps {
   onClose: () => void;
   onPick: (agent: AgentId, id: string) => void;
   onNew: () => void;
-}
-
-interface AgentSession extends ChatSessionSummary {
-  agent: AgentId;
-  canRename: boolean;
-  canArchive: boolean;
-}
-
-interface MergedSessions {
-  sessions: AgentSession[];
-  errors: string[];
-}
-
-/**
- * Every installed agent's conversations in this worktree, newest first; one agent failing hides
- * only its own.
- */
-async function loadSessions(
-  taskId: string,
-  agent: AgentId,
-  folders: string[]
-): Promise<MergedSessions> {
-  const catalog = await loadAgentCatalog().catch(cachedAgentCatalog);
-  const agents = chatAgents(catalog, agent);
-  const results = await Promise.allSettled(agents.map((id) => chatSessions(taskId, id, folders)));
-  const merged: MergedSessions = { sessions: [], errors: [] };
-  results.forEach((result, index) => {
-    const owner = agents[index];
-    if (result.status === "rejected") {
-      merged.errors.push(`${describeAgent(owner, catalog).label}: ${String(result.reason)}`);
-      return;
-    }
-    const { canRename, canArchive } = result.value;
-    for (const session of result.value.sessions)
-      merged.sessions.push({
-        ...session,
-        current: session.current && owner === agent,
-        agent: owner,
-        canRename,
-        canArchive,
-      });
-  });
-  merged.sessions.sort((a, b) => b.updatedAt - a.updatedAt);
-  return merged;
 }
 
 function formatUpdated(seconds: number): string {

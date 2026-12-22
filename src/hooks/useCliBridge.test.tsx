@@ -40,9 +40,11 @@ describe("frontend cli bridge", () => {
       () => "cursor"
     );
     const attention = { list: vi.fn(), open: vi.fn() };
-    const view = renderHook(({ ready }) => useCliBridge(operations, ready, undefined, attention), {
-      initialProps: { ready: false },
-    });
+    const app = { navigation: { openTask: vi.fn(), selectWorkspace: vi.fn() } };
+    const view = renderHook(
+      ({ ready }) => useCliBridge(operations, ready, undefined, attention, app),
+      { initialProps: { ready: false } }
+    );
     expect(invoke).not.toHaveBeenCalled();
     view.rerender({ ready: true });
     const registration = invoke.mock.calls.find(
@@ -57,7 +59,8 @@ describe("frontend cli bridge", () => {
       expect.any(Function),
       undefined,
       false,
-      attention
+      attention,
+      app
     );
     await act(async () => channels[0].onmessage({ token: "token2", request, engine: true }));
     expect(dispatch).toHaveBeenLastCalledWith(
@@ -66,7 +69,8 @@ describe("frontend cli bridge", () => {
       expect.any(Function),
       undefined,
       true,
-      attention
+      attention,
+      app
     );
     expect(invoke).toHaveBeenCalledWith("cli_bridge_complete", {
       session: registration.session,

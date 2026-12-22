@@ -49,6 +49,7 @@ function useLatestRequest() {
 
 export function useAutomations() {
   const [automations, setAutomations] = useState<AutomationSummary[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const startRequest = useLatestRequest();
 
@@ -58,6 +59,7 @@ export function useAutomations() {
       .then((summaries) => {
         if (!isLatest()) return;
         setAutomations(summaries);
+        setLoaded(true);
         setError(null);
       })
       .catch((reason: unknown) => {
@@ -67,7 +69,7 @@ export function useAutomations() {
 
   useLoadOnFocus(reload);
   useReloadOnRunsChanged(reload);
-  return { automations, error, reload };
+  return { automations, loaded, error, reload };
 }
 
 interface RunsState {

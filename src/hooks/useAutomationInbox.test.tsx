@@ -82,8 +82,8 @@ it("notifies entries that arrive after the first load and keeps marks in app dat
     },
   });
 
-  act(() => result.current.setArchived(["run:demo:2"], true));
-  act(() => result.current.setRead(["run:demo:3"], true));
+  act(() => void result.current.setArchived(["run:demo:2"], true));
+  act(() => void result.current.setRead(["run:demo:3"], true));
   expect(persist).toHaveBeenLastCalledWith([
     ["automationInbox", { read: ["run:demo:1", "run:demo:3"], archived: ["run:demo:2"] }],
   ]);
@@ -105,6 +105,27 @@ it("opens the entry of a clicked notification and marks it read", async () => {
 
   expect(onOpenEntry).toHaveBeenCalledWith(expect.objectContaining({ key: "run:demo:2" }));
   expect(result.current.unread).toBe(0);
+});
+
+it("offers the CLI the entries once their marks load and tells it whether a mark was saved", async () => {
+  vi.mocked(listAutomationRuns).mockResolvedValue({ runs: [failed("2")], next_before: null });
+  const { result, rerender } = renderHook(
+    ({ automations, loaded }) => useAutomationInbox(automations, vi.fn(), loaded),
+    { initialProps: { automations: [] as AutomationSummary[], loaded: false } }
+  );
+  await waitFor(() => expect(loadAutomationInbox).toHaveBeenCalled());
+  await act(async () => undefined);
+  expect(result.current.bridge).toBeUndefined();
+  rerender({ automations: [summary("demo")], loaded: true });
+  await waitFor(() => expect(result.current.bridge?.items).toHaveLength(1));
+  await act(async () =>
+    expect(await result.current.bridge!.setRead(["run:demo:2"], true)).toBe(true)
+  );
+  vi.mocked(persist).mockRejectedValueOnce(new Error("disk full"));
+  await act(async () =>
+    expect(await result.current.bridge!.setArchived(["run:demo:2"], true)).toBe(false)
+  );
+  expect(result.current.bridge!.items[0]).toMatchObject({ read: true, archived: true });
 });
 
 it("starts with no marks when they cannot be read", async () => {

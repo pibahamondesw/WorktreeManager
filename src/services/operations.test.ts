@@ -1927,6 +1927,45 @@ describe("markPrReady", () => {
     expect(githubPrStatus(pr)).toBeUndefined();
   });
 
+  it("marks a PR ready by its URL without a view having loaded its status", async () => {
+    resetGithubCache();
+    await expect(operations.markPrReadyByUrl(task.id, `${pr.url}/`)).resolves.toEqual(pr);
+    expect(invoke).toHaveBeenCalledWith("github_pr_ready", { repoSlug: "org/repo", prNumber: 1 });
+  });
+
+  it("rejects the URL of a PR its issue does not have", async () => {
+    await expect(
+      operations.markPrReadyByUrl(task.id, "https://github.com/org/repo/pull/9")
+    ).rejects.toMatchObject({ code: "not_found" });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("rejects a PR URL for a task without a Linear issue", async () => {
+    operations.getState().tasks[0] = task;
+    await expect(operations.markPrReadyByUrl(task.id, pr.url)).rejects.toMatchObject({
+      code: "not_found",
+    });
+    expect(fetchInfo).not.toHaveBeenCalled();
+  });
+
+  it("reports why GitHub refused to mark a PR ready by its URL", async () => {
+    vi.mocked(invoke).mockImplementation((async (command: string) => {
+      if (command === "github_pr_ready") throw new Error("denied");
+      return { 1: status };
+    }) as typeof invoke);
+    await expect(operations.markPrReadyByUrl(task.id, pr.url)).rejects.toMatchObject({
+      code: "github_failed",
+      message: "Error: denied",
+    });
+  });
+
+  it("keeps the validation error of a PR that is already ready", async () => {
+    vi.mocked(invoke).mockResolvedValue({ 1: { ...status, isDraft: false } });
+    await expect(operations.markPrReadyByUrl(task.id, pr.url)).rejects.toMatchObject({
+      code: "invalid_input",
+    });
+  });
+
   it("rejects unverified or inactive PRs", async () => {
     resetGithubCache();
     await expect(operations.markPrReady(task.id, pr)).rejects.toThrow("Refresh the pull request");

@@ -21,7 +21,7 @@ it("reads unknown stored values as showing every tool call", () => {
 it("stores the choice and switches every chat using it", () => {
   const first = renderHook(() => useToolVisibility());
   const second = renderHook(() => useToolVisibility());
-  act(() => saveToolVisibility("zen"));
+  act(() => void saveToolVisibility("zen"));
   expect(first.result.current).toBe("zen");
   expect(second.result.current).toBe("zen");
   expect(readToolVisibility()).toBe("zen");

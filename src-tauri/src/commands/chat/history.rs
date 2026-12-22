@@ -26,9 +26,14 @@ fn history_item(
     }
     snapshot
         .item(item_id)
-        .filter(|item| item.kind == model::ItemKind::User && item.origin.is_none())
+        .filter(|item| is_own_user_message(item))
         .cloned()
         .ok_or("Unknown user message".into())
+}
+
+/// Messages carried over from another agent's conversation are read-only.
+fn is_own_user_message(item: &model::ChatItem) -> bool {
+    item.kind == model::ItemKind::User && item.origin.is_none()
 }
 
 #[tauri::command(async)]
@@ -45,6 +50,52 @@ pub fn chat_rewind_preview(
         let busy = state.history_busy || !state.shells.is_empty();
         let item = history_item(&state.snapshot, busy, generation, &item_id)?;
         state.turns.rewind_target(&item)?.preview()
+    })
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserMessage {
+    id: String,
+    text: String,
+    restores_code: bool,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct UserMessages {
+    generation: u64,
+    messages: Vec<UserMessage>,
+}
+
+/// The messages of a tab's open chat that `chat_history` can go back to.
+#[tauri::command(async)]
+pub fn chat_user_messages(
+    registry: State<'_, ChatRegistry>,
+    task_id: String,
+    agent: String,
+    tab: Option<String>,
+) -> Result<UserMessages, String> {
+    let slot = tabs::slot(&agent, tab.as_deref());
+    if registry.sessions.lock().unwrap().driven(&task_id, &slot) {
+        return Err(super::AUTOMATION_DRIVES_TAB.into());
+    }
+    registry.with_session(&task_id, &slot, |session| {
+        let state = session.shared.lock().unwrap();
+        let messages = state
+            .snapshot
+            .items
+            .iter()
+            .filter(|item| is_own_user_message(item))
+            .map(|item| UserMessage {
+                id: item.id.clone(),
+                text: item.text.clone(),
+                restores_code: item.checkpoint.is_some(),
+            })
+            .collect();
+        Ok(UserMessages {
+            generation: state.snapshot.generation,
+            messages,
+        })
     })
 }
 

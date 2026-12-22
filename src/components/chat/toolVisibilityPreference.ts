@@ -19,14 +19,16 @@ export function readToolVisibility(): ToolVisibility {
 
 let current = readToolVisibility();
 
-export function saveToolVisibility(visibility: ToolVisibility) {
+/** Returns whether the change will survive a restart; every open chat follows it either way. */
+export function saveToolVisibility(visibility: ToolVisibility): boolean {
   current = visibility;
+  listeners.forEach((listener) => listener());
   try {
     localStorage.setItem(STORAGE_KEY, visibility);
+    return true;
   } catch {
-    // Every open chat still switches until the app restarts when storage is unavailable.
+    return false;
   }
-  listeners.forEach((listener) => listener());
 }
 
 function subscribe(listener: () => void) {

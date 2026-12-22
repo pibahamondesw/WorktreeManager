@@ -48,14 +48,16 @@ export function readTaskTagSettings(): TaskTagSettings {
 
 let current = readTaskTagSettings();
 
-export function saveTaskTagSettings(settings: TaskTagSettings) {
+/** Returns whether the change will survive a restart; the task list follows it either way. */
+export function saveTaskTagSettings(settings: TaskTagSettings): boolean {
   current = settings;
+  listeners.forEach((listener) => listener());
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    return true;
   } catch {
-    // The task list still follows the change until the app restarts when storage is unavailable.
+    return false;
   }
-  listeners.forEach((listener) => listener());
 }
 
 function subscribe(listener: () => void) {

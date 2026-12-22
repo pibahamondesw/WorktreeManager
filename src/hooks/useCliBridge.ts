@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { Operations } from "../services/operations";
-import { CliBridgeRequest, dispatchCliBridge } from "../services/cliBridge";
+import { AppBridge, CliBridgeRequest, dispatchCliBridge } from "../services/cliBridge";
 import { AgentEvent } from "../services/agentActivity";
 import { AttentionBridge } from "../services/attention";
 
@@ -9,14 +9,17 @@ export function useCliBridge(
   operations: Operations | undefined,
   ready: boolean,
   onAgentEvent?: (event: AgentEvent) => { taskId: string | null },
-  attention?: AttentionBridge
+  attention?: AttentionBridge,
+  app?: AppBridge
 ) {
   const onAgentEventRef = useRef(onAgentEvent);
   const attentionRef = useRef(attention);
+  const appRef = useRef(app);
   useEffect(() => {
     onAgentEventRef.current = onAgentEvent;
     attentionRef.current = attention;
-  }, [onAgentEvent, attention]);
+    appRef.current = app;
+  }, [onAgentEvent, attention, app]);
 
   useEffect(() => {
     if (!operations || !ready) return;
@@ -33,7 +36,8 @@ export function useCliBridge(
         },
         onAgentEventRef.current && ((event) => onAgentEventRef.current!(event)),
         engine === true,
-        attentionRef.current
+        attentionRef.current,
+        appRef.current
       )
         .then((response) => invoke("cli_bridge_complete", { session, token, response }))
         .catch(() => {});

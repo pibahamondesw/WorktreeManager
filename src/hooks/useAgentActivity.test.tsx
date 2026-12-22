@@ -4,6 +4,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useAgentActivity } from "./useAgentActivity";
+import { persist } from "../services/store";
 import { Task } from "../types";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(undefined) }));
@@ -42,6 +43,21 @@ const surfaceTurnCalls = () =>
     .map(([, args]) => args);
 
 describe("useAgentActivity", () => {
+  it("applies changed alerts and tells whether they were saved", async () => {
+    const { result } = renderHook(() =>
+      useAgentActivity({ tasks: [], sessions: {}, openedTaskId: null, onOpenTarget: vi.fn() })
+    );
+    const silent = { ...result.current.alerts, sounds: { done: null, waiting: null } };
+    await act(async () => {
+      const saving = result.current.updateAlerts(silent);
+      expect(result.current.currentAlerts()).toEqual(silent);
+      expect(await saving).toBe(true);
+    });
+    expect(result.current.alerts).toEqual(silent);
+    vi.mocked(persist).mockRejectedValueOnce(new Error("disk full"));
+    await act(async () => expect(await result.current.updateAlerts(silent)).toBe(false));
+  });
+
   it("tells the backend when an embedded terminal turn starts and ends", async () => {
     const { result } = renderHook(() =>
       useAgentActivity({

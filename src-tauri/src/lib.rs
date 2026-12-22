@@ -179,6 +179,7 @@ pub fn run() {
                 commands::chat::shell::chat_shell,
                 commands::chat::shell::chat_shell_stop,
                 commands::chat::history::chat_rewind_preview,
+                commands::chat::history::chat_user_messages,
                 commands::chat::history::chat_history,
                 commands::chat::changes::chat_changes,
                 commands::chat::changes::chat_file_diff,

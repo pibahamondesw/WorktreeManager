@@ -2,10 +2,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { homeDir } from "@tauri-apps/api/path";
 import { v4 as uuid } from "uuid";
 import { joinPath } from "../platform";
-import { Workspace, WorkspaceRepo, GitStatus } from "../types";
+import { Task, Workspace, WorkspaceRepo, GitStatus } from "../types";
 import { normalizeRepoScripts } from "../utils";
 import { AttentionBridge } from "./attention";
 import { isCatalogAgent } from "./agents";
+import { snoozeInstant } from "./snooze";
+import { getTaskSetup } from "./taskSetup";
 import { MarkedIssueInput } from "./linear";
 import {
   Operations,
@@ -24,6 +26,9 @@ import {
   AgentSurfaceKind,
 } from "./agentActivity";
 import { AutomationState } from "./automations";
+import { InboxBridge, InboxItem } from "./automationInbox";
+import { HistoryAction } from "./chat";
+import { listSettings, readSetting, SettingsBridge, writeSetting } from "./cliSettings";
 
 export interface CliBridgeRequest {
   id: string;
@@ -389,13 +394,101 @@ function taskAttention(attention: AttentionBridge | undefined, direction: unknow
   return attention.open(direction === "next" ? 1 : -1);
 }
 
+/** What the CLI shows in the app, as clicking it there would. */
+export interface NavigationBridge {
+  openTask: (task: Task) => void;
+  selectWorkspace: (id: string) => void;
+}
+
+/** What only the running interface can read or do for the CLI. */
+export interface AppBridge {
+  navigation?: NavigationBridge;
+  inbox?: InboxBridge;
+  settings?: SettingsBridge;
+}
+
+function automationInbox(inbox: InboxBridge | undefined): InboxBridge {
+  if (!inbox)
+    throw new OperationError(
+      "app_not_ready",
+      "The Inbox is loading, or the automations could not be read."
+    );
+  return inbox;
+}
+
+async function markInbox(
+  inbox: InboxBridge,
+  method: "setRead" | "setArchived",
+  keys: string[],
+  value: boolean
+) {
+  if (!(await inbox[method](keys, value)))
+    throw new OperationError(
+      "save_failed",
+      "Marked until the app restarts, since it could not be saved."
+    );
+}
+
+function inboxEntry(inbox: InboxBridge, key: string): InboxItem {
+  const entry = inbox.items.find((item) => item.key === key);
+  if (!entry) throw new OperationError("not_found", "No Inbox entry has that key.");
+  return entry;
+}
+
+function rewindAction(value: unknown): HistoryAction {
+  if (value !== "conversation" && value !== "code" && value !== "both")
+    throw new OperationError("invalid_params", "action must be conversation, code or both.");
+  return value;
+}
+
+function appNavigation(navigation: NavigationBridge | undefined): NavigationBridge {
+  if (!navigation) throw new OperationError("app_not_ready", "The app cannot navigate yet.");
+  return navigation;
+}
+
+function snoozeUntil(value: unknown): string {
+  const until = snoozeInstant(text(value), Date.now());
+  if (!until)
+    throw new OperationError(
+      "invalid_params",
+      "until must be tomorrow, next-week or a future date like 2030-01-31 or 2030-01-31T09:00."
+    );
+  return until;
+}
+
+function oneOf(value: unknown, name: string, [on, off]: [string, string]): boolean {
+  if (value !== on && value !== off)
+    throw new OperationError("invalid_params", `${name} must be ${on} or ${off}.`);
+  return value === on;
+}
+
+function publicTaskSetup(taskId: string) {
+  const setup = getTaskSetup(taskId);
+  if (!setup) return null;
+  return {
+    active: setup.active,
+    repos: setup.repos.map(({ repoId, repoName, source, steps }) => ({
+      repoId,
+      repoName,
+      source: source ?? null,
+      steps: steps.map(({ stage, status, message }) => ({
+        stage,
+        status,
+        ...(message ? { message } : {}),
+      })),
+    })),
+    warnings: setup.warnings,
+  };
+}
+
 export async function dispatchCliBridge(
   operations: Operations,
   request: CliBridgeRequest,
   progress?: (message: string) => void,
   onAgentEvent?: (event: AgentEvent) => { taskId: string | null },
   engine = false,
-  attention?: AttentionBridge
+  attention?: AttentionBridge,
+  app: AppBridge = {}
 ) {
   try {
     if (request.version !== 1)
@@ -406,10 +499,26 @@ export async function dispatchCliBridge(
       "workspace.create": ["input"],
       "workspace.update": ["id", "input"],
       "workspace.delete": ["id", "deleteWorktrees", "force", "skipTeardown"],
+      "workspace.select": ["id"],
+      "workspace.reorder": ["id", "to"],
       "task.list": ["workspaceId"],
       "task.get": ["id", "git"],
       "task.create": ["input"],
       "task.link-issue": ["id", "issue"],
+      "task.open": ["id"],
+      "task.pin": ["id"],
+      "task.unpin": ["id"],
+      "task.reorder": ["id", "to"],
+      "task.snooze": ["id", "until"],
+      "task.unsnooze": ["id"],
+      "task.move": ["id", "section"],
+      "task.auto-finish": ["id", "state"],
+      "task.rename": ["id", "title"],
+      "task.pr-ready": ["id", "pr"],
+      "task.note": ["id"],
+      "task.setup": ["id"],
+      "task.setup-retry": ["id", "repo", "detected"],
+      "task.setup-stop": ["id", "repo"],
       "task.chat": [
         "id",
         "agent",
@@ -430,6 +539,11 @@ export async function dispatchCliBridge(
       "task.attention": ["direction"],
       "task.tab-close": ["id", "tab"],
       "task.conversation": ["id", "conversation", "agent"],
+      "task.conversations": ["id"],
+      "task.conversation-rename": ["id", "conversation", "title"],
+      "task.conversation-archive": ["id", "conversation"],
+      "task.messages": ["id", "tab"],
+      "task.rewind": ["id", "message", "action", "tab", "confirm"],
       "task.delete": ["id", "deleteWorktrees", "force", "skipTeardown"],
       "agent.event": [
         "state",
@@ -466,6 +580,15 @@ export async function dispatchCliBridge(
       "automation.hand-back": ["runId", "item", "note"],
       "automation.retry": ["runId", "item", "definition", "from"],
       "automation.cancel": ["runId"],
+      "automation.inbox": ["archived"],
+      "automation.inbox-read": ["key"],
+      "automation.inbox-unread": ["key"],
+      "automation.inbox-archive": ["key"],
+      "automation.inbox-unarchive": ["key"],
+      "automation.inbox-read-all": [],
+      "settings.list": [],
+      "settings.get": ["key"],
+      "settings.set": ["key", "value", "reassign"],
       "linear.issue": ["workspaceId", "issue"],
       "linear.issue-upsert": [
         "workspaceId",
@@ -522,6 +645,16 @@ export async function dispatchCliBridge(
           ok: true,
           ...(await operations.deleteWorkspace(text(params.id), deleteOptions(params))),
         };
+      case "workspace.select": {
+        const workspace = operations.workspace(text(params.id));
+        appNavigation(app.navigation).selectWorkspace(workspace.id);
+        result = publicWorkspace(workspace);
+        break;
+      }
+      case "workspace.reorder":
+        await operations.reorderWorkspaces(text(params.id), text(params.to));
+        result = operations.getState().workspaces.map(publicWorkspace);
+        break;
       case "task.list": {
         const id = params.workspaceId === undefined ? undefined : text(params.workspaceId);
         if (id) operations.workspace(id);
@@ -549,6 +682,75 @@ export async function dispatchCliBridge(
       case "task.link-issue":
         result = await operations.linkTaskIssue(text(params.id), text(params.issue));
         break;
+      case "task.open": {
+        const task = operations.task(text(params.id));
+        appNavigation(app.navigation).openTask(task);
+        result = task;
+        break;
+      }
+      case "task.pin":
+      case "task.unpin": {
+        const id = text(params.id);
+        await operations.setTaskPinned(id, request.method === "task.pin");
+        result = operations.task(id);
+        break;
+      }
+      case "task.reorder": {
+        const id = text(params.id);
+        await operations.reorderPinnedTasks(id, text(params.to));
+        result = operations.task(id);
+        break;
+      }
+      case "task.snooze":
+      case "task.unsnooze": {
+        const id = text(params.id);
+        const until = request.method === "task.snooze" ? snoozeUntil(params.until) : null;
+        await operations.snoozeTask(id, until);
+        result = operations.task(id);
+        break;
+      }
+      case "task.move": {
+        const id = text(params.id);
+        const finished = oneOf(params.section, "section", ["finished", "active"]);
+        await operations.setTaskShelved(id, finished);
+        result = operations.task(id);
+        break;
+      }
+      case "task.auto-finish": {
+        const id = text(params.id);
+        await operations.setTaskAutoShelve(id, oneOf(params.state, "state", ["on", "off"]));
+        result = operations.task(id);
+        break;
+      }
+      case "task.rename":
+        result = await operations.renameTask(text(params.id), text(params.title));
+        break;
+      case "task.pr-ready":
+        result = await operations.markPrReadyByUrl(text(params.id), text(params.pr));
+        break;
+      case "task.note":
+        result = { path: await operations.taskNote(text(params.id)) };
+        break;
+      case "task.setup":
+        result = publicTaskSetup(operations.task(text(params.id)).id);
+        break;
+      case "task.setup-retry": {
+        if (params.detected !== undefined && typeof params.detected !== "boolean")
+          throw new OperationError("invalid_params", "detected must be a boolean.");
+        const id = text(params.id);
+        const repoId = operations.setupRepoId(id, optionalText(params.repo));
+        return {
+          ok: true,
+          ...(await operations.rerunRepoSetup(id, repoId, params.detected ? "detected" : "retry")),
+        };
+      }
+      case "task.setup-stop": {
+        const id = text(params.id);
+        const repoId = operations.setupRepoId(id, optionalText(params.repo));
+        await operations.stopRepoSetup(id, repoId);
+        result = { taskId: id, repoId, stopping: true };
+        break;
+      }
       case "task.chat":
         result =
           params.shell === undefined
@@ -573,6 +775,33 @@ export async function dispatchCliBridge(
           text(params.id),
           text(params.conversation),
           params.agent === undefined ? undefined : text(params.agent)
+        );
+        break;
+      case "task.conversations":
+        result = await operations.listTaskConversations(text(params.id));
+        break;
+      case "task.conversation-rename":
+        result = await operations.renameTaskConversation(
+          text(params.id),
+          text(params.conversation),
+          text(params.title)
+        );
+        break;
+      case "task.conversation-archive":
+        result = await operations.archiveTaskConversation(
+          text(params.id),
+          text(params.conversation)
+        );
+        break;
+      case "task.messages":
+        result = await operations.listTaskMessages(text(params.id), optionalText(params.tab));
+        break;
+      case "task.rewind":
+        result = await operations.rewindTaskChat(
+          text(params.id),
+          text(params.message),
+          rewindAction(params.action),
+          { tab: optionalText(params.tab), confirmation: optionalText(params.confirm) }
         );
         break;
       case "task.create":
@@ -722,6 +951,55 @@ export async function dispatchCliBridge(
       case "automation.cancel":
         result = await invokeAutomations("automation_cancel", {
           target: { name: null, runId: text(params.runId), by: "cli" },
+        });
+        break;
+      case "automation.inbox": {
+        const archived = params.archived === true;
+        const { items, unavailable } = automationInbox(app.inbox);
+        result = { entries: items.filter((item) => item.archived === archived), unavailable };
+        break;
+      }
+      case "automation.inbox-read":
+      case "automation.inbox-unread": {
+        const inbox = automationInbox(app.inbox);
+        const { key } = inboxEntry(inbox, text(params.key));
+        const read = request.method === "automation.inbox-read";
+        await markInbox(inbox, "setRead", [key], read);
+        result = { key, read };
+        break;
+      }
+      case "automation.inbox-archive":
+      case "automation.inbox-unarchive": {
+        const inbox = automationInbox(app.inbox);
+        const { key, autoArchived } = inboxEntry(inbox, text(params.key));
+        if (autoArchived)
+          throw new OperationError(
+            "invalid_params",
+            "Its automation archives this entry, so it stays archived."
+          );
+        const archived = request.method === "automation.inbox-archive";
+        await markInbox(inbox, "setArchived", [key], archived);
+        result = { key, archived };
+        break;
+      }
+      case "automation.inbox-read-all": {
+        const inbox = automationInbox(app.inbox);
+        const keys = inbox.items.filter((i) => !i.read && !i.archived).map(({ key }) => key);
+        if (keys.length) await markInbox(inbox, "setRead", keys, true);
+        result = { read: keys.length };
+        break;
+      }
+      case "settings.list":
+        result = await listSettings(operations, app.settings);
+        break;
+      case "settings.get":
+        result = await readSetting(operations, app.settings, text(params.key));
+        break;
+      case "settings.set":
+        result = await writeSetting(operations, app.settings, {
+          key: text(params.key),
+          value: params.value,
+          reassign: params.reassign === true,
         });
         break;
       case "linear.issue":

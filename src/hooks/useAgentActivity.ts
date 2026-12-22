@@ -65,9 +65,14 @@ export function useAgentActivity({
       .catch(() => undefined);
   }, []);
 
+  const currentAlerts = useCallback(() => latest.current.alerts, []);
   const updateAlerts = useCallback((next: AgentAlertSettings) => {
+    latest.current = { ...latest.current, alerts: next };
     setAlerts(next);
-    persist([["agentAlerts", next]]).catch(() => undefined);
+    return persist([["agentAlerts", next]]).then(
+      () => true,
+      () => false
+    );
   }, []);
 
   const record = useCallback(
@@ -180,5 +185,5 @@ export function useAgentActivity({
     };
   }, []);
 
-  return { activities, handleAgentEvent, alerts, updateAlerts };
+  return { activities, handleAgentEvent, alerts, currentAlerts, updateAlerts };
 }

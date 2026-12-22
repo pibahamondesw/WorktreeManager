@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { useChatSession } from "./useChatSession";
+import { requestChatReattach } from "../embedded/chatReattach";
 import { EMPTY_CONTROLS, PendingRequest } from "../services/chat";
 
 type LiveMessage = { generation: number; events: unknown[] };
@@ -39,6 +40,25 @@ afterEach(() => {
 });
 
 describe("useChatSession", () => {
+  it("reattaches to its tab when the chat was replaced from outside", async () => {
+    const sessions = [opened("first", 1), opened("fork", 2)];
+    invoke.mockImplementation((command) =>
+      Promise.resolve(command === "chat_open" ? sessions.shift() : undefined)
+    );
+    const view = renderHook(() => useChatSession("t1", "codex", ["/wt"]));
+    await waitFor(() => expect(view.result.current.snapshot.generation).toBe(1));
+    act(() => {
+      requestChatReattach("t1", "tab-2");
+      requestChatReattach("t2", "main");
+    });
+    expect(sessions).toHaveLength(1);
+    act(() => requestChatReattach("t1", "main"));
+    await waitFor(() => expect(view.result.current.snapshot.generation).toBe(2));
+    invoke.mockRejectedValue("The agent is gone");
+    act(() => requestChatReattach("t1", "main"));
+    await waitFor(() => expect(view.result.current.error).toBe("The agent is gone"));
+  });
+
   it("keeps elicitation answers bound to the task and generation that displayed them", async () => {
     const sessions = [opened("first", 1), opened("second", 2)];
     invoke.mockImplementation((command) =>
