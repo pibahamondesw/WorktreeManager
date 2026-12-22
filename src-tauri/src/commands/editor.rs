@@ -222,7 +222,7 @@ fn open_zed(folders: &[String]) -> Result<String, String> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn check_app_installed(editor: String) -> Result<bool, String> {
     match editor.as_str() {
         "cursor" => Ok(gui_app_exists("Cursor")),

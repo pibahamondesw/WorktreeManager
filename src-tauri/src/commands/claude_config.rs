@@ -129,7 +129,7 @@ fn cleanup_claude_json_at_path(
 /// keep it from ever touching an unrelated project or a live worktree. This is what heals
 /// entries left behind by worktrees deleted outside the app, or before this feature existed.
 /// Returns the paths that were actually removed.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cleanup_claude_json_stale(base_paths: Vec<String>) -> Result<Vec<String>, String> {
     let _guard = CLEANUP
         .lock()

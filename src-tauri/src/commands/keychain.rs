@@ -20,7 +20,7 @@ fn entry(app: &AppHandle) -> Result<Entry, String> {
 /// The empty case is deliberately not an error: a denied authorization prompt fails
 /// instead, so a caller about to drop its own on-disk copy can tell "nothing here" from
 /// "could not look" and keep the copy in the second case.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn keychain_get(app: AppHandle) -> Result<Option<String>, String> {
     match entry(&app)?.get_password() {
         Ok(value) => Ok(Some(value)),
@@ -29,7 +29,7 @@ pub fn keychain_get(app: AppHandle) -> Result<Option<String>, String> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn keychain_set(app: AppHandle, value: String) -> Result<(), String> {
     entry(&app)?
         .set_password(&value)
