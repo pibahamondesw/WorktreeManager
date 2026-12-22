@@ -282,6 +282,68 @@ describe("inboxEntries", () => {
     expect(asked.title).toBe("Question");
   });
 
+  describe("outcome target", () => {
+    const taskless = {
+      ...entry(),
+      definition: {
+        ...entry().definition!,
+        steps: [
+          { ...STEPS[0], task: "none" as const },
+          { ...STEPS[0], id: "implement" },
+        ],
+      },
+    };
+    const openChat = (reference: string | null) =>
+      attempt({
+        step: "open",
+        session_id: null,
+        conversation_id: null,
+        effects: [
+          {
+            effect: "wtm.task_create",
+            status: "executed",
+            detail: null,
+            reference: "t2",
+            warnings: [],
+          },
+          { effect: "wtm.chat_open", status: "executed", detail: null, reference, warnings: [] },
+        ],
+      });
+    const targetOf = (steps: StepAttempt[], overrides: Partial<AutomationRun> = {}) => {
+      const item = { id: "routine", title: null, status: "completed", phase: null, steps };
+      const runs = [run("1", { items: [item], ...overrides })];
+      return inboxEntries([{ entry: taskless, runs }])[0].target;
+    };
+
+    it("is the chat the run opened after a step without a task", () => {
+      expect(targetOf([attempt(), openChat("codex:c9")])).toEqual({
+        taskId: "t1",
+        agent: "codex",
+        conversationId: "c9",
+      });
+    });
+
+    it("is the conversation of a later agent step in the task", () => {
+      expect(targetOf([openChat("codex:c9"), attempt({ step: "implement" })])).toEqual({
+        taskId: "t1",
+        agent: "claude",
+        conversationId: "c1",
+      });
+    });
+
+    it("is the task when no conversation of the run is in it", () => {
+      expect(targetOf([attempt(), openChat(null)])).toEqual({
+        taskId: "t1",
+        agent: null,
+        conversationId: null,
+      });
+    });
+
+    it("is none without a task", () => {
+      expect(targetOf([attempt()], { task_id: null })).toBeNull();
+    });
+  });
+
   it("falls back to the default report policy for invalid definitions", () => {
     const invalid = { ...entry(), definition: null };
     const runs = [run("2", { outcome: "noop" }), run("1")];

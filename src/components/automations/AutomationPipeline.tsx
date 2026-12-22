@@ -50,6 +50,8 @@ const humanize = (value: string) => value.replace(/_/g, " ");
 interface AutomationPipelineProps {
   name: string;
   steps: PipelineStep[];
+  /** The run to show first; the newest one with items by default. */
+  initialRunId?: string | null;
   /** The definition's target repositories, to name a command step's repository. */
   repos?: TargetRepo[];
   /** Called after the editor saved the definition. */
@@ -59,6 +61,7 @@ interface AutomationPipelineProps {
 export function AutomationPipeline({
   name,
   steps,
+  initialRunId = null,
   repos = [],
   onChanged,
 }: AutomationPipelineProps) {
@@ -75,19 +78,28 @@ export function AutomationPipeline({
       />
     );
   }
-  return <PipelineRuns name={name} steps={steps} repos={repos} onEdit={() => setEditing(true)} />;
+  return (
+    <PipelineRuns
+      name={name}
+      steps={steps}
+      initialRunId={initialRunId}
+      repos={repos}
+      onEdit={() => setEditing(true)}
+    />
+  );
 }
 
 interface PipelineRunsProps {
   name: string;
   steps: PipelineStep[];
+  initialRunId: string | null;
   repos: TargetRepo[];
   onEdit: () => void;
 }
 
-function PipelineRuns({ name, steps, repos, onEdit }: PipelineRunsProps) {
+function PipelineRuns({ name, steps, initialRunId, repos, onEdit }: PipelineRunsProps) {
   const { runs, error, loading, reload } = useAutomationRuns(name);
-  const [runId, setRunId] = useState<string | null>(null);
+  const [runId, setRunId] = useState(initialRunId);
   const [itemId, setItemId] = useState<string | null>(null);
 
   const run =

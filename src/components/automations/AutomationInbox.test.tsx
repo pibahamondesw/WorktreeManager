@@ -34,15 +34,17 @@ const ITEMS = [
 function renderInbox(items = ITEMS, onOpen = vi.fn(() => true)) {
   const onSetRead = vi.fn();
   const onSetArchived = vi.fn();
+  const onOpenRun = vi.fn();
   render(
     <AutomationInbox
       items={items}
       onOpen={onOpen}
+      onOpenRun={onOpenRun}
       onSetRead={onSetRead}
       onSetArchived={onSetArchived}
     />
   );
-  return { onOpen, onSetRead, onSetArchived };
+  return { onOpen, onOpenRun, onSetRead, onSetArchived };
 }
 
 const entry = (name: RegExp) => screen.getByRole("button", { name });
@@ -59,7 +61,7 @@ it("lists the entries that are not archived, unread first in weight", () => {
 });
 
 it("moves with the arrows and archives, reads and opens with the keyboard", () => {
-  const { onOpen, onSetRead, onSetArchived } = renderInbox();
+  const { onOpen, onOpenRun, onSetRead, onSetArchived } = renderInbox();
   const first = entry(/^Unread: Entry a/);
   first.focus();
   fireEvent.keyDown(first, { key: "ArrowDown" });
@@ -84,8 +86,10 @@ it("moves with the arrows and archives, reads and opens with the keyboard", () =
   fireEvent.click(first);
   expect(onOpen).toHaveBeenCalledWith(ITEMS[0]);
   expect(onSetRead).toHaveBeenLastCalledWith(["a"], true);
+  expect(onOpenRun).not.toHaveBeenCalled();
   fireEvent.click(entry(/^Entry b/));
   expect(onOpen).toHaveBeenCalledTimes(1);
+  expect(onOpenRun).toHaveBeenCalledWith(ITEMS[1]);
 });
 
 it("marks, archives and shows the archived entries from the buttons", () => {
@@ -109,13 +113,14 @@ it("marks, archives and shows the archived entries from the buttons", () => {
   expect(onSetArchived).toHaveBeenLastCalledWith(["d"], false);
 });
 
-it("says when an entry's task is gone and when there is nothing to show", () => {
-  renderInbox(
-    [item("a")],
+it("opens the run when the conversation cannot open, and says when there is nothing to show", () => {
+  const items = [item("a")];
+  const { onOpenRun } = renderInbox(
+    items,
     vi.fn(() => false)
   );
   fireEvent.click(entry(/^Unread: Entry a/));
-  expect(screen.getByRole("alert")).toHaveTextContent("The task of this entry no longer exists");
+  expect(onOpenRun).toHaveBeenCalledWith(items[0]);
   fireEvent.click(screen.getByRole("button", { name: "Archived" }));
   expect(screen.getByText("No archived entries")).toBeInTheDocument();
   cleanup();
@@ -152,6 +157,7 @@ it("approves with edited params or rejects with a comment from the entry", async
         }),
       ]}
       onOpen={vi.fn(() => true)}
+      onOpenRun={vi.fn()}
       onSetRead={vi.fn()}
       onSetArchived={vi.fn()}
       onAnswer={onAnswer}
@@ -183,8 +189,9 @@ it("approves with edited params or rejects with a comment from the entry", async
   );
 });
 
-it("shows a removed task up front, with nothing to open and no error", () => {
+it("shows a removed task up front and opens its run", () => {
   const onOpen = vi.fn(() => true);
+  const onOpenRun = vi.fn();
   const onSetRead = vi.fn();
   render(
     <AutomationInbox
@@ -193,6 +200,7 @@ it("shows a removed task up front, with nothing to open and no error", () => {
         item("b", { target: { taskId: "t2", agent: null, conversationId: null } }),
       ]}
       onOpen={onOpen}
+      onOpenRun={onOpenRun}
       onSetRead={onSetRead}
       onSetArchived={vi.fn()}
       taskIds={new Set(["t2"])}
@@ -201,13 +209,13 @@ it("shows a removed task up front, with nothing to open and no error", () => {
   const removed = entry(/^Unread: Entry a/);
   expect(within(removed).getByText("Task removed")).toHaveAttribute(
     "title",
-    "The entry's task and its worktrees were deleted, so there is nothing left to open."
+    "The entry's task and its worktrees were deleted, so the entry opens its run."
   );
   expect(within(entry(/^Unread: Entry b/)).queryByText("Task removed")).not.toBeInTheDocument();
   fireEvent.click(removed);
   expect(onSetRead).toHaveBeenCalledWith(["a"], true);
   expect(onOpen).not.toHaveBeenCalled();
-  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(onOpenRun).toHaveBeenCalledWith(expect.objectContaining({ key: "a" }));
 });
 
 it("focuses the requested entry once the Inbox shows", async () => {
@@ -215,6 +223,7 @@ it("focuses the requested entry once the Inbox shows", async () => {
     <AutomationInbox
       items={[item("a"), item("b")]}
       onOpen={vi.fn(() => true)}
+      onOpenRun={vi.fn()}
       onSetRead={vi.fn()}
       onSetArchived={vi.fn()}
       focusKey="b"

@@ -269,14 +269,37 @@ function outcomeEntry(
     kind,
     title: outcomeTitle(kind, run),
     detail: outcomeDetail(run, attempts.at(-1)),
-    target: conversationTarget(
-      entry.definition?.steps ?? [],
-      run,
-      [...attempts].reverse().find((attempt) => attempt.session_id)
-    ),
+    target: outcomeTarget(entry.definition?.steps ?? [], run),
     autoArchived,
     notify: policy.notify && !autoArchived,
   };
+}
+
+/** The run's last conversation in its task, else the task itself. */
+function outcomeTarget(steps: PipelineStep[], run: AutomationRun): ConversationTarget | null {
+  const targets = run.items.flatMap((item) => {
+    const itemRun = inItemTask(run, item);
+    return item.steps.flatMap(
+      (attempt) => openedChat(itemRun, attempt) ?? agentConversation(steps, itemRun, attempt) ?? []
+    );
+  });
+  return targets.at(-1) ?? taskTarget(run);
+}
+
+const agentConversation = (steps: PipelineStep[], run: AutomationRun, attempt: StepAttempt) =>
+  attempt.session_id ? conversationTarget(steps, run, attempt) : null;
+
+const taskTarget = (run: AutomationRun): ConversationTarget | null =>
+  run.task_id ? { taskId: run.task_id, agent: null, conversationId: null } : null;
+
+/** The chat a `wtm.chat_open` effect of the attempt handed over, recorded as `agent:conversation`. */
+function openedChat(run: AutomationRun, attempt: StepAttempt): ConversationTarget | null {
+  const reference = attempt.effects
+    ?.filter(({ effect }) => effect === "wtm.chat_open")
+    .at(-1)?.reference;
+  if (!run.task_id || !reference) return null;
+  const [agent, conversationId] = reference.split(":", 2);
+  return { taskId: run.task_id, agent, conversationId };
 }
 
 function outcomeTitle(kind: InboxKind, run: AutomationRun): string {

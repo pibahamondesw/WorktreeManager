@@ -30,14 +30,19 @@ interface AutomationDetailProps {
   summary: AutomationSummary;
   editorApp: EditorApp;
   onChanged: () => void;
+  /** Shows this run in the Pipeline tab first. */
+  runId?: string | null;
 }
 
-export function AutomationDetail({ summary, editorApp, onChanged }: AutomationDetailProps) {
+export function AutomationDetail({
+  summary,
+  editorApp,
+  onChanged,
+  runId = null,
+}: AutomationDetailProps) {
   const campaign = isCampaign(summary.entry.definition);
   const tabs = campaign ? [ITEMS_TAB, ...TABS] : TABS;
-  const [tab, setTab] = useState<Tab>(
-    summary.entry.errors.length > 0 ? "definition" : campaign ? "items" : "runs"
-  );
+  const [tab, setTab] = useState<Tab>(initialTab(summary, runId));
   const [revision, setRevision] = useState(0);
   const { entry } = summary;
   const status = automationStatus(summary);
@@ -115,6 +120,7 @@ export function AutomationDetail({ summary, editorApp, onChanged }: AutomationDe
             <AutomationPipeline
               key={`${entry.name}:${revision}`}
               name={entry.name}
+              initialRunId={runId}
               steps={entry.definition.steps}
               repos={entry.definition.target?.repos}
               onChanged={changed}
@@ -127,6 +133,12 @@ export function AutomationDetail({ summary, editorApp, onChanged }: AutomationDe
       </div>
     </div>
   );
+}
+
+function initialTab({ entry }: AutomationSummary, runId: string | null): Tab {
+  if (runId) return entry.definition ? "pipeline" : "runs";
+  if (entry.errors.length > 0) return "definition";
+  return isCampaign(entry.definition) ? "items" : "runs";
 }
 
 function AutomationFacts({ summary }: { summary: AutomationSummary }) {

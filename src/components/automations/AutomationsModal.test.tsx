@@ -148,6 +148,35 @@ it("opens an Inbox entry's conversation from the Inbox tab", () => {
   expect(openConversation).toHaveBeenCalledWith(ENTRY.target);
 });
 
+it("shows the run of an Inbox entry without a task, until the window closes", async () => {
+  const run = (id: string, outcome: string) => ({
+    id,
+    trigger: null,
+    status: "completed",
+    outcome,
+    claimed_at_ms: Number(id),
+    items: [{ id: "routine", title: null, status: "completed", phase: null, steps: [] }],
+  });
+  vi.mocked(invoke).mockResolvedValue({
+    runs: [run("2", "noop"), run("1", "reported")],
+    next_before: null,
+  });
+  render(<Harness items={[{ ...ENTRY, automation: "nightly", target: null }]} />);
+  fireEvent.click(screen.getByRole("button", { name: "Open automations" }));
+  fireEvent.click(screen.getByRole("tab", { name: /Inbox/ }));
+
+  fireEvent.click(screen.getByRole("button", { name: "Unread: Findings to review" }));
+
+  expect(screen.getByRole("heading", { name: "nightly" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Pipeline" })).toHaveAttribute("aria-selected", "true");
+  expect(await screen.findByRole("combobox", { name: "Run" })).toHaveValue("1");
+
+  fireEvent.click(screen.getByRole("button", { name: "Close Automations" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open automations" }));
+  expect(screen.getByRole("heading", { name: "nightly" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Runs" })).toHaveAttribute("aria-selected", "true");
+});
+
 it("shows the empty state and selectable load errors", () => {
   const { rerender } = render(<Harness automations={[]} />);
   fireEvent.click(screen.getByRole("button", { name: "Open automations" }));
