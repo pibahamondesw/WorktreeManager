@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../ui/Button";
-import { CheckIcon, CloseIcon, FileTypeIcon } from "../ui/Icons";
+import { CheckIcon, ChevronRightIcon, CloseIcon, FileTypeIcon, FolderIcon } from "../ui/Icons";
 import {
   byRepository,
   ChangeSet,
@@ -13,6 +13,7 @@ import {
 } from "../../services/chat";
 import { AgentId } from "../../types";
 import { joinPath } from "../../platform";
+import { changedFilesTree } from "./changedFilesTree";
 import { DiffLayout, DiffThreadsUpdate, FileDiffView } from "./FileDiffView";
 import { diffCommentCount, diffKeyOf, DiffThread, removeDiffThread } from "./diffComments";
 import { readDiffLayout, saveDiffLayout } from "./diffLayoutPreference";
@@ -44,7 +45,7 @@ const fileKey = (file: FileChange) => `${file.folder}\n${file.path}`;
 
 export function LineCounts({ additions, deletions }: { additions: number; deletions: number }) {
   return (
-    <span className="font-mono tabular-nums">
+    <span className="shrink-0 whitespace-nowrap font-mono tabular-nums">
       <span className="text-success">+{additions}</span>{" "}
       <span className="text-danger">−{deletions}</span>
     </span>
@@ -79,12 +80,22 @@ export function ChangeSummaryCard({ changes, onOpen }: { changes: ChangeSet; onO
   );
 }
 
+function rowIndent(depth: number) {
+  return { paddingLeft: `${0.5 + Math.min(depth, 8) * 0.75}rem` };
+}
+
+function revealFile(button: HTMLButtonElement | null) {
+  button?.scrollIntoView?.({ block: "nearest" });
+}
+
 function FileRow({
+  depth,
   file,
   selected,
   reviewed,
   onSelect,
 }: {
+  depth: number;
   file: FileChange;
   selected: boolean;
   reviewed: boolean;
@@ -95,10 +106,12 @@ function FileRow({
   return (
     <button
       type="button"
+      ref={selected ? revealFile : undefined}
+      style={rowIndent(depth)}
       onClick={onSelect}
       aria-current={selected || undefined}
       title={file.previousPath ? `${file.previousPath} → ${file.path}` : file.path}
-      className={`w-full flex items-center gap-2 px-3 py-1 text-left text-xs cursor-pointer ${
+      className={`w-full flex items-center gap-1.5 pr-3 py-1 text-left text-xs cursor-pointer ${
         selected ? "bg-bg-active text-text-primary" : "text-text-secondary hover:bg-bg-hover"
       }`}
     >
@@ -106,9 +119,8 @@ function FileRow({
         {status.letter}
       </span>
       <FileTypeIcon path={file.path} className="shrink-0 text-text-muted" />
-      <span className={`flex-1 min-w-0 truncate ${reviewed ? "opacity-60" : ""}`}>
-        <span className="text-text-primary">{file.path.slice(slash + 1)}</span>
-        {slash > 0 && <span className="text-text-muted"> {file.path.slice(0, slash)}</span>}
+      <span className={`flex-1 min-w-0 truncate text-text-primary ${reviewed ? "opacity-60" : ""}`}>
+        {file.path.slice(slash + 1)}
       </span>
       {reviewed && (
         <span title="Reviewed" className="shrink-0 text-success">
@@ -191,6 +203,7 @@ function scopeLabel(index: number, prompt: string | undefined) {
 }
 
 export function ChangesPanel({
+  multiRepo,
   taskId,
   agent,
   tab,
@@ -204,6 +217,7 @@ export function ChangesPanel({
   covered = false,
   onClose,
 }: {
+  multiRepo: boolean;
   taskId: string;
   agent: AgentId;
   tab?: string;
@@ -224,9 +238,23 @@ export function ChangesPanel({
   const changeSet = changeSetOf(changes, scope, view);
   const files = useMemo(() => changeSet?.files ?? [], [changeSet]);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const selected = files.find((file) => fileKey(file) === selectedKey) ?? files[0];
-  const repositories = byRepository(files);
-  const orderedFiles = repositories.flatMap((repository) => repository.files);
+  const { rows, orderedFiles } = useMemo(
+    () => changedFilesTree(files, multiRepo),
+    [files, multiRepo]
+  );
+  const selectedRow =
+    orderedFiles.find(({ file }) => fileKey(file) === selectedKey) ?? orderedFiles[0];
+  const selected = selectedRow?.file;
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+
+  function toggleFolder(key: string) {
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  }
+
   const panelRef = useRef<HTMLElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [focused, setFocused] = useState(false);
@@ -277,10 +305,15 @@ export function ChangesPanel({
   };
 
   const selectFile = (step: 1 | -1) => {
-    const index = selected ? orderedFiles.indexOf(selected) : -1;
+    const index = orderedFiles.indexOf(selectedRow);
     const next = orderedFiles[index + step];
     if (!next) return;
-    setSelectedKey(fileKey(next));
+    setCollapsed((current) => {
+      const remaining = new Set(current);
+      for (const parent of next.parents) remaining.delete(parent);
+      return remaining;
+    });
+    setSelectedKey(fileKey(next.file));
     if (scrollerRef.current) scrollerRef.current.scrollTop = 0;
   };
 
@@ -434,27 +467,43 @@ export function ChangesPanel({
             aria-label="Changed files"
             className="shrink-0 max-h-48 @2xl:max-h-none @2xl:w-72 overflow-y-auto border-b @2xl:border-b-0 @2xl:border-r border-border py-1"
           >
-            {repositories.map((repository) => (
-              <div key={repository.folder}>
-                {repositories.length > 1 && (
-                  <div className="flex items-center gap-2 px-3 pt-2 pb-1 text-[11px] font-medium text-text-muted">
-                    <span className="flex-1 truncate select-text" title={repository.folder}>
-                      {repository.name}
-                    </span>
-                    <LineCounts {...totals(repository.files)} />
-                  </div>
-                )}
-                {repository.files.map((file) => (
+            {rows.map((row) => {
+              if (row.parents.some((key) => collapsed.has(key))) return null;
+              const depth = row.parents.length;
+              if ("file" in row) {
+                const { file } = row;
+                return (
                   <FileRow
                     key={fileKey(file)}
+                    depth={depth}
                     file={file}
                     selected={file === selected}
                     reviewed={reviewed.has(reviewKeyOf(file))}
                     onSelect={() => setSelectedKey(fileKey(file))}
                   />
-                ))}
-              </div>
-            ))}
+                );
+              }
+              const expanded = !collapsed.has(row.key);
+              return (
+                <button
+                  key={row.key}
+                  type="button"
+                  aria-expanded={expanded}
+                  title={row.path}
+                  onClick={() => toggleFolder(row.key)}
+                  style={rowIndent(depth)}
+                  className="w-full flex items-center gap-1.5 pr-3 py-1 text-left text-xs text-text-secondary hover:bg-bg-hover cursor-pointer"
+                >
+                  <ChevronRightIcon
+                    size={12}
+                    className={expanded ? "shrink-0 rotate-90" : "shrink-0"}
+                  />
+                  <FolderIcon size={12} className="shrink-0 text-text-muted" />
+                  <span className="flex-1 truncate font-medium">{row.name}</span>
+                  <LineCounts {...row.counts} />
+                </button>
+              );
+            })}
           </nav>
           {selected && changeSet && (
             <div className="flex-1 min-w-0 min-h-0 flex flex-col">
