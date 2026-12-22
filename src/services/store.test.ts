@@ -342,6 +342,22 @@ describe("loadState on an already-migrated store", () => {
     expect(state.workspaces[0].linearApiKey).toBe("lin_ws");
   });
 
+  it("writes the keychain only when a key changes", async () => {
+    seedV4();
+    const store = await loadModule();
+    const { workspaces } = await store.loadState();
+    keychain.writable = false;
+    const renamed = workspaces.map((workspace) => ({ ...workspace, name: "renamed" }));
+    await store.persist([["workspaces", renamed]]);
+    expect(read(STORE).workspaces).toMatchObject([{ name: "renamed" }]);
+
+    const rotated = workspaces.map((workspace) => ({ ...workspace, linearApiKey: "lin_new" }));
+    await expect(store.persist([["workspaces", rotated]])).rejects.toThrow("authorization denied");
+    keychain.writable = true;
+    await store.persist([["workspaces", rotated]]);
+    expect(storedSecrets()).toEqual({ setup: "lin_live", workspaces: { w1: "lin_new" } });
+  });
+
   it("restores credentials on retry and allows subsequent saves", async () => {
     seedV4();
     keychain.readable = false;

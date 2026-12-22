@@ -2,6 +2,7 @@ import { load, Store } from "@tauri-apps/plugin-store";
 import { AppState, DEFAULT_STATE } from "../types";
 import {
   EMPTY_SECRETS,
+  SecretBundle,
   collectSecrets,
   hasSecrets,
   mergeSecrets,
@@ -92,9 +93,15 @@ function resolveSelectedWorkspaceId(
   return workspaces[0]?.id ?? null;
 }
 
+/** An empty bundle may be a missing keychain item, so only one with keys counts as stored. */
+function knownSecrets(secrets: SecretBundle | null): SecretBundle | null {
+  return secrets && hasSecrets(secrets) ? secrets : null;
+}
+
 export async function restoreKeychainSecrets(getState: () => AppState): Promise<AppState> {
   const stored = await loadSecrets();
   if (!stored.secrets) throw new Error(stored.error);
+  credentialState.stored = knownSecrets(stored.secrets);
   const state = getState();
   credentialState.secrets = mergeSecrets(
     stored.secrets,
@@ -134,6 +141,7 @@ export async function loadState(
     const stored = await loadSecrets();
     onKeychainError?.(stored.error);
     credentialState.readable = stored.secrets != null;
+    credentialState.stored = knownSecrets(stored.secrets);
     credentialState.secrets = mergeSecrets(
       stored.secrets ?? EMPTY_SECRETS,
       collectSecrets(setup, workspaces)
