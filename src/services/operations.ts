@@ -340,6 +340,10 @@ export class Operations {
   private pending: Promise<unknown> = Promise.resolve();
   private readyRequests = new Map<string, Promise<void>>();
   private deletingTaskIds = new Set<string>();
+  private deletingWorkspaceIds = new Set<string>();
+  /** Worktrees being created outside the queue, not yet owned by a saved task. */
+  private creations = new Set<{ workspaceId: string; members: TaskMember[] }>();
+  private issueUpdates = new Map<string, Promise<unknown>>();
   /** Repository setups being rerun, by `taskId:repoId`, so a double click cannot start two. */
   private setupReruns = new Set<string>();
   readonly getState: () => AppState;
@@ -366,6 +370,22 @@ export class Operations {
     const result = this.pending.then(run);
     this.pending = result.catch(() => {});
     return result;
+  }
+
+  /** Orders a task's Linear changes without holding the shared queue during their requests. */
+  private enqueueIssueUpdate<T>(taskId: string, run: () => Promise<T>): Promise<T> {
+    const result = (this.issueUpdates.get(taskId) ?? Promise.resolve()).then(run);
+    const settled = result
+      .catch(() => {})
+      .finally(() => {
+        if (this.issueUpdates.get(taskId) === settled) this.issueUpdates.delete(taskId);
+      });
+    this.issueUpdates.set(taskId, settled);
+    return result;
+  }
+
+  private read<T>(select: () => T): Promise<T> {
+    return this.enqueue(async () => select());
   }
 
   markPrReady(taskId: string, pr: PullRequestInfo): Promise<void> {
@@ -612,6 +632,12 @@ export class Operations {
     return this.task(id);
   }
 
+  private liveWorkspace(id: string) {
+    if (this.deletingWorkspaceIds.has(id))
+      throw new OperationError("workspace_deleting", "This workspace is being deleted.");
+    return this.workspace(id);
+  }
+
   setTaskPinned(id: string, pinned: boolean) {
     return this.change((state) => {
       const task = this.liveTask(id);
@@ -791,128 +817,11 @@ export class Operations {
     progress: (message: string) => void = () => {},
     onReady?: TaskReady
   ): Promise<OperationResult<Task>> {
-    const created = await this.enqueue(async () => {
-      const workspace = this.workspace(input.workspaceId);
-      const editor = this.getEditor();
-      const repos = input.repoIds
-        ? workspace.repos.filter((repo) => input.repoIds!.includes(repo.id))
-        : workspace.repos;
-      if (
-        !input.branchName.trim() ||
-        !repos.length ||
-        (input.repoIds && repos.length !== new Set(input.repoIds).size)
-      ) {
-        throw new OperationError(
-          "invalid_params",
-          "Provide a branch and at least one repository belonging to the workspace."
-        );
-      }
-      await this.validateWorkspace({ ...workspace, repos });
-      const ownedPaths = this.getState().tasks.flatMap((task) =>
-        task.members.map((member) => member.path)
+    const reserved = await this.reserveWorktrees(input);
+    const { task, workspace, editor, warnings, vault, defaultCheckouts } =
+      await this.createReservedTask(input, reserved, progress).finally(() =>
+        this.creations.delete(reserved.creation)
       );
-      const members: TaskMember[] = await Promise.all(
-        repos.map(async (repo) => {
-          const resolved =
-            input.linearIssue || input.exactBranch
-              ? {
-                  branchName: input.branchName.trim(),
-                  path: joinPath(repo.worktreeBasePath, ...input.branchName.trim().split("/")),
-                }
-              : await this.lifecycle.resolveManualWorktree(repo, input.branchName, ownedPaths);
-          return {
-            repoId: repo.id,
-            repoName: repo.name,
-            localPath: repo.localPath,
-            path: resolved.path,
-            branchName: resolved.branchName,
-          };
-        })
-      );
-      const validation = await this.lifecycle.validateWorktrees(
-        members,
-        repos.map((repo) => repo.worktreeBasePath),
-        ownedPaths
-      );
-      if (validation === "owned")
-        throw new OperationError("conflict", "A task already owns one of these worktrees.");
-      if (validation === "invalid")
-        throw new OperationError(
-          "invalid_worktrees",
-          "Check branch names, destination paths, and existing worktree ownership."
-        );
-      const warnings: OperationWarning[] = [];
-      let completed = 0;
-      progress(`Creating worktrees… 0/${members.length} completed`);
-      const results = await Promise.allSettled(
-        members.map(async (member) => {
-          const added = await this.lifecycle.addWorktree(member, input.baseRefs?.[member.repoId]);
-          completed += 1;
-          progress(`Creating worktrees… ${completed}/${members.length} completed`);
-          return added;
-        })
-      );
-      const failedMembers = members.filter((_, index) => results[index].status === "rejected");
-      if (failedMembers.length) {
-        throw new OperationError(
-          "create_failed",
-          "Some worktrees could not be created. Existing worktrees were retained.",
-          {
-            completedMembers: members.filter((_, index) => results[index].status === "fulfilled"),
-            failedMembers,
-            attemptedMember: failedMembers[0],
-          }
-        );
-      }
-      const defaultCheckouts = new Set(
-        members
-          .filter((_, index) => {
-            const result = results[index];
-            return result.status === "fulfilled" && result.value.fromDefaultBranch;
-          })
-          .map((member) => member.repoId)
-      );
-      results.forEach((result, index) => {
-        if (result.status === "fulfilled" && result.value.warning)
-          warnings.push({
-            stage: "git",
-            repoId: members[index].repoId,
-            message: "Worktree created using local refs; origin may be unavailable or stale.",
-          });
-      });
-      const taskId = uuid();
-      const task: Task = {
-        id: taskId,
-        noteFolder: taskId,
-        workspaceId: workspace.id,
-        branchName: members[0].branchName,
-        members,
-        createdAt: new Date().toISOString(),
-        workspaceFilePath: null,
-        ...(input.automationId ? { automationId: input.automationId } : {}),
-        ...(input.linearIssue
-          ? {
-              linearIssueId: input.linearIssue.id,
-              linearIssueIdentifier: input.linearIssue.identifier,
-              linearIssueTitle: input.linearIssue.title,
-              linearProjectId: input.linearIssue.projectId,
-              linearProjectName: input.linearIssue.projectName,
-            }
-          : {}),
-      };
-      try {
-        await this.write({ tasks: [...this.getState().tasks, task] });
-      } catch {
-        throw new OperationError(
-          "persist_failed",
-          "Worktrees exist but the task could not be saved.",
-          { task }
-        );
-      }
-      initializeTaskSetup(task, warnings, defaultCheckouts);
-      return { task, workspace, editor, warnings, vault: this.getState().vault, defaultCheckouts };
-    });
-    const { task, workspace, editor, warnings, vault, defaultCheckouts } = created;
     const setup: NonNullable<OperationResult<Task>["setup"]> = task.members.map((member) => ({
       repoId: member.repoId,
       steps: [],
@@ -989,6 +898,150 @@ export class Operations {
       endSetupRun(task.id, warnings);
       emitAppEvent(taskAppEvent("task.created", task));
     }
+  }
+
+  private reserveWorktrees(input: CreateTaskInput) {
+    return this.enqueue(async () => {
+      const workspace = this.liveWorkspace(input.workspaceId);
+      const editor = this.getEditor();
+      const repos = input.repoIds
+        ? workspace.repos.filter((repo) => input.repoIds!.includes(repo.id))
+        : workspace.repos;
+      if (
+        !input.branchName.trim() ||
+        !repos.length ||
+        (input.repoIds && repos.length !== new Set(input.repoIds).size)
+      ) {
+        throw new OperationError(
+          "invalid_params",
+          "Provide a branch and at least one repository belonging to the workspace."
+        );
+      }
+      await this.validateWorkspace({ ...workspace, repos });
+      const membersBeingCreated = [...this.creations].flatMap((creation) => creation.members);
+      const ownedPaths = [
+        ...this.getState().tasks.flatMap((task) => task.members),
+        ...membersBeingCreated,
+      ].map((member) => member.path);
+      const members: TaskMember[] = await Promise.all(
+        repos.map(async (repo) => {
+          const resolved =
+            input.linearIssue || input.exactBranch
+              ? {
+                  branchName: input.branchName.trim(),
+                  path: joinPath(repo.worktreeBasePath, ...input.branchName.trim().split("/")),
+                }
+              : await this.lifecycle.resolveManualWorktree(repo, input.branchName, ownedPaths);
+          return {
+            repoId: repo.id,
+            repoName: repo.name,
+            localPath: repo.localPath,
+            path: resolved.path,
+            branchName: resolved.branchName,
+          };
+        })
+      );
+      const validation = await this.lifecycle.validateWorktrees(
+        members,
+        repos.map((repo) => repo.worktreeBasePath),
+        ownedPaths
+      );
+      const branchBeingCreated = members.some((member) =>
+        membersBeingCreated.some(
+          (other) => other.localPath === member.localPath && other.branchName === member.branchName
+        )
+      );
+      if (validation === "owned" || branchBeingCreated)
+        throw new OperationError("conflict", "A task already owns one of these worktrees.");
+      if (validation === "invalid")
+        throw new OperationError(
+          "invalid_worktrees",
+          "Check branch names, destination paths, and existing worktree ownership."
+        );
+      const creation = { workspaceId: workspace.id, members };
+      this.creations.add(creation);
+      return { workspace, editor, members, creation };
+    });
+  }
+
+  private async createReservedTask(
+    input: CreateTaskInput,
+    { workspace, editor, members }: Awaited<ReturnType<Operations["reserveWorktrees"]>>,
+    progress: (message: string) => void
+  ) {
+    const warnings: OperationWarning[] = [];
+    let completed = 0;
+    progress(`Creating worktrees… 0/${members.length} completed`);
+    const results = await Promise.allSettled(
+      members.map(async (member) => {
+        const added = await this.lifecycle.addWorktree(member, input.baseRefs?.[member.repoId]);
+        completed += 1;
+        progress(`Creating worktrees… ${completed}/${members.length} completed`);
+        return added;
+      })
+    );
+    const failedMembers = members.filter((_, index) => results[index].status === "rejected");
+    if (failedMembers.length) {
+      throw new OperationError(
+        "create_failed",
+        "Some worktrees could not be created. Existing worktrees were retained.",
+        {
+          completedMembers: members.filter((_, index) => results[index].status === "fulfilled"),
+          failedMembers,
+          attemptedMember: failedMembers[0],
+        }
+      );
+    }
+    const defaultCheckouts = new Set(
+      members
+        .filter((_, index) => {
+          const result = results[index];
+          return result.status === "fulfilled" && result.value.fromDefaultBranch;
+        })
+        .map((member) => member.repoId)
+    );
+    results.forEach((result, index) => {
+      if (result.status === "fulfilled" && result.value.warning)
+        warnings.push({
+          stage: "git",
+          repoId: members[index].repoId,
+          message: "Worktree created using local refs; origin may be unavailable or stale.",
+        });
+    });
+    const taskId = uuid();
+    const task: Task = {
+      id: taskId,
+      noteFolder: taskId,
+      workspaceId: workspace.id,
+      branchName: members[0].branchName,
+      members,
+      createdAt: new Date().toISOString(),
+      workspaceFilePath: null,
+      ...(input.automationId ? { automationId: input.automationId } : {}),
+      ...(input.linearIssue
+        ? {
+            linearIssueId: input.linearIssue.id,
+            linearIssueIdentifier: input.linearIssue.identifier,
+            linearIssueTitle: input.linearIssue.title,
+            linearProjectId: input.linearIssue.projectId,
+            linearProjectName: input.linearIssue.projectName,
+          }
+        : {}),
+    };
+    return this.enqueue(async () => {
+      try {
+        await this.write({ tasks: [...this.getState().tasks, task] });
+      } catch {
+        throw new OperationError(
+          "persist_failed",
+          "Worktrees exist but the task could not be saved.",
+          { task }
+        );
+      }
+      initializeTaskSetup(task, warnings, defaultCheckouts);
+      const { vault } = this.getState();
+      return { task, workspace, editor, warnings, vault, defaultCheckouts };
+    });
   }
 
   /** The setup script that applies to a repository, or a resolution error for explicit config. */
@@ -1241,23 +1294,28 @@ export class Operations {
    */
   private async approvedTeardowns(tasks: Task[], options: DeleteOptions): Promise<Teardown[]> {
     const pending: Teardown[] = [];
-    for (const task of tasks) {
+    const resolutions = await Promise.all(
+      tasks.flatMap((task) =>
+        task.members.map(async (member) => ({
+          task,
+          member,
+          resolution: await repoScriptsResolution(this.lifecycle, member.path),
+        }))
+      )
+    );
+    for (const { task, member, resolution } of resolutions) {
+      if ("resolved" in resolution && !resolution.resolved.present) continue;
       const workspace = this.getState().workspaces.find((item) => item.id === task.workspaceId);
-      for (const member of task.members) {
-        const repo = workspace?.repos.find((item) => item.id === member.repoId);
-        const resolution = await repoScriptsResolution(this.lifecycle, member.path);
-        if ("resolved" in resolution && !resolution.resolved.present) continue;
-        const script = phaseScript(
-          repo,
-          "resolved" in resolution ? resolution.resolved : EMPTY_SCRIPTS,
-          "teardown"
-        );
-        if (script) pending.push({ task, member, script });
-        else if ("error" in resolution)
-          throw new OperationError("teardown_failed", resolution.error, {
-            repoName: member.repoName,
-          });
-      }
+      const script = phaseScript(
+        workspace?.repos.find((item) => item.id === member.repoId),
+        "resolved" in resolution ? resolution.resolved : EMPTY_SCRIPTS,
+        "teardown"
+      );
+      if (script) pending.push({ task, member, script });
+      else if ("error" in resolution)
+        throw new OperationError("teardown_failed", resolution.error, {
+          repoName: member.repoName,
+        });
     }
     if (!pending.length) return [];
     const untrusted = [];
@@ -1370,57 +1428,58 @@ export class Operations {
   }
 
   linkTaskIssue(id: string, identifier: string) {
-    return this.enqueue(async () => {
-      const task = this.liveTask(id);
-      if (!identifier.trim())
-        throw new OperationError("invalid_params", "Provide a Linear issue ID.");
-      if (task.linearIssueId) {
-        if (
-          [task.linearIssueId, task.linearIssueIdentifier?.toLowerCase()].includes(
-            identifier.trim().toLowerCase()
+    return this.enqueueIssueUpdate(id, async () => {
+      const wanted = identifier.trim();
+      const { linked, apiKey } = await this.read(() => {
+        const task = this.liveTask(id);
+        if (!wanted) throw new OperationError("invalid_params", "Provide a Linear issue ID.");
+        if (task.linearIssueId) {
+          if (
+            [task.linearIssueId, task.linearIssueIdentifier?.toLowerCase()].includes(
+              wanted.toLowerCase()
+            )
           )
-        )
-          return task;
-        throw new OperationError("conflict", "This task already has a Linear issue.");
-      }
-      const workspace = this.workspace(task.workspaceId);
-      if (!workspace.linearApiKey)
-        throw new OperationError(
-          "linear_not_configured",
-          "Configure Linear in this workspace first."
-        );
-      const issue = await new LinearService(workspace.linearApiKey)
-        .getIssue(identifier.trim())
-        .catch(() => {
-          throw new OperationError(
-            "linear_issue_unavailable",
-            "Could not load the Linear issue. Check the issue ID, workspace credentials, and connection."
-          );
-        });
-      const updated = {
-        ...task,
-        noteFileName: taskNoteFileName(task),
-        linearIssueId: issue.id,
-        linearIssueIdentifier: issue.identifier,
-        linearIssueTitle: issue.title,
-        linearProjectId: issue.projectId,
-        linearProjectName: issue.projectName,
-      };
-      await this.write({
-        tasks: this.getState().tasks.map((item) => (item.id === id ? updated : item)),
+            return { linked: task };
+          throw new OperationError("conflict", "This task already has a Linear issue.");
+        }
+        return { apiKey: this.linearKey(task.workspaceId) };
       });
-      return updated;
+      if (linked) return linked;
+      const issue = await new LinearService(apiKey).getIssue(wanted).catch(() => {
+        throw new OperationError(
+          "linear_issue_unavailable",
+          "Could not load the Linear issue. Check the issue ID, workspace credentials, and connection."
+        );
+      });
+      return this.enqueue(async () => {
+        const task = this.liveTask(id);
+        const updated = {
+          ...task,
+          noteFileName: taskNoteFileName(task),
+          linearIssueId: issue.id,
+          linearIssueIdentifier: issue.identifier,
+          linearIssueTitle: issue.title,
+          linearProjectId: issue.projectId,
+          linearProjectName: issue.projectName,
+        };
+        await this.write({ tasks: replaceTask(this.getState().tasks, updated) });
+        return updated;
+      });
     });
   }
 
-  private linear(workspaceId: string) {
-    const workspace = this.workspace(workspaceId);
-    if (!workspace.linearApiKey)
+  private linearKey(workspaceId: string) {
+    const { linearApiKey } = this.workspace(workspaceId);
+    if (!linearApiKey)
       throw new OperationError(
         "linear_not_configured",
         "Configure Linear in this workspace first."
       );
-    return new LinearService(workspace.linearApiKey);
+    return linearApiKey;
+  }
+
+  private linear(workspaceId: string) {
+    return new LinearService(this.linearKey(workspaceId));
   }
 
   /** Automation effects: the issue marked in its description, created or retitled. */
@@ -1636,32 +1695,28 @@ export class Operations {
   }
 
   renameTask(id: string, title: string) {
-    return this.enqueue(async () => {
-      const task = this.liveTask(id);
+    return this.enqueueIssueUpdate(id, async () => {
       const trimmed = title.trim();
-      if (!trimmed) throw new OperationError("invalid_params", "Provide a title.");
-      if (!task.linearIssueId)
-        throw new OperationError("invalid_params", "Only tasks linked to Linear can be renamed.");
-      if (trimmed === task.linearIssueTitle) return task;
-      const workspace = this.workspace(task.workspaceId);
-      if (!workspace.linearApiKey)
-        throw new OperationError(
-          "linear_not_configured",
-          "Configure Linear in this workspace first."
-        );
-      await new LinearService(workspace.linearApiKey)
-        .updateIssueTitle(task.linearIssueId, trimmed)
-        .catch(() => {
-          throw new OperationError(
-            "linear_update_failed",
-            "Could not rename the Linear issue. Check the workspace credentials and connection."
-          );
-        });
-      const updated = { ...this.task(id), linearIssueTitle: trimmed };
-      await this.write({
-        tasks: this.getState().tasks.map((item) => (item.id === id ? updated : item)),
+      const { task, issueId, apiKey } = await this.read(() => {
+        const task = this.liveTask(id);
+        if (!trimmed) throw new OperationError("invalid_params", "Provide a title.");
+        if (!task.linearIssueId)
+          throw new OperationError("invalid_params", "Only tasks linked to Linear can be renamed.");
+        if (trimmed === task.linearIssueTitle) return { task };
+        return { task, issueId: task.linearIssueId, apiKey: this.linearKey(task.workspaceId) };
       });
-      return updated;
+      if (!issueId) return task;
+      await new LinearService(apiKey).updateIssueTitle(issueId, trimmed).catch(() => {
+        throw new OperationError(
+          "linear_update_failed",
+          "Could not rename the Linear issue. Check the workspace credentials and connection."
+        );
+      });
+      return this.enqueue(async () => {
+        const updated = { ...this.task(id), linearIssueTitle: trimmed };
+        await this.write({ tasks: replaceTask(this.getState().tasks, updated) });
+        return updated;
+      });
     });
   }
 
@@ -1714,18 +1769,10 @@ export class Operations {
       return;
     }
     await this.runTeardowns(tasks, teardowns);
-    const removed: TaskMember[] = [];
-    const failed: TaskMember[] = [];
-    for (const task of tasks) {
-      for (const member of task.members) {
-        try {
-          await this.lifecycle.removeWorktree(member, options.force ?? false);
-          removed.push(member);
-        } catch {
-          failed.push(member);
-        }
-      }
-    }
+    const { removed, failed } = await this.removeWorktrees(
+      tasks.flatMap((task) => task.members),
+      options.force ?? false
+    );
     if (failed.length)
       throw new OperationError(
         "delete_failed",
@@ -1738,6 +1785,24 @@ export class Operations {
         stage,
         message: `${stage} did not complete; retry this setup or cleanup step manually.`,
       });
+  }
+
+  /** Repositories run in parallel; the worktrees of one share Git metadata, so they take turns. */
+  private async removeWorktrees(members: TaskMember[], force: boolean) {
+    const failures = new Set<TaskMember>();
+    const byRepo = new Map<string, TaskMember[]>();
+    for (const member of members)
+      byRepo.set(member.localPath, [...(byRepo.get(member.localPath) ?? []), member]);
+    await Promise.all(
+      [...byRepo.values()].map(async (repoMembers) => {
+        for (const member of repoMembers)
+          await this.lifecycle.removeWorktree(member, force).catch(() => failures.add(member));
+      })
+    );
+    return {
+      removed: members.filter((member) => !failures.has(member)),
+      failed: members.filter((member) => failures.has(member)),
+    };
   }
 
   private async removeTaskWorkspaces(tasks: Task[], warnings: OperationWarning[]) {
@@ -1775,31 +1840,25 @@ export class Operations {
     }
   }
 
-  deleteWorkspace(id: string, options?: DeleteOptions): Promise<OperationResult<{ id: string }>> {
-    return this.enqueue(async () => {
-      this.workspace(id);
-      const tasks = this.getState().tasks.filter((task) => task.workspaceId === id);
-      if (tasks.some((task) => this.deletingTaskIds.has(task.id)))
-        throw new OperationError(
-          "task_deleting",
-          "A task in this workspace is still being deleted. Try again when it finishes."
-        );
-      if (tasks.length && !options)
-        throw new OperationError(
-          "invalid_params",
-          "Choose --keep-worktrees or --delete-worktrees."
-        );
+  async deleteWorkspace(
+    id: string,
+    options?: DeleteOptions
+  ): Promise<OperationResult<{ id: string }>> {
+    const tasks = await this.read(() => this.claimWorkspaceDeletion(id, options));
+    try {
       const warnings: OperationWarning[] = [];
       await this.removeResources(tasks, options ?? { deleteWorktrees: false }, warnings);
-      const state = this.getState();
-      const workspaces = state.workspaces.filter((workspace) => workspace.id !== id);
-      await this.write({
-        workspaces,
-        tasks: state.tasks.filter((task) => task.workspaceId !== id),
-        selectedWorkspaceId:
-          state.selectedWorkspaceId === id
-            ? (workspaces[0]?.id ?? null)
-            : state.selectedWorkspaceId,
+      await this.enqueue(() => {
+        const state = this.getState();
+        const workspaces = state.workspaces.filter((workspace) => workspace.id !== id);
+        return this.write({
+          workspaces,
+          tasks: state.tasks.filter((task) => task.workspaceId !== id),
+          selectedWorkspaceId:
+            state.selectedWorkspaceId === id
+              ? (workspaces[0]?.id ?? null)
+              : state.selectedWorkspaceId,
+        });
       });
       tasks.forEach((task) => {
         clearTaskSetup(task.id);
@@ -1807,7 +1866,31 @@ export class Operations {
       });
       await this.archiveNotes(tasks, warnings);
       return { data: { id }, warnings };
-    });
+    } finally {
+      this.deletingWorkspaceIds.delete(id);
+      tasks.forEach((task) => this.deletingTaskIds.delete(task.id));
+    }
+  }
+
+  /** Marks the workspace and its tasks as being deleted, so nothing edits or adds to them. */
+  private claimWorkspaceDeletion(id: string, options?: DeleteOptions): Task[] {
+    this.liveWorkspace(id);
+    const tasks = this.getState().tasks.filter((task) => task.workspaceId === id);
+    if (tasks.some((task) => this.deletingTaskIds.has(task.id)))
+      throw new OperationError(
+        "task_deleting",
+        "A task in this workspace is still being deleted. Try again when it finishes."
+      );
+    if ([...this.creations].some((creation) => creation.workspaceId === id))
+      throw new OperationError(
+        "task_creating",
+        "A task in this workspace is still being created. Try again when it finishes."
+      );
+    if (tasks.length && !options)
+      throw new OperationError("invalid_params", "Choose --keep-worktrees or --delete-worktrees.");
+    this.deletingWorkspaceIds.add(id);
+    tasks.forEach((task) => this.deletingTaskIds.add(task.id));
+    return tasks;
   }
 }
 

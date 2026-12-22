@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use sha2::{Digest, Sha256};
 
@@ -505,7 +506,18 @@ fn update_unedited_guide_text(guide: &str) -> String {
         })
 }
 
+/// The startup repair and an explicit setup write the same files.
+fn setup_guard() -> MutexGuard<'static, ()> {
+    static SETUP: Mutex<()> = Mutex::new(());
+    SETUP.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn ensure_task_note_support(root: &Path) -> Result<(), String> {
+    let _guard = setup_guard();
+    write_task_note_support(root)
+}
+
+fn write_task_note_support(root: &Path) -> Result<(), String> {
     for file in SUPPORT_FILES {
         let path = root.join(file.rel_path);
         if path.exists() {
@@ -544,6 +556,7 @@ fn ensure_task_note_support(root: &Path) -> Result<(), String> {
 /// preserved and missing ones created. Support files add skill references
 /// to the guide without replacing user instructions.
 pub(crate) fn scaffold_vault_at(root: &Path) -> Result<(), String> {
+    let _guard = setup_guard();
     for dir in VAULT_DIRS {
         let path = root.join(dir);
         fs::create_dir_all(&path).map_err(|e| format!("create {}: {e}", path.display()))?;
@@ -561,7 +574,7 @@ pub(crate) fn scaffold_vault_at(root: &Path) -> Result<(), String> {
                 .map_err(|e| format!("chmod {}: {e}", path.display()))?;
         }
     }
-    ensure_task_note_support(root)
+    write_task_note_support(root)
 }
 
 /// Obsidian's registry of known vaults. Registering here is what makes
@@ -584,6 +597,7 @@ fn obsidian_config_path() -> Result<std::path::PathBuf, String> {
 /// Returns whether an entry was added. Creates the registry even when Obsidian
 /// has never run, so enabling does not depend on a previous manual setup.
 fn register_vault_at(config_path: &Path, vault_path: &str) -> Result<bool, String> {
+    let _guard = setup_guard();
     let config_dir = config_path
         .parent()
         .ok_or("Missing Obsidian config directory")?;
@@ -734,7 +748,7 @@ fn register_vault(vault_path: &str, may_quit_obsidian: bool) -> Result<(), Strin
 /// Full scaffold + Obsidian registration. Run on explicit enable: fills any
 /// missing files and the task-note skill reference, and may briefly close Obsidian so the
 /// registration sticks.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn scaffold_vault(vault_path: String) -> Result<String, String> {
     let root = Path::new(&vault_path);
     scaffold_vault_at(root)?;
@@ -746,7 +760,7 @@ pub fn scaffold_vault(vault_path: String) -> Result<String, String> {
 /// folder is missing entirely, repair support files and skills,
 /// and keep the Obsidian registration current — without ever disturbing a
 /// running Obsidian.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ensure_vault(vault_path: String) -> Result<String, String> {
     let root = Path::new(&vault_path);
     if !root.exists() {

@@ -7,6 +7,10 @@ import { LinearService } from "./linear";
 
 export const LINEAR_REFRESH_INTERVAL_MS = 15 * 60 * 1000;
 
+export interface RefreshClock {
+  refreshedAt: number;
+}
+
 type LinearInfo = Record<string, IssueLinearInfo>;
 
 export interface TaskLinearPorts {
@@ -56,7 +60,7 @@ export class TaskLinearStore {
     tasks: Task[];
     workspaces: Workspace[];
     onRefresh?: () => void;
-    refreshedAt: number;
+    clock: RefreshClock;
   }>();
   private timer?: ReturnType<typeof setInterval>;
   private revision = 0;
@@ -225,9 +229,15 @@ export class TaskLinearStore {
     }
   }
 
-  watch(tasks: Task[], workspaces: Workspace[], onRefresh?: () => void) {
+  /** `clock` carries the last refresh over to the watch that replaces this one. */
+  watch(
+    tasks: Task[],
+    workspaces: Workspace[],
+    onRefresh?: () => void,
+    clock: RefreshClock = { refreshedAt: Date.now() }
+  ) {
     if (!workspaces.length) return () => {};
-    const watch = { tasks, workspaces, onRefresh, refreshedAt: Date.now() };
+    const watch = { tasks, workspaces, onRefresh, clock };
     this.watches.add(watch);
     if (!this.timer) {
       this.timer = setInterval(this.refreshIfVisible, 60 * 1000);
@@ -249,8 +259,8 @@ export class TaskLinearStore {
       for (const workspace of watch.workspaces) {
         void this.refreshWorkspace(workspace, watch.tasks).catch(() => undefined);
       }
-      if (Date.now() - watch.refreshedAt >= LINEAR_REFRESH_INTERVAL_MS) {
-        watch.refreshedAt = Date.now();
+      if (Date.now() - watch.clock.refreshedAt >= LINEAR_REFRESH_INTERVAL_MS) {
+        watch.clock.refreshedAt = Date.now();
         watch.onRefresh?.();
       }
     }

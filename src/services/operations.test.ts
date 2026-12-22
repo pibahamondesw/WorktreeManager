@@ -783,6 +783,88 @@ describe("shared operations", () => {
     expect(operations.getState().tasks).toEqual([]);
   });
 
+  it("keeps the queue free while creating worktrees and never hands them out twice", async () => {
+    const { operations, lifecycle } = fixture();
+    const releaseWorktrees = lifecycle.hold("addWorktree");
+    const creating = operations.createTask(input);
+    await vi.waitFor(() => expect(lifecycle.targets("addWorktree")).toHaveLength(2));
+    await operations.change(() => ({ selectedWorkspaceId: null }));
+    expect(operations.getState().selectedWorkspaceId).toBeNull();
+    await expect(operations.createTask(input)).rejects.toMatchObject({ code: "conflict" });
+    await expect(
+      operations.deleteWorkspace("w1", { deleteWorktrees: false })
+    ).rejects.toMatchObject({ code: "task_creating" });
+    expect(lifecycle.targets("addWorktree")).toHaveLength(2);
+    releaseWorktrees();
+    await creating;
+    expect(operations.getState().tasks).toHaveLength(1);
+    await operations.deleteWorkspace("w1", { deleteWorktrees: false });
+    expect(operations.getState().workspaces).toEqual([]);
+  });
+
+  it("never creates the same branch of a shared repository from two workspaces at once", async () => {
+    const { operations, lifecycle } = fixture();
+    const sharedRepo = { ...workspace.repos[0], worktreeBasePath: "/other/api" };
+    await operations.change((state) => ({
+      workspaces: [...state.workspaces, { id: "w2", name: "Shared", repos: [sharedRepo] }],
+    }));
+    const releaseWorktrees = lifecycle.hold("addWorktree");
+    const creating = operations.createTask(input);
+    await vi.waitFor(() => expect(lifecycle.targets("addWorktree")).toHaveLength(2));
+    await expect(operations.createTask({ ...input, workspaceId: "w2" })).rejects.toMatchObject({
+      code: "conflict",
+    });
+    expect(lifecycle.targets("addWorktree")).toEqual([apiPath, webPath]);
+    releaseWorktrees();
+    await creating;
+  });
+
+  it("frees the worktrees of a failed creation for a retry", async () => {
+    const { operations, lifecycle } = fixture();
+    lifecycle.fail("addWorktree", (path) => path === webPath);
+    await expect(operations.createTask(input)).rejects.toMatchObject({ code: "create_failed" });
+    lifecycle.succeed("addWorktree");
+    await operations.createTask(input);
+    expect(operations.getState().tasks).toHaveLength(1);
+  });
+
+  it("keeps the queue free while deleting a workspace and rejects changes inside it", async () => {
+    const { operations, lifecycle } = fixture([task]);
+    const releaseRemoval = lifecycle.hold("removeWorktree");
+    const deleting = operations.deleteWorkspace("w1", { deleteWorktrees: true });
+    await vi.waitFor(() => expect(lifecycle.targets("removeWorktree")).toHaveLength(2));
+    await operations.change(() => ({ firstPromptTemplate: "" }));
+    for (const attempt of [
+      operations.createTask(input),
+      operations.deleteWorkspace("w1", { deleteWorktrees: true }),
+    ])
+      await expect(attempt).rejects.toMatchObject({ code: "workspace_deleting" });
+    await expect(operations.setTaskAgent("t1", "codex")).rejects.toMatchObject({
+      code: "task_deleting",
+    });
+    releaseRemoval();
+    await deleting;
+    expect(operations.getState().workspaces).toEqual([]);
+    expect(operations.getState().tasks).toEqual([]);
+  });
+
+  it("removes different repositories in parallel and one repository's worktrees in turns", async () => {
+    const other = {
+      ...task,
+      id: "t2",
+      members: task.members.map((member) => ({ ...member, path: `${member.path}-2` })),
+    };
+    const { operations, lifecycle } = fixture([task, other]);
+    const releaseRemoval = lifecycle.hold("removeWorktree");
+    const deleting = operations.deleteWorkspace("w1", { deleteWorktrees: true });
+    await vi.waitFor(() => expect(lifecycle.targets("removeWorktree")).toHaveLength(2));
+    await operations.change(() => ({ firstPromptTemplate: "" }));
+    expect(lifecycle.targets("removeWorktree")).toEqual(["/wt/api/feature", "/wt/web/feature"]);
+    releaseRemoval();
+    await deleting;
+    expect(lifecycle.worktrees.size).toBe(0);
+  });
+
   it("allows editing a task again after a failed deletion", async () => {
     const { operations, lifecycle } = fixture([task]);
     lifecycle.fail("removeWorktree");
@@ -1572,6 +1654,45 @@ describe("linkTaskIssue", () => {
     ]);
     expect(results.map((result) => result.status)).toEqual(["fulfilled", "rejected"]);
     expect(LinearService.prototype.getIssue).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Linear requests of a task", () => {
+  function heldRequest() {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return { held, release };
+  }
+
+  it("keep the queue free and keep what changed while linking an issue", async () => {
+    const { held, release } = heldRequest();
+    const getIssue = vi.spyOn(LinearService.prototype, "getIssue").mockImplementation(async () => {
+      await held;
+      return { ...input.linearIssue!, branchName: "b" };
+    });
+    const { operations } = await configured();
+    const linking = operations.linkTaskIssue("t1", "WOR-80");
+    await vi.waitFor(() => expect(getIssue).toHaveBeenCalled());
+    await operations.setTaskAgent("t1", "codex");
+    release();
+    await linking;
+    expect(operations.task("t1")).toMatchObject({ agent: "codex", linearIssueId: "issue-id" });
+  });
+
+  it("keep the queue free and keep what changed while renaming", async () => {
+    const { held, release } = heldRequest();
+    const update = vi
+      .spyOn(LinearService.prototype, "updateIssueTitle")
+      .mockImplementation(() => held);
+    const { operations } = await configured([{ ...task, linearIssueId: "issue-id" }]);
+    const renaming = operations.renameTask("t1", "New title");
+    await vi.waitFor(() => expect(update).toHaveBeenCalled());
+    await operations.setTaskAgent("t1", "codex");
+    release();
+    await renaming;
+    expect(operations.task("t1")).toMatchObject({ agent: "codex", linearIssueTitle: "New title" });
   });
 });
 

@@ -11,7 +11,9 @@ import {
 } from "../types";
 import {
   EMPTY_SECRETS,
+  SecretBundle,
   collectSecrets,
+  sameSecrets,
   setupWithoutSecret,
   workspacesWithoutSecrets,
   normalizeSetup,
@@ -177,7 +179,20 @@ export async function loadPreference<K extends keyof PersistedValues>(
   return normalizers[key](await (await getStore()).get<unknown>(key));
 }
 
-export const credentialState = { secrets: EMPTY_SECRETS, readable: true };
+export const credentialState = {
+  secrets: EMPTY_SECRETS,
+  readable: true,
+  /** What the keychain is known to hold; null while unknown, which forces the next write. */
+  stored: null as SecretBundle | null,
+};
+
+async function storeSecrets(secrets: SecretBundle): Promise<void> {
+  if (credentialState.stored && sameSecrets(credentialState.stored, secrets)) return;
+  credentialState.stored = null;
+  await saveSecrets(secrets);
+  credentialState.stored = secrets;
+}
+
 let store: Promise<Store> | null = null;
 let pendingPersist: Promise<unknown> = Promise.resolve();
 
@@ -229,7 +244,7 @@ async function persistEntries(entries: PersistedEntry[]): Promise<void> {
       if (carriesSecrets) {
         if (!credentialState.readable)
           throw new Error("Keychain unreadable; refusing to overwrite the stored secrets");
-        await saveSecrets(next);
+        await storeSecrets(next);
         secretsWritten = true;
       }
       for (const [key, value] of toWrite) await s.set(key, value);
@@ -240,7 +255,7 @@ async function persistEntries(entries: PersistedEntry[]): Promise<void> {
         if (value === undefined) await s.delete(key);
         else await s.set(key, value);
       }
-      if (secretsWritten) await saveSecrets(previousSecrets);
+      if (secretsWritten) await storeSecrets(previousSecrets);
       throw error;
     }
   } catch (e) {

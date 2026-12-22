@@ -190,6 +190,15 @@ export function hasSecrets(secrets: SecretBundle): boolean {
   return secrets.setup != null || Object.keys(secrets.workspaces).length > 0;
 }
 
+export function sameSecrets(a: SecretBundle, b: SecretBundle): boolean {
+  const ids = Object.keys(a.workspaces);
+  return (
+    a.setup === b.setup &&
+    ids.length === Object.keys(b.workspaces).length &&
+    ids.every((id) => a.workspaces[id] === b.workspaces[id])
+  );
+}
+
 /**
  * Combine two bundles, `preferred` winning per key. Used to reconcile the keychain with
  * whatever is still in the file, so a store caught mid-migration keeps every key it has.
