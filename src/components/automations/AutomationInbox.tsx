@@ -23,17 +23,17 @@ const KIND_BADGES: Record<
   completed: { label: "Completed", variant: "success" },
 };
 
-const MISSING_TASK = "The task of this entry no longer exists";
-
 interface AutomationInboxProps {
   items: InboxItem[];
   /** Opens the entry's conversation; false when its task is gone. */
   onOpen: (item: InboxItem) => boolean;
+  /** Shows the entry's run, for entries without a conversation or task to open. */
+  onOpenRun: (item: InboxItem) => void;
   onSetRead: (keys: string[], read: boolean) => void;
   onSetArchived: (keys: string[], archived: boolean) => void;
   /** Answers a pending approval entry. */
   onAnswer?: (item: InboxItem, answer: ApprovalAnswer) => Promise<unknown>;
-  /** The app's tasks; an entry whose task is not among them has nothing to open. */
+  /** The app's tasks; an entry whose task is not among them opens its run. */
   taskIds?: ReadonlySet<string>;
   /** The entry to focus on mount, after the modal places its own focus. */
   focusKey?: string | null;
@@ -44,6 +44,7 @@ interface AutomationInboxProps {
 export function AutomationInbox({
   items,
   onOpen,
+  onOpenRun,
   onSetRead,
   onSetArchived,
   onAnswer,
@@ -53,7 +54,6 @@ export function AutomationInbox({
 }: AutomationInboxProps) {
   const [view, setView] = useState<View>("inbox");
   const [focusIndex, setFocusIndex] = useState(0);
-  const [error, setError] = useState<string | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const visible = items.filter((item) => item.archived === (view === "archived"));
   const unread = unreadCount(items);
@@ -80,7 +80,7 @@ export function AutomationInbox({
 
   const open = (item: InboxItem) => {
     onSetRead([item.key], true);
-    setError(item.target && !taskRemoved(item) && !onOpen(item) ? MISSING_TASK : null);
+    if (!item.target || taskRemoved(item) || !onOpen(item)) onOpenRun(item);
   };
 
   const handleKey = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -137,11 +137,6 @@ export function AutomationInbox({
         <div className="px-6 pt-3">
           <SlackEventsOffNotice />
         </div>
-      )}
-      {error && (
-        <p role="alert" className="px-6 pt-3 text-xs text-danger select-text">
-          {error}
-        </p>
       )}
       <div className="flex-1 min-h-0 overflow-y-auto p-4">
         {visible.length === 0 ? (
@@ -236,7 +231,7 @@ function InboxRow({
             {taskRemoved && (
               <span
                 className="block text-[0.625rem] text-text-muted"
-                title="The entry's task and its worktrees were deleted, so there is nothing left to open."
+                title="The entry's task and its worktrees were deleted, so the entry opens its run."
               >
                 Task removed
               </span>

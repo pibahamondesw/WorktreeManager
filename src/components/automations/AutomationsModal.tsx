@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ApprovalAnswer,
   AutomationSummary,
@@ -67,12 +67,23 @@ export function AutomationsModal({
   const contentRef = useRef<HTMLDivElement>(null);
   const taskIds = useMemo(() => new Set(tasks.map((task) => task.id)), [tasks]);
   const slackEventsOff = useSlackEventsOff();
+  const [inboxRunId, setInboxRunId] = useState<string | null>(null);
+
+  const select = (name: string) => {
+    setInboxRunId(null);
+    onSelect(name);
+  };
+  const openRun = (item: InboxItem) => {
+    onSelect(item.automation);
+    setInboxRunId(item.runId);
+  };
 
   useEffect(() => {
     if (!open) return;
     const previous = document.activeElement;
     contentRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
     return () => {
+      setInboxRunId(null);
       if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
     };
   }, [open]);
@@ -89,7 +100,7 @@ export function AutomationsModal({
               <AutomationList
                 automations={automations}
                 selectedName={selected?.entry.name ?? null}
-                onSelect={onSelect}
+                onSelect={select}
                 inbox={{ unread: inbox.unread, selected: inboxSelected, onSelect: onSelectInbox }}
               />
               {automations.length === 0 && !error && (
@@ -105,7 +116,8 @@ export function AutomationsModal({
               {inboxSelected ? (
                 <AutomationInbox
                   items={inbox.items}
-                  onOpen={(item) => (item.target ? onOpenConversation(item.target) : true)}
+                  onOpen={(item) => !!item.target && onOpenConversation(item.target)}
+                  onOpenRun={openRun}
                   onSetRead={inbox.setRead}
                   onSetArchived={inbox.setArchived}
                   onAnswer={(item, answer) => answerApproval(item, answer).then(onChanged)}
@@ -119,6 +131,7 @@ export function AutomationsModal({
                     <AutomationDetail
                       key={selected.entry.name}
                       summary={selected}
+                      runId={inboxRunId}
                       editorApp={editorApp}
                       onChanged={onChanged}
                     />

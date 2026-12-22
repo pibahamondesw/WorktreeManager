@@ -725,6 +725,8 @@ The rules of verbs not granted are passed as deny rules, together with `Bash(gh 
 | `archive_noop` | bool                                                 | `true`        | Runs with outcome `noop` are archived without an Inbox entry.                                                                                           |
 | `notify`       | bool                                                 | `true`        | macOS notification and Dock badge for new Inbox entries.                                                                                                |
 
+The entry of an ended run opens the run's last conversation in its task, whether an agent step's or one `wtm.chat_open` handed over, else the task. An entry without a task, or whose task was deleted, opens its run in the Pipeline tab.
+
 `wtm automation inbox` lists the entries, each with its key and title, and the automations whose runs could not be read; `--archived` the archived ones. `inbox-read`, `inbox-unread`, `inbox-archive` and `inbox-unarchive <key>` mark one, and `inbox-read-all` marks every entry not archived as read, as the Inbox does. An entry its automation archives (`archive_noop`) stays archived.
 
 Findings: non-empty `findings`, a `reject`, `blocked` or `defer` verdict, or a completed agent turn without `result` whose final message is not `NOOP`.
