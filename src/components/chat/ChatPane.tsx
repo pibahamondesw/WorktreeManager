@@ -754,6 +754,7 @@ export function ChatPane({
         )}
         {changesScope !== null && changes && (
           <ChangesPanel
+            multiRepo={folders.length > 1}
             taskId={taskId}
             agent={agent}
             tab={tab}

@@ -30,13 +30,14 @@ const changes: ChatChanges = {
   conversation: changeSet,
 };
 
-function renderPanel(covered = false) {
+function renderPanel(covered = false, files = changeSet.files, multiRepo = false) {
   render(
     <div data-shortcut-context="task">
       <ChangesPanel
+        multiRepo={multiRepo}
         taskId="t1"
         agent="codex"
-        changes={changes}
+        changes={{ ...changes, conversation: { ...changeSet, files } }}
         prompts={{}}
         scope="conversation"
         threads={[]}
@@ -70,6 +71,49 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("ChangesPanel", () => {
+  it("totals nested folders and reveals the next file in tree order", () => {
+    const panel = renderPanel(false, [
+      file("/wt/a", "root.ts"),
+      file("/wt/a", "src/a.ts"),
+      { ...file("/wt/a", "src/lib/b.ts"), additions: 4, deletions: 2 },
+    ]);
+    const tree = within(within(panel).getByRole("navigation"));
+    const src = tree.getByTitle("src");
+    const lib = tree.getByTitle("src/lib");
+    expect(tree.queryByTitle("/wt/a")).toBeNull();
+    expect(src).toHaveTextContent("src+5 −3");
+    expect(lib).toHaveTextContent("lib+4 −2");
+    expect(selectedFile(panel)).toContain("b.ts");
+    fireEvent.click(tree.getByTitle("root.ts"));
+    fireEvent.click(lib);
+    fireEvent.click(src);
+    expect(src).toHaveAttribute("aria-expanded", "false");
+    expect(tree.queryByText("a.ts")).toBeNull();
+    fireEvent.keyDown(panel, { key: "k" });
+    expect(selectedFile(panel)).toContain("a.ts");
+    expect(tree.queryByText("b.ts")).toBeNull();
+    fireEvent.keyDown(panel, { key: "k" });
+    expect(selectedFile(panel)).toContain("b.ts");
+  });
+
+  it("keeps the repository root when only one member has changes", () => {
+    const panel = renderPanel(false, [file("/wt/a", "root.ts")], true);
+    const tree = within(within(panel).getByRole("navigation"));
+    expect(tree.getByTitle("/wt/a")).toHaveTextContent("a+1 −1");
+  });
+
+  it("collapses matching paths independently across repositories", () => {
+    const panel = renderPanel(false, [file("/wt/a", "src/x.ts"), file("/wt/b", "src/x.ts")]);
+    const tree = within(within(panel).getByRole("navigation"));
+    fireEvent.click(tree.getAllByTitle("src")[0]);
+    expect(tree.getByText("x.ts")).toBeInTheDocument();
+    fireEvent.click(tree.getByTitle("/wt/b"));
+    expect(tree.queryByText("x.ts")).toBeNull();
+    fireEvent.keyDown(panel, { key: "j" });
+    expect(tree.getByTitle("/wt/b")).toHaveAttribute("aria-expanded", "true");
+    expect(tree.getByTitle("src/x.ts")).toHaveAttribute("aria-current", "true");
+  });
+
   it("remembers the diff layout across panels", () => {
     const panel = renderPanel();
     expect(layoutButton(panel, "unified")).toHaveAttribute("aria-pressed", "true");

@@ -1988,7 +1988,7 @@ describe("ChatPane", () => {
 
     fireEvent.change(within(panel).getByLabelText("Changes scope"), { target: { value: "0" } });
     const files = within(panel).getByRole("navigation", { name: "Changed files" });
-    expect(files).toHaveTextContent("a+1 −1Mx.ts src+1 −1b+2 −0My.rb+2 −0");
+    expect(files).toHaveTextContent("a+1 −1src+1 −1Mx.ts+1 −1b+2 −0My.rb+2 −0");
     fireEvent.click(within(files).getByRole("button", { name: /y\.rb/ }));
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith(
