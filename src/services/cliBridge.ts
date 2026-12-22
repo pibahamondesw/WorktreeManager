@@ -669,14 +669,16 @@ export async function dispatchCliBridge(
           result = task;
           break;
         }
-        const git: Record<string, GitStatus | null> = {};
-        for (const member of task.members) {
-          git[member.repoId] = await invoke<GitStatus>("git_worktree_status", {
-            repoPath: member.localPath,
-            worktreePath: member.path,
-          }).catch(() => null);
-        }
-        result = { ...task, git };
+        const statuses = await Promise.all(
+          task.members.map(async (member) => [
+            member.repoId,
+            await invoke<GitStatus>("git_worktree_status", {
+              repoPath: member.localPath,
+              worktreePath: member.path,
+            }).catch(() => null),
+          ])
+        );
+        result = { ...task, git: Object.fromEntries(statuses) as Record<string, GitStatus | null> };
         break;
       }
       case "task.link-issue":

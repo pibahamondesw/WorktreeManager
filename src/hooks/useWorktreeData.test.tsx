@@ -255,3 +255,63 @@ it("does not let an older full refresh overwrite a newer event-driven status", a
   });
   expect(result.current.gitStatuses["/wt/a"]).toEqual(after);
 });
+
+it("fetches only new worktrees when the tasks change, and all of them periodically", async () => {
+  const member = {
+    repoId: "r1",
+    repoName: "repo",
+    localPath: "/repo",
+    path: "/wt/a",
+    branchName: "feat",
+  };
+  const first = { ...task, linearIssueId: undefined, members: [member] };
+  const second = { ...first, id: "t2", members: [{ ...member, path: "/wt/b" }] };
+  const requested = () =>
+    vi
+      .mocked(invoke)
+      .mock.calls.filter(([command]) => command === "git_worktree_status_batch")
+      .map(([, args]) => (args as { worktreePaths: string[] }).worktreePaths);
+  const { rerender } = renderHook(({ current }) => useWorktreeData(current, workspace), {
+    initialProps: { current: [first] },
+  });
+  await settle();
+  await act(() => vi.advanceTimersByTimeAsync(10 * 60 * 1000));
+  rerender({ current: [{ ...first, pinOrder: 0 }] });
+  await settle();
+  expect(requested()).toEqual([["/wt/a"]]);
+  rerender({ current: [first, second] });
+  await settle();
+  expect(requested()).toEqual([["/wt/a"], ["/wt/b"]]);
+  await act(() => vi.advanceTimersByTimeAsync(6 * 60 * 1000));
+  expect(requested()).toEqual([["/wt/a"], ["/wt/b"], ["/wt/a", "/wt/b"]]);
+});
+
+it("is not ready until the first load ends, even if the tasks change meanwhile", async () => {
+  const member = {
+    repoId: "r1",
+    repoName: "repo",
+    localPath: "/repo",
+    path: "/wt/a",
+    branchName: "feat",
+  };
+  const first = { ...task, linearIssueId: undefined, members: [member] };
+  let finish!: (statuses: Record<string, never>) => void;
+  vi.mocked(invoke).mockImplementation((command) =>
+    command === "git_worktree_status_batch"
+      ? new Promise((done) => {
+          finish = done;
+        })
+      : Promise.resolve({})
+  );
+  const onReady = vi.fn();
+  const { rerender } = renderHook(({ current }) => useWorktreeData(current, workspace, onReady), {
+    initialProps: { current: [first] },
+  });
+  await settle();
+  rerender({ current: [{ ...first, pinOrder: 0 }] });
+  await settle();
+  expect(onReady).not.toHaveBeenCalled();
+  await act(async () => finish({}));
+  await settle();
+  expect(onReady).toHaveBeenCalledWith("w1");
+});

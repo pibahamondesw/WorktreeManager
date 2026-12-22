@@ -57,6 +57,33 @@ describe("cli bridge contract", () => {
     expect(await call("toString")).toMatchObject({ ok: false });
   });
 
+  it("reports the Git status of each repository, null for one that cannot be read", async () => {
+    const member = (repoId: string) => ({
+      repoId,
+      repoName: repoId,
+      localPath: `/repos/${repoId}`,
+      path: `/wt/${repoId}`,
+      branchName: "b",
+    });
+    state.tasks = [
+      {
+        id: "t1",
+        workspaceId: "w1",
+        branchName: "b",
+        createdAt: "2026-12-22",
+        members: [member("api"), member("web")],
+      },
+    ];
+    const clean = { ahead: 0, behind: 0, dirty: false, last_commit_epoch: 1 };
+    invokeCommand.mockImplementation(async (_command, args) => {
+      if ((args as { repoPath: string }).repoPath === "/repos/web") throw new Error("gone");
+      return clean;
+    });
+    const response = await call("task.get", { id: "t1", git: true });
+    invokeCommand.mockImplementation(() => Promise.resolve(undefined));
+    expect(response).toMatchObject({ ok: true, data: { git: { api: clean, web: null } } });
+  });
+
   it("creates and edits workspace configuration while preserving IDs and credentials", async () => {
     const response = await call("workspace.create", {
       input: { repos: [{ localPath: "/repos/web" }] },

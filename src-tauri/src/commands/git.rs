@@ -1,10 +1,14 @@
+use super::process::OwnedProcess;
 use serde::Serialize;
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Runtime};
 use tauri_plugin_store::StoreExt;
+use tokio::sync::Semaphore;
 
 static WORKTREE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
 
@@ -227,6 +231,39 @@ fn exclude_generated_files(worktree_path: &str) -> Result<(), String> {
     Ok(())
 }
 
+const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Runs a fetch without letting it ask for credentials, and stops it once `timeout` passes.
+fn run_fetch(command: &mut Command, timeout: Duration) -> Result<(), String> {
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut process = OwnedProcess::spawn(command)?;
+    let mut stderr = process.child_mut().stderr.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.read_to_end(&mut bytes);
+        bytes
+    });
+    let deadline = Instant::now() + timeout;
+    let code = loop {
+        if let Some(code) = process.poll()? {
+            break code;
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("no answer after {}s", timeout.as_secs()));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    if code == Some(0) {
+        return Ok(());
+    }
+    let errors = reader.join().unwrap_or_default();
+    Err(first_line(&String::from_utf8_lossy(&errors)))
+}
+
 const PREFERENCES_STORE: &str = "store.json";
 const CLONE_CHECKOUTS_KEY: &str = "cloneCheckouts";
 
@@ -346,14 +383,11 @@ fn worktree_add_blocking(
     // 1. Fetch latest from origin so the new branch starts from up-to-date main. Best-effort:
     //    when origin is unreachable (offline, GitHub down, expired credentials) we branch from
     //    the local repo instead of refusing to create the worktree.
-    let fetch_error = match git_command()
-        .args(["-C", &repo_path, "fetch", "origin"])
-        .output()
-    {
-        Ok(fetch) if fetch.status.success() => None,
-        Ok(fetch) => Some(first_line(&String::from_utf8_lossy(&fetch.stderr))),
-        Err(e) => Some(e.to_string()),
-    };
+    let fetch_error = run_fetch(
+        git_command().args(["-C", &repo_path, "fetch", "origin"]),
+        FETCH_TIMEOUT,
+    )
+    .err();
 
     // 2. Detect default branch (main/master/etc.)
     let default_branch = detect_default_branch(&repo_path);
@@ -682,7 +716,7 @@ fn compute_worktree_status(worktree_path: &str, upstream: &str) -> WorktreeStatu
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn git_worktree_status(
     worktree_path: String,
     repo_path: String,
@@ -697,18 +731,39 @@ pub async fn git_worktree_status_batch(
     worktree_paths: Vec<String>,
     repo_path: String,
 ) -> Result<HashMap<String, WorktreeStatus>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let default_branch = detect_default_branch(&repo_path);
-        let upstream = format!("origin/{}", default_branch);
-
-        let mut result = HashMap::new();
-        for path in &worktree_paths {
-            result.insert(path.clone(), compute_worktree_status(path, &upstream));
-        }
-        result
+    let upstream = tauri::async_runtime::spawn_blocking(move || {
+        format!("origin/{}", detect_default_branch(&repo_path))
     })
     .await
-    .map_err(|e| format!("Task failed: {}", e))
+    .map_err(|e| format!("Task failed: {}", e))?;
+    let pending: Vec<_> = worktree_paths
+        .into_iter()
+        .map(|path| tauri::async_runtime::spawn(worktree_status_in_turn(path, upstream.clone())))
+        .collect();
+    let mut statuses = HashMap::new();
+    for status in pending {
+        let (path, status) = status
+            .await
+            .and_then(|status| status)
+            .map_err(|e| format!("Task failed: {}", e))?;
+        statuses.insert(path, status);
+    }
+    Ok(statuses)
+}
+
+/// Shared by every repository, so a workspace with many of them does not multiply the processes.
+static STATUS_TURNS: Semaphore = Semaphore::const_new(4);
+
+async fn worktree_status_in_turn(
+    path: String,
+    upstream: String,
+) -> tauri::Result<(String, WorktreeStatus)> {
+    let _turn = STATUS_TURNS.acquire().await;
+    tauri::async_runtime::spawn_blocking(move || {
+        let status = compute_worktree_status(&path, &upstream);
+        (path, status)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -736,7 +791,7 @@ pub async fn git_remote_url(repo_path: String) -> Result<String, String> {
     .map_err(|e| format!("Task failed: {}", e))?
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn git_worktree_list(repo_path: String) -> Result<Vec<WorktreeInfo>, String> {
     let output = git_command()
         .args(["-C", &repo_path, "worktree", "list", "--porcelain"])
@@ -844,7 +899,7 @@ fn git_user_slug_internal(repo_path: &str) -> String {
         .unwrap_or_else(|| "local".to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn git_user_slug(repo_path: String) -> Result<String, String> {
     Ok(git_user_slug_internal(&repo_path))
 }
@@ -1024,6 +1079,67 @@ mod tests {
             resolve_manual_worktree_blocking(root, base, "feature".into(), vec![first.path])
                 .unwrap();
         assert_eq!(owned.branch_name, format!("{}-2", first.branch_name));
+    }
+
+    #[test]
+    fn a_fetch_that_never_answers_is_stopped() {
+        let started = Instant::now();
+        let error = run_fetch(
+            Command::new("/bin/sleep").arg("600"),
+            Duration::from_millis(50),
+        );
+        assert_eq!(error, Err("no answer after 0s".into()));
+        assert!(started.elapsed() < Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_failed_fetch_reports_its_first_error_line() {
+        let script = "echo 'fatal: no remote' >&2; echo more >&2; exit 1";
+        let error = run_fetch(
+            Command::new("/bin/sh").args(["-c", script]),
+            Duration::from_secs(60),
+        );
+        assert_eq!(error, Err("fatal: no remote".into()));
+    }
+
+    #[test]
+    fn a_new_worktree_starts_from_the_fetched_default_branch() {
+        let origin = TestRepo::new();
+        let repo = TestRepo::new();
+        repo.git(&["remote", "add", "origin", origin.0.to_str().unwrap()]);
+        let path = repo.0.join("worktrees").join("feature");
+        let added = worktree_add_blocking(
+            repo.0.to_string_lossy().into_owned(),
+            path.to_string_lossy().into_owned(),
+            "feature".into(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(added.warning, None);
+        assert!(added.from_default_branch);
+        assert!(path.join(".git").exists());
+    }
+
+    #[test]
+    fn a_status_batch_reports_every_worktree() {
+        let repo = TestRepo::new();
+        let root = repo.0.to_string_lossy().into_owned();
+        let paths: Vec<String> = (0..6)
+            .map(|index| {
+                let path = repo.0.join(format!("linked-{index}"));
+                let path = path.to_string_lossy().into_owned();
+                repo.git(&["worktree", "add", "-b", &format!("b{index}"), &path]);
+                path
+            })
+            .collect();
+        std::fs::write(Path::new(&paths[4]).join("new"), "x").unwrap();
+        let statuses =
+            tauri::async_runtime::block_on(git_worktree_status_batch(paths.clone(), root)).unwrap();
+        assert_eq!(statuses.len(), paths.len());
+        for (index, path) in paths.iter().enumerate() {
+            assert_eq!(statuses[path].dirty, index == 4, "{path}");
+        }
     }
 
     #[test]

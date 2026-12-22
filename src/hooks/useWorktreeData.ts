@@ -24,6 +24,14 @@ export function mergeGitStatuses(
   return changed.length === 0 ? prev : { ...prev, ...Object.fromEntries(changed) };
 }
 
+interface GitStatusLoad {
+  workspaceId?: string;
+  paths: ReadonlySet<string>;
+  done: Promise<unknown>;
+}
+
+const NO_GIT_STATUS_LOAD: GitStatusLoad = { paths: new Set(), done: Promise.resolve() };
+
 export function useWorktreeData(
   tasks: Task[],
   workspace: Workspace | undefined,
@@ -36,6 +44,7 @@ export function useWorktreeData(
   const workspaces = useMemo(() => (workspace ? [workspace] : []), [workspace]);
   const requestCount = useRef(0);
   const latestRequestByPath = useRef(new Map<string, number>());
+  const initialLoad = useRef<GitStatusLoad>(NO_GIT_STATUS_LOAD);
 
   const worktreePathsKey = useMemo(
     () =>
@@ -84,6 +93,19 @@ export function useWorktreeData(
     [tasks, workspace]
   );
 
+  /** Fetches the worktrees not requested since the workspace was shown; other changes to the tasks need none. */
+  const loadMissingGitStatuses = useCallback(() => {
+    const previous =
+      initialLoad.current.workspaceId === workspace?.id ? initialLoad.current : NO_GIT_STATUS_LOAD;
+    const paths = new Set(tasks.flatMap((task) => task.members.map((member) => member.path)));
+    const missing = new Set([...paths].filter((path) => !previous.paths.has(path)));
+    const done = missing.size
+      ? Promise.all([previous.done, fetchGitStatuses(missing)])
+      : previous.done;
+    initialLoad.current = { workspaceId: workspace?.id, paths, done };
+    return done;
+  }, [tasks, workspace?.id, fetchGitStatuses]);
+
   const refreshGitStatuses = useCallback(() => {
     void fetchGitStatuses();
   }, [fetchGitStatuses]);
@@ -118,7 +140,7 @@ export function useWorktreeData(
     setRefreshing(true);
     void Promise.allSettled([
       workspace ? taskLinearStore.refreshWorkspace(workspace, tasks) : Promise.resolve(),
-      fetchGitStatuses(),
+      loadMissingGitStatuses(),
     ]).finally(() => {
       if (stale) return;
       setRefreshing(false);
@@ -127,7 +149,7 @@ export function useWorktreeData(
     return () => {
       stale = true;
     };
-  }, [tasks, workspace, fetchGitStatuses]);
+  }, [tasks, workspace, loadMissingGitStatuses]);
 
   return { linearInfo: taskLinearStore.info(workspace), gitStatuses, refreshing, handleRefresh };
 }
