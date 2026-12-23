@@ -35,6 +35,7 @@ BUILD_INPUTS = (
     "scripts/macos-changes.py",
     "scripts/rust-coverage.sh",
     "scripts/rust-coverage-report.py",
+    "scripts/rust-coverage-uncovered.py",
 )
 
 

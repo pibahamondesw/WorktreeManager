@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -29,6 +30,10 @@ beforeEach(() => {
   copyFileSync(
     resolve("scripts/rust-coverage-report.py"),
     join(directory, "scripts/rust-coverage-report.py")
+  );
+  copyFileSync(
+    resolve("scripts/rust-coverage-uncovered.py"),
+    join(directory, "scripts/rust-coverage-uncovered.py")
   );
   executable(
     "git",
@@ -96,6 +101,8 @@ process.exit(Number(process.env[tool === "menu" ? "MENU_EXIT" : "UNIT_EXIT"] || 
     "diff-cover",
     `const fs = require("node:fs");
 fs.appendFileSync(process.env.COVERAGE_LOG, JSON.stringify({tool: "diff-cover", args: process.argv.slice(2)}) + "\\n");
+const report = process.argv.find((arg) => arg.startsWith("json:")).slice("json:".length);
+fs.writeFileSync(report, JSON.stringify({src_stats: {"src-tauri/src/a.rs": {violation_lines: [4, 5]}}}));
 process.exit(Number(process.env.DIFF_EXIT || "0"));
 `
   );
@@ -113,6 +120,8 @@ function run(env: NodeJS.ProcessEnv = {}) {
       RUSTFLAGS: "",
       COVERAGE_BASE: "fixture-base",
       COVERAGE_LOG: join(directory, "calls.jsonl"),
+      GITHUB_ACTIONS: "",
+      GITHUB_STEP_SUMMARY: join(directory, "summary.md"),
       ...env,
     },
     encoding: "utf8",
@@ -212,6 +221,35 @@ describe("Rust coverage pipeline", () => {
 
   it("fails the diff coverage gate", () => {
     expect(run({ DIFF_EXIT: "1" }).status).toBe(1);
+  });
+
+  it.each([
+    ["Darwin", "macOS"],
+    ["Linux", "Linux"],
+  ])("annotates the uncovered lines of a %s job on GitHub", (platform, name) => {
+    writeFileSync(join(directory, "scripts/macos-changes.py"), "");
+    const result = run({ DIFF_EXIT: "1", GITHUB_ACTIONS: "true", TEST_PLATFORM: platform });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain(
+      `::error file=src-tauri/src/a.rs,line=4,endLine=5,title=Rust lines not covered on ${name}::`
+    );
+    expect(result.stdout).not.toContain("Tests also failed");
+    expect(readFileSync(join(directory, "summary.md"), "utf8")).toContain(
+      "- `src-tauri/src/a.rs`: 4-5"
+    );
+  });
+
+  it("keeps the test failure when coverage is also incomplete", () => {
+    const result = run({ DIFF_EXIT: "1", GITHUB_ACTIONS: "true", UNIT_EXIT: "7" });
+    expect(result.status).toBe(7);
+    expect(result.stdout).toContain("Tests also failed");
+  });
+
+  it("does not print GitHub annotations locally", () => {
+    const result = run({ DIFF_EXIT: "1" });
+    expect(result.status).toBe(1);
+    expect(result.stdout).not.toContain("::error");
+    expect(existsSync(join(directory, "summary.md"))).toBe(false);
   });
 
   it("includes untracked Rust source files in the current diff without staging them", () => {

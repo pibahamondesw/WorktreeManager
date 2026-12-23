@@ -81,9 +81,21 @@ $macos_changes
 EOF
 fi
 
+coverage_status=0
 diff-cover "$report_dir/diff-lcov.info" --compare-branch="${COVERAGE_BASE:-origin/main}" \
   --diff-file="$report_dir/changes.diff" \
   --include 'src-tauri/src/**' --exclude "$@" --fail-under=100 \
-  --format "json:$report_dir/diff-coverage.json"
+  --format "json:$report_dir/diff-coverage.json" || coverage_status=$?
 
-exit "$test_status"
+if [ "$coverage_status" -ne 0 ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
+  set --
+  if [ "$test_status" -ne 0 ]; then
+    set -- --tests-failed
+  fi
+  python3 scripts/rust-coverage-uncovered.py "$report_dir/diff-coverage.json" "$platform" "$@"
+fi
+
+if [ "$test_status" -ne 0 ]; then
+  exit "$test_status"
+fi
+exit "$coverage_status"

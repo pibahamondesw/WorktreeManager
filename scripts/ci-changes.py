@@ -28,6 +28,7 @@ RUST = (
     "scripts/apt-install.sh",
     "scripts/rust-coverage.sh",
     "scripts/rust-coverage-report.py",
+    "scripts/rust-coverage-uncovered.py",
     "scripts/coverage-requirements.txt",
     "scripts/macos-changes.py",
     "scripts/change_files.py",

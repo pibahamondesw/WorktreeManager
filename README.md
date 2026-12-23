@@ -207,6 +207,14 @@ The gate uses a combined diff from the base to the current working tree, includi
 
 On Linux this is the only CI job that runs the Rust tests. The required check **Rust (clippy, fmt, test)** passes only when it and **Rust lint (clippy, fmt)** pass.
 
+When the requirement is not met, each GitHub job annotates the uncovered ranges in the PR, named by platform, and lists them all in its summary. GitHub keeps ten errors per step, so the last annotation lists the ranges that don't fit. Read them without the log, using the job id from `gh pr checks`:
+
+```bash
+gh api "repos/{owner}/{repo}/check-runs/<job-id>/annotations" --jq '.[].message'
+```
+
+CircleCI has no annotations: its macOS job lists the uncovered lines at the end of the coverage step.
+
 CI publishes the `rust-coverage-macos` artifact for seven days and fails when the requirement is not met. Disable it by removing the coverage step of the `rust-macos` job from the [macOS workflow](.github/workflows/macos.yml).
 
 ## Releasing
