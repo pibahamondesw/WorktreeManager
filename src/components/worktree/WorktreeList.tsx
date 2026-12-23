@@ -1,13 +1,16 @@
 import { ProjectFilter } from "../ui/ProjectFilter";
+import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
+import { ListMotion } from "../ui/ListMotion";
 import { CollapsibleSectionHeader } from "../ui/CollapsibleSectionHeader";
 import { CollapsibleSection, TaskSection, taskSection } from "../../utils";
 import { useNow } from "../../hooks/useNow";
 import { useAutoShelve } from "../../hooks/useAutoShelve";
 import { useAutoDeleteFinished } from "../../hooks/useAutoDeleteFinished";
-import type { AutoShelveSettings } from "../../services/taskShelf";
+import { AutoShelveSettings, restoreTaskShelf } from "../../services/taskShelf";
+import { snoozeDateLabel } from "../../services/snooze";
 import { AUTO_DELETE_OPTIONS, AutoDeleteSettings } from "../../services/finishedCleanup";
-import { matchesProject } from "../../search/projects";
+import { matchesProject, NO_PROJECT, projectName } from "../../search/projects";
 import {
   ReactNode,
   SetStateAction,
@@ -18,6 +21,7 @@ import {
   useMemo,
   useRef,
 } from "react";
+import { useChangeCount } from "../../hooks/useChangeCount";
 import { useMouseReorder } from "../../hooks/useMouseReorder";
 import { LinearProvider } from "../../contexts/LinearContext";
 import { WorkspaceTasksContext } from "../../contexts/useWorkspaceTasks";
@@ -124,6 +128,7 @@ interface WorktreeListProps {
   onRequestNewTaskHandled?: () => void;
   /** Changes when another task is opened over the list's dialogs, which then close. */
   dialogDismissals?: number;
+  onShowShortcuts?: () => void;
 }
 
 /** Collapse the per-member git statuses of a task into one summary for its card. */
@@ -182,6 +187,22 @@ function ProgressiveRows<T>({ rows, children }: { rows: T[]; children: (row: T) 
 
 const SELECTED_CARD_SCROLL_ATTEMPTS = 60;
 
+/** Its box is not where it will end up while `ListMotion` moves its row. */
+const isMoving = (card: HTMLElement) =>
+  !!card.closest("[data-motion-row]")?.getAnimations?.().length;
+
+function SectionCount({ count }: { count: number }) {
+  const changes = useChangeCount(count);
+  return (
+    <span
+      key={changes}
+      className={`inline-block text-xs font-normal text-text-muted ${changes > 0 ? "motion-count" : ""}`}
+    >
+      {count}
+    </span>
+  );
+}
+
 function listedTasks(tasks: Task[], showAutomationTasks: boolean) {
   return showAutomationTasks ? tasks : tasks.filter((task) => !task.automationId);
 }
@@ -190,6 +211,14 @@ const COLLAPSIBLE_SECTIONS: { id: CollapsibleSection; label: string }[] = [
   { id: "snoozed", label: "Snoozed" },
   { id: "finished", label: "Finished" },
 ];
+
+function noTasksTitle(tasks: Task[], project: string) {
+  if (!project) return "No tasks to show";
+  if (project === NO_PROJECT) return "No tasks without a project";
+  return `No tasks in ${projectName(tasks, project) ?? "this project"}`;
+}
+
+const sectionRowKey = (section: CollapsibleSection) => `section:${section}`;
 
 const SNOOZE_REFRESH_MS = 60_000;
 
@@ -236,6 +265,7 @@ export function WorktreeList({
   dialogDismissals,
   autoShelve,
   autoDeleteFinished,
+  onShowShortcuts = () => undefined,
 }: WorktreeListProps) {
   const {
     create: onTaskCreated,
@@ -334,7 +364,7 @@ export function WorktreeList({
     (taskId: string) => setExits((current) => withExit(current, taskId, undefined)),
     []
   );
-  const { toast, showToast } = useEphemeralToast();
+  const { toast, showToast, showUndoToast } = useEphemeralToast();
   const { ring, ringTask, clearRing } = useRevealRing();
   const reorder = useMouseReorder((source, target) => {
     void onPinnedTasksReordered(source, target)
@@ -425,6 +455,10 @@ export function WorktreeList({
         if (attempts++ < SELECTED_CARD_SCROLL_ATTEMPTS) timer = setTimeout(focusSelectedCard, 32);
         return;
       }
+      if (isMoving(card) && attempts++ < SELECTED_CARD_SCROLL_ATTEMPTS) {
+        timer = setTimeout(focusSelectedCard, 32);
+        return;
+      }
       const delta = cardScrollDelta(
         container.getBoundingClientRect(),
         card.getBoundingClientRect()
@@ -499,11 +533,27 @@ export function WorktreeList({
     taskOpen: openTask !== null,
   });
 
+  const offerUndo = (task: Task, message: string) =>
+    showUndoToast(message, () => {
+      restoreTaskShelf(task, taskActions, Date.now()).catch((error) => showToast(String(error)));
+    });
+
+  const toggleShelved = async (task: Task) => {
+    const shelving = task.shelvedAt === undefined;
+    await onTaskShelved(task.id, shelving);
+    if (shelving) offerUndo(task, "Moved to Finished");
+  };
+
+  const snoozeTaskUntil = async (task: Task, until: string | null) => {
+    await onTaskSnoozed(task.id, until);
+    if (until !== null) offerUndo(task, `Snoozed until ${snoozeDateLabel(until)}`);
+  };
+
   const latest = useRef({
     deleteTask,
     onTaskPinned,
-    onTaskShelved,
-    onTaskSnoozed,
+    toggleShelved,
+    snoozeTaskUntil,
     onTaskAutoShelveChanged,
     onTaskRenamed,
     onPrReady,
@@ -515,8 +565,8 @@ export function WorktreeList({
     latest.current = {
       deleteTask,
       onTaskPinned,
-      onTaskShelved,
-      onTaskSnoozed,
+      toggleShelved,
+      snoozeTaskUntil,
       onTaskAutoShelveChanged,
       onTaskRenamed,
       onPrReady,
@@ -542,13 +592,13 @@ export function WorktreeList({
       },
       toggleShelved: (task) => {
         void latest.current
-          .onTaskShelved(task.id, task.shelvedAt === undefined)
+          .toggleShelved(task)
           .then(() => setSelectedTaskId(null))
           .catch((error) => latest.current.showToast(String(error)));
       },
       snooze: (task, until) => {
         void latest.current
-          .onTaskSnoozed(task.id, until)
+          .snoozeTaskUntil(task, until)
           .then(() => setSelectedTaskId(null))
           .catch((error) => latest.current.showToast(String(error)));
       },
@@ -608,6 +658,7 @@ export function WorktreeList({
     ) : (
       <div
         key={task.id}
+        data-motion-row={task.id}
         {...reorder.itemProps(
           task.id,
           task.pinOrder !== undefined && taskSection(task, now) === "active" && !exit
@@ -635,6 +686,16 @@ export function WorktreeList({
       </div>
     );
 
+  const sectionShown = (id: CollapsibleSection) => sectionCount(id) > 0 || rowsIn(id).length > 0;
+  const motionRows = [
+    ...rowsIn("active").map((row) => row.task.id),
+    ...COLLAPSIBLE_SECTIONS.filter(({ id }) => sectionShown(id)).flatMap(({ id }) => [
+      sectionRowKey(id),
+      ...rowsIn(id).map((row) => row.task.id),
+    ]),
+  ];
+  const listScope = [workspace.id, project, showAutomationTasks, ...expandedSections].join();
+
   const taskOpen = openTask !== null && openedTask !== null;
 
   return (
@@ -659,10 +720,7 @@ export function WorktreeList({
                   openTask.linearIssueId ? (title) => onTaskRenamed(openTask.id, title) : undefined
                 }
                 onRenameError={showToast}
-                onSnooze={async (until) => {
-                  await onTaskSnoozed(openTask.id, until);
-                  showToast("Task snoozed");
-                }}
+                onSnooze={(until) => snoozeTaskUntil(openTask, until)}
                 setupControls={setupControls}
               />
             </TaskEditorContext.Provider>
@@ -721,50 +779,76 @@ export function WorktreeList({
               allTasks.length > 0 ? (
                 <EmptyState
                   className="py-10"
-                  title={project ? "No tasks in this project" : "No tasks to show"}
+                  title={noTasksTitle(allTasks, project)}
+                  action={
+                    project ? (
+                      <Button
+                        variant="secondary"
+                        className="text-xs"
+                        onClick={() => changeProject("")}
+                      >
+                        Show all projects
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="secondary"
+                        className="text-xs"
+                        onClick={() => changeShowAutomationTasks(true)}
+                      >
+                        Show automation tasks
+                      </Button>
+                    )
+                  }
                 />
               ) : (
                 <WorktreeEmptyWorktrees onCreateFirst={() => setShowNew(true)} />
               )
             ) : (
-              <div key="tasks" className="grid gap-3 motion-rise">
+              <ListMotion
+                key="tasks"
+                rows={motionRows}
+                scope={listScope}
+                className="grid gap-3 motion-rise"
+              >
                 <ProgressiveRows rows={rowsIn("active")}>{renderRow}</ProgressiveRows>
                 {COLLAPSIBLE_SECTIONS.map(({ id, label }) => {
-                  const count = sectionCount(id);
-                  const sectionRows = rowsIn(id);
-                  if (count === 0 && sectionRows.length === 0) return null;
+                  if (!sectionShown(id)) return null;
                   const expanded = expandedSections.has(id);
                   return (
                     <section key={id} className="grid gap-3">
-                      <h3>
+                      <h3 data-motion-row={sectionRowKey(id)}>
                         <CollapsibleSectionHeader
                           expanded={expanded}
                           onToggle={() => toggleSection(id)}
                           controls={`${id}-tasks`}
                         >
                           {label}
-                          <span className="text-xs font-normal text-text-muted">{count}</span>
+                          <SectionCount key={listScope} count={sectionCount(id)} />
                         </CollapsibleSectionHeader>
                       </h3>
-                      <div id={`${id}-tasks`} hidden={!expanded} className="grid gap-3">
-                        <ProgressiveRows rows={sectionRows}>{renderRow}</ProgressiveRows>
+                      <div
+                        id={`${id}-tasks`}
+                        hidden={!expanded}
+                        className="grid gap-3 motion-disclose"
+                      >
+                        <ProgressiveRows rows={rowsIn(id)}>{renderRow}</ProgressiveRows>
                       </div>
                     </section>
                   );
                 })}
-              </div>
+              </ListMotion>
             )}
           </div>
 
-          <WorktreeListKeyboardHints showNotes={vault.enabled} />
+          <WorktreeListKeyboardHints onShowShortcuts={onShowShortcuts} />
         </div>
 
-        {toast && <WorktreeListToast message={toast} />}
+        {toast && <WorktreeListToast toast={toast} />}
 
         {snoozeTask && (
           <SnoozeTaskModal
             key={snoozeTask.id}
-            onSnooze={(until) => onTaskSnoozed(snoozeTask.id, until)}
+            onSnooze={(until) => snoozeTaskUntil(snoozeTask, until)}
             onClose={() => setSnoozeTaskId(null)}
           />
         )}

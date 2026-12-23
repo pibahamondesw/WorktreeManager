@@ -1,5 +1,6 @@
 import { ReactNode, useLayoutEffect, useRef } from "react";
 import { TrashIcon } from "../ui/Icons";
+import { canAnimate, EASE_ENTER, EASE_EXIT } from "../../motion";
 import { GenieGeometry, Point, genieQuads, rectToQuadMatrix, sliceCount } from "./genie";
 
 const GENIE_MS = 560;
@@ -8,12 +9,6 @@ const COLLAPSE_MS = 200;
 const MAX_SLICES = 60;
 const MIN_SLICE_WIDTH = 8;
 const NECK_INSET = 6;
-const EXIT_EASING = "cubic-bezier(0.4, 0, 1, 1)";
-const SETTLE_EASING = "cubic-bezier(0.16, 1, 0.3, 1)";
-
-function prefersReducedMotion() {
-  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-}
 
 interface Box {
   left: number;
@@ -114,15 +109,7 @@ export function DepartingCard({
     const layer = layerRef.current;
     const trash = trashRef.current;
     const target = card?.querySelector<HTMLElement>("[data-genie-target]");
-    if (
-      !row ||
-      !card ||
-      !layer ||
-      !trash ||
-      !target ||
-      typeof row.animate !== "function" ||
-      prefersReducedMotion()
-    ) {
+    if (!row || !card || !layer || !trash || !target || !canAnimate(row)) {
       onDeparted(taskId);
       return;
     }
@@ -146,14 +133,14 @@ export function DepartingCard({
           { scale: "1.25", opacity: 1, offset: 0.4 },
           { scale: "0.6", opacity: 0 },
         ],
-        { duration: GULP_MS, easing: EXIT_EASING, fill: "forwards" }
+        { duration: GULP_MS, easing: EASE_EXIT, fill: "forwards" }
       );
       const collapse = row.animate(
         [
           { height: `${row.offsetHeight}px`, marginBottom: "0px" },
           { height: "0px", marginBottom: `${-gap}px` },
         ],
-        { duration: COLLAPSE_MS, delay: GULP_MS / 2, easing: SETTLE_EASING, fill: "forwards" }
+        { duration: COLLAPSE_MS, delay: GULP_MS / 2, easing: EASE_ENTER, fill: "forwards" }
       );
       animations.push(gulp, collapse);
       collapse.onfinish = () => onDeparted(taskId);

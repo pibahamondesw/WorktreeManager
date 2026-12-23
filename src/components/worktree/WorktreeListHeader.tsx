@@ -11,6 +11,7 @@ import {
   ChevronRightIcon,
   RecentIcon,
 } from "../ui/Icons";
+import { tooltip } from "../ui/tooltip";
 import { ContextMenu, MenuPosition } from "../ui/ContextMenu";
 import { EditorApp } from "../../types";
 import { NavigationDirection, NavigationEntry } from "../../navigation/history";
@@ -97,7 +98,7 @@ export function WorktreeListHeader({
                 type="button"
                 onClick={onExpandSidebar}
                 className="w-6 h-6 flex items-center justify-center rounded-md text-text-muted hover:text-text-primary hover:bg-bg-hover transition-colors cursor-pointer"
-                title={`Expand sidebar (${shortcutLabel("app.sidebar")})`}
+                {...tooltip("Expand sidebar", shortcutLabel("app.sidebar"))}
               >
                 <SidebarIcon size={14} />
               </button>
@@ -110,7 +111,8 @@ export function WorktreeListHeader({
           )}
           <div className="flex items-center gap-0.5">
             <HistoryButton
-              title={`Previous location (${shortcutLabel("app.history.back")})`}
+              title="Previous location"
+              shortcut={shortcutLabel("app.history.back")}
               disabled={!canGoBack}
               onClick={onGoBack}
               onContextMenu={openHistoryMenu(-1, "Previous locations")}
@@ -118,7 +120,8 @@ export function WorktreeListHeader({
               <ChevronLeftIcon size={14} />
             </HistoryButton>
             <HistoryButton
-              title={`Next location (${shortcutLabel("app.history.forward")})`}
+              title="Next location"
+              shortcut={shortcutLabel("app.history.forward")}
               disabled={!canGoForward}
               onClick={onGoForward}
               onContextMenu={openHistoryMenu(1, "Next locations")}
@@ -126,7 +129,8 @@ export function WorktreeListHeader({
               <ChevronRightIcon size={14} />
             </HistoryButton>
             <HistoryButton
-              title={`Recently viewed (${shortcutLabel("app.history.recent")})`}
+              title="Recently viewed"
+              shortcut={shortcutLabel("app.history.recent")}
               onClick={onOpenRecentlyViewed}
             >
               <RecentIcon size={14} />
@@ -141,7 +145,7 @@ export function WorktreeListHeader({
             type="button"
             onClick={onOpenSearch}
             className="w-6 h-6 flex items-center justify-center rounded-md text-text-muted hover:text-text-primary hover:bg-bg-hover transition-colors cursor-pointer"
-            title={`Search tasks and commands (${shortcutLabel("app.search")} — ${shortcutLabel("app.search.workspace")} for this workspace)`}
+            {...tooltip("Search tasks and commands", shortcutLabel("app.search"))}
           >
             <SearchIcon />
           </button>
@@ -153,7 +157,7 @@ export function WorktreeListHeader({
             type="button"
             onClick={onRefresh}
             className="w-8 h-8 flex items-center justify-center rounded-lg text-text-muted hover:text-text-primary hover:bg-bg-hover transition-colors cursor-pointer"
-            title={`Refresh tasks (${shortcutLabel("list.refresh")})`}
+            {...tooltip("Refresh tasks", shortcutLabel("list.refresh"))}
           >
             <RefreshIcon className={refreshing ? "motion-spin-steps" : ""} />
           </button>
@@ -185,12 +189,14 @@ export function WorktreeListHeader({
 
 function HistoryButton({
   title,
+  shortcut,
   disabled,
   onContextMenu,
   onClick,
   children,
 }: {
   title: string;
+  shortcut: string;
   disabled?: boolean;
   onContextMenu?: (event: MouseEvent) => void;
   onClick: () => void;
@@ -202,8 +208,7 @@ function HistoryButton({
       onClick={onClick}
       onContextMenu={onContextMenu}
       disabled={disabled}
-      aria-label={title}
-      title={title}
+      {...tooltip(title, shortcut)}
       className="w-6 h-6 flex items-center justify-center rounded-md text-text-muted hover:text-text-primary hover:bg-bg-hover transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-default disabled:hover:text-text-muted disabled:hover:bg-transparent"
     >
       {children}

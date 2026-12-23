@@ -313,13 +313,13 @@ it("toggles the pin without opening the task and exposes its saved state", () =>
   const onOpen = vi.fn();
   const props = { task, workspace, vault, onDelete: vi.fn(), repoSlugs: {}, onTogglePin, onOpen };
   const view = render(<Card {...props} />);
-  fireEvent.click(screen.getByTitle("Pin task"));
+  fireEvent.click(screen.getByLabelText("Pin task"));
   expect(onTogglePin).toHaveBeenCalledOnce();
   expect(onOpen).not.toHaveBeenCalled();
   view.rerender(<Card {...props} task={{ ...task, pinOrder: 0 }} />);
-  expect(screen.getByTitle("Unpin task")).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByLabelText("Unpin task")).toHaveAttribute("aria-pressed", "true");
   expect(screen.getByTitle("Drag to reorder pinned tasks")).toBeInTheDocument();
-  fireEvent.click(screen.getByTitle("Unpin task"));
+  fireEvent.click(screen.getByLabelText("Unpin task"));
   expect(onTogglePin).toHaveBeenCalledTimes(2);
 });
 
@@ -346,6 +346,7 @@ it("reports clipboard failures without showing a success toast", async () => {
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   try {
     const onToast = vi.fn();
+    const onOpenError = vi.fn();
     render(
       <Card
         task={task}
@@ -353,12 +354,14 @@ it("reports clipboard failures without showing a success toast", async () => {
         vault={vault}
         onDelete={vi.fn()}
         onToast={onToast}
+        onOpenError={onOpenError}
         repoSlugs={{}}
       />
     );
-    fireEvent.click(screen.getByTitle("Copy branch name"));
-    await waitFor(() => expect(onToast).toHaveBeenCalledWith("Could not copy to clipboard"));
-    expect(onToast).not.toHaveBeenCalledWith("Branch name copied");
+    fireEvent.click(screen.getByLabelText("Copy branch name"));
+    await waitFor(() => expect(onOpenError).toHaveBeenCalledWith("Could not copy to clipboard"));
+    expect(onToast).not.toHaveBeenCalled();
+    expect(screen.queryByText("Copied")).not.toBeInTheDocument();
   } finally {
     if (previous) Object.defineProperty(navigator, "clipboard", previous);
     else Reflect.deleteProperty(navigator, "clipboard");
@@ -481,7 +484,7 @@ it("keeps the deletion progress and its failure when the card remounts", async (
   fireEvent.click(screen.getByRole("button", { name: "Delete" }));
   first.unmount();
   render(<Card {...props} />);
-  expect(screen.getByTitle(/^Delete task/)).toBeDisabled();
+  expect(screen.getByLabelText("Delete task")).toBeDisabled();
   reject(new OperationError("delete_failed", "Worktrees could not be removed."));
   expect(await screen.findByText("Worktrees could not be removed.")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -673,7 +676,7 @@ describe("WorktreeCard quick actions", () => {
     { item: "Open task note", url: "obsidian://open?path=/vault/WOR-190.md" },
   ])("runs $item from the menu and closes it", async ({ item, clipboard, url, toast }) => {
     const { onOpen, onToast } = renderCard();
-    fireEvent.click(screen.getByTitle("More actions"));
+    fireEvent.click(screen.getByLabelText("More actions"));
     fireEvent.click(screen.getByText(item));
 
     expect(screen.queryByText(item)).not.toBeInTheDocument();
@@ -684,17 +687,25 @@ describe("WorktreeCard quick actions", () => {
     expect(onOpen).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { control: "Open Linear issue", url: "https://linear.app/acme/issue/WOR-190" },
-    { control: "Copy Linear ID", clipboard: "WOR-190", toast: "Linear ID copied" },
-    { control: "Copy branch name", clipboard: "feat/x", toast: "Branch name copied" },
-  ])("runs $control without opening the task", async ({ control, clipboard, url, toast }) => {
-    const { onOpen, onToast } = renderCard();
-    fireEvent.click(screen.getByTitle(control));
+  it("opens the Linear issue without opening the task", async () => {
+    const { onOpen } = renderCard();
+    fireEvent.click(screen.getByTitle("Open Linear issue"));
+    await waitFor(() =>
+      expect(openUrl).toHaveBeenCalledWith("https://linear.app/acme/issue/WOR-190")
+    );
+    expect(onOpen).not.toHaveBeenCalled();
+  });
 
-    if (clipboard) await waitFor(() => expect(writeText).toHaveBeenCalledWith(clipboard));
-    if (url) await waitFor(() => expect(openUrl).toHaveBeenCalledWith(url));
-    if (toast) expect(onToast).toHaveBeenCalledWith(toast);
+  it.each([
+    { control: "Copy Linear ID", clipboard: "WOR-190" },
+    { control: "Copy branch name", clipboard: "feat/x" },
+  ])("confirms $control in its icon, without a toast", async ({ control, clipboard }) => {
+    const { onOpen, onToast } = renderCard();
+    fireEvent.click(screen.getByLabelText(control));
+
+    expect(await screen.findByText("Copied")).toBeInTheDocument();
+    expect(writeText).toHaveBeenCalledWith(clipboard);
+    expect(onToast).not.toHaveBeenCalled();
     expect(onOpen).not.toHaveBeenCalled();
   });
 });
@@ -744,7 +755,7 @@ describe("WorktreeCard Finished menu entry", () => {
         onToggleShelved={onToggleShelved}
       />
     );
-    fireEvent.click(screen.getByTitle("More actions"));
+    fireEvent.click(screen.getByLabelText("More actions"));
     fireEvent.click(screen.getByText(item));
     expect(onToggleShelved).toHaveBeenCalledOnce();
     expect(screen.queryByText(item)).not.toBeInTheDocument();
@@ -770,7 +781,7 @@ describe("WorktreeCard snooze", () => {
         {...props}
       />
     );
-    fireEvent.click(screen.getByTitle("More actions"));
+    fireEvent.click(screen.getByLabelText("More actions"));
     return { onSnooze, onPickSnoozeDate };
   }
 
@@ -822,7 +833,7 @@ describe("WorktreeCard automatic moves", () => {
         onToggleAutoShelve={onToggleAutoShelve}
       />
     );
-    fireEvent.click(screen.getByTitle("More actions"));
+    fireEvent.click(screen.getByLabelText("More actions"));
     fireEvent.click(screen.getByText(item));
     expect(onToggleAutoShelve).toHaveBeenCalledOnce();
     expect(screen.queryByText(item)).not.toBeInTheDocument();

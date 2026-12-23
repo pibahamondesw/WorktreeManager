@@ -5,6 +5,7 @@ import {
   AutoShelveSignals,
   autoShelveReason,
   autoShelveSignals,
+  restoreTaskShelf,
   TaskSignalSources,
 } from "./taskShelf";
 import { githubPrStatus } from "./github";
@@ -37,9 +38,12 @@ function reason(signals: AutoShelveSignals, task: Partial<Task> = {}, settings =
 afterEach(() => vi.mocked(githubPrStatus).mockReset());
 
 describe("autoShelveReason", () => {
-  it.each(["completed", "canceled", "duplicate"])("moves a task whose Linear issue is %s", (type) => {
-    expect(reason({ linearStateType: type, lastCommitAt: RECENT })).toBe("linear");
-  });
+  it.each(["completed", "canceled", "duplicate"])(
+    "moves a task whose Linear issue is %s",
+    (type) => {
+      expect(reason({ linearStateType: type, lastCommitAt: RECENT })).toBe("linear");
+    }
+  );
 
   it("keeps a task whose Linear issue is still in progress", () => {
     expect(reason({ linearStateType: "started", lastCommitAt: RECENT })).toBeNull();
@@ -143,5 +147,52 @@ describe("autoShelveSignals", () => {
   it("leaves the last commit unknown until every member reports git status", () => {
     const signals = autoShelveSignals(TASK, sources({ gitStatuses: { "/wt/api": status(100) } }));
     expect(signals.lastCommitAt).toBeUndefined();
+  });
+});
+
+describe("restoreTaskShelf", () => {
+  const restore = async (task: Partial<Task>) => {
+    const calls: unknown[][] = [];
+    const record =
+      (name: string) =>
+      async (...args: unknown[]) =>
+        void calls.push([name, ...args]);
+    await restoreTaskShelf(
+      { ...TASK, ...task },
+      {
+        setShelved: record("setShelved"),
+        snooze: record("snooze"),
+        setAutoShelve: record("setAutoShelve"),
+      },
+      NOW
+    );
+    return calls;
+  };
+  const LATER = new Date(NOW + DAY).toISOString();
+
+  it("puts an active task back among the active ones", async () => {
+    expect(await restore({})).toEqual([
+      ["snooze", "t1", null],
+      ["setShelved", "t1", false],
+      ["setAutoShelve", "t1", true],
+    ]);
+  });
+
+  it("snoozes again a task that was snoozed", async () => {
+    expect(await restore({ snoozedUntil: LATER })).toContainEqual(["snooze", "t1", LATER]);
+  });
+
+  it("puts a finished task back in Finished", async () => {
+    expect(await restore({ shelvedAt: "2026-02-01T00:00:00.000Z" })).toContainEqual([
+      "setShelved",
+      "t1",
+      true,
+    ]);
+  });
+
+  it("keeps automatic moves off when they were", async () => {
+    expect((await restore({ autoShelve: false })).map(([name]) => name)).not.toContain(
+      "setAutoShelve"
+    );
   });
 });

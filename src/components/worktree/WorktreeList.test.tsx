@@ -130,6 +130,7 @@ function fixture({
   const onTaskAutoShelveChanged = vi.fn().mockResolvedValue(undefined);
   const onShelveTasks = vi.fn().mockResolvedValue(undefined);
   const onPinnedTasksReordered = vi.fn().mockResolvedValue(undefined);
+  const onShowShortcuts = vi.fn();
   const listProps = (tasks: Task[], workspaceId = "w1", dialogDismissals = 0) => (
     <WorktreeList
       tasks={tasks}
@@ -175,6 +176,7 @@ function fixture({
       agentActivities={agentActivities}
       agentSessions={agentSessions}
       dialogDismissals={dialogDismissals}
+      onShowShortcuts={onShowShortcuts}
     />
   );
   const view = render(listProps(tasks));
@@ -191,6 +193,7 @@ function fixture({
     setTasks,
     switchWorkspace,
     dismissDialogs,
+    onShowShortcuts,
   };
 }
 
@@ -215,7 +218,7 @@ it("saves a snooze for the open task and confirms it in the chat view", async ()
   fireEvent.click(screen.getByRole("button", { name: "Snooze from chat" }));
 
   expect(onTaskSnoozed).toHaveBeenCalledExactlyOnceWith("second", LATER);
-  expect(await screen.findByText("Task snoozed")).toBeVisible();
+  expect(await screen.findByText(/^Snoozed until /)).toBeVisible();
   expect(screen.getByRole("button", { name: "Back" })).toBeVisible();
 });
 
@@ -441,11 +444,42 @@ it("filters cards and keyboard targets by project and restores all tasks", () =>
 });
 
 it("keeps shortcut help visible when the workspace has no tasks", () => {
-  const { setTasks } = fixture();
+  const { setTasks, onShowShortcuts } = fixture();
   setTasks([]);
   expect(screen.getByText("No active tasks")).toBeInTheDocument();
   expect(screen.getByText(/palette/)).toBeInTheDocument();
-  expect(screen.getByText(/history/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "All shortcuts" }));
+  expect(onShowShortcuts).toHaveBeenCalledOnce();
+});
+
+it("offers to undo moving a task to Finished", async () => {
+  const { onTaskShelved, onTaskSnoozed, onTaskAutoShelveChanged } = fixture();
+  fireEvent.click(screen.getByText("shelve first"));
+  expect(await screen.findByText("Moved to Finished")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+
+  await waitFor(() => expect(onTaskAutoShelveChanged).toHaveBeenCalledWith("first", true));
+  expect(onTaskShelved.mock.calls).toEqual([
+    ["first", true],
+    ["first", false],
+  ]);
+  expect(onTaskSnoozed).toHaveBeenCalledWith("first", null);
+  expect(screen.queryByText("Moved to Finished")).not.toBeInTheDocument();
+});
+
+it("reports an undo that fails", async () => {
+  const { onTaskSnoozed } = fixture();
+  fireEvent.click(screen.getByText("snooze first"));
+  onTaskSnoozed.mockRejectedValueOnce("Could not save");
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  expect(await screen.findByText("Could not save")).toBeVisible();
+});
+
+it("offers to show automation tasks when they are all the workspace has", async () => {
+  vi.mocked(loadShowAutomationTasks).mockResolvedValue(false);
+  fixture({ tasks: [{ ...TASKS[0], automationId: "pr-babysitter" }] });
+  fireEvent.click(await screen.findByRole("button", { name: "Show automation tasks" }));
+  expect(screen.getByText("first")).toBeInTheDocument();
 });
 
 const AUTOMATION_TASKS = TASKS.map((task, index) =>
