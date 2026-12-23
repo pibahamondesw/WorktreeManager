@@ -142,7 +142,7 @@ jobs:
         run: cargo fmt --all --manifest-path src-tauri/Cargo.toml -- --check
 
   rust-macos:
-    name: Rust (macOS, clippy, coverage)
+    name: Rust (macOS on GitHub)
     needs: changes
     if: needs.changes.outputs.macos == 'true'
     runs-on: macos-15
@@ -205,6 +205,32 @@ jobs:
           path: coverage/rust/macos/
           if-no-files-found: error
           retention-days: 7
+
+  # The ruleset requires this check by name. When GitHub has no macOS runner, macos-fallback.yml
+  # starts the same checks on CircleCI (.circleci/config.yml) and this check accepts their result.
+  rust-macos-required:
+    name: Rust (macOS, clippy, coverage)
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    permissions:
+      actions: read # follow the macOS job
+      checks: read # read why it ended
+      contents: read
+      statuses: read # read CircleCI's result
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Wait for GitHub's or CircleCI's macOS result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node scripts/macos-required.mjs
 
   # Rust tests don't compile on Windows yet, so this job lints the app code and checks that a
   # build boots: the CLI answers only once the webview has loaded and registered its bridge.

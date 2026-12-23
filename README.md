@@ -168,7 +168,11 @@ A release PR, one that changes the version in [tauri.conf.json](src-tauri/tauri.
 
 ### macOS check
 
-**Rust (macOS, clippy, coverage)** runs Clippy on every macOS target, the instrumented unit tests and the native menu test, which exercises WebKit key routing, editor focus and embedded lifecycle cleanup. Only main saves its cache, so the nightly run also keeps it alive. Reproduce the native tests on macOS with:
+**Rust (macOS on GitHub)** runs Clippy on every macOS target, the instrumented unit tests and the native menu test, which exercises WebKit key routing, editor focus and embedded lifecycle cleanup. Only main saves its cache, so the nightly run also keeps it alive.
+
+The required check, **Rust (macOS, clippy, coverage)**, passes when that job passes. GitHub has few macOS runners: when a PR's job waits 5 minutes for one, the [macOS fallback](.github/workflows/macos-fallback.yml) adds the `run-ci` label, which runs the same checks on [CircleCI](.circleci/config.yml), and the required check also accepts CircleCI passing on the same commit. A failure on either side fails it. Fork PRs don't use the fallback. Adding the label by hand runs CircleCI on any PR. After a CircleCI failure that wasn't the code's, remove and re-add the label, then rerun the failed check.
+
+Reproduce the native tests on macOS with:
 
 ```bash
 CARGO_TARGET_DIR="$HOME/.cache/worktreemanager-target" cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- commands::login_shell::tests:: commands::agent_notifications::tests:: commands::embedded:: menu::tests::

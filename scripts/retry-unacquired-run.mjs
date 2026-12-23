@@ -9,8 +9,10 @@ import { execFileSync } from "node:child_process";
 
 const MAX_ATTEMPTS = 3;
 const PASSING = new Set(["success", "skipped", "neutral"]);
-// It fails whenever a job it waits for does, so those jobs tell why.
-const REQUIRED_CHECK = "Rust (clippy, fmt, test)";
+// They fail whenever a job they wait for does, so those jobs tell why.
+const REQUIRED_MACOS_CHECK = "Rust (macOS, clippy, coverage)";
+const REQUIRED_CHECKS = new Set(["Rust (clippy, fmt, test)", REQUIRED_MACOS_CHECK]);
+const GITHUB_MACOS_JOB = "Rust (macOS on GitHub)";
 const NOT_ACQUIRED = /^The job was not acquired by Runner/;
 
 const { GITHUB_REPOSITORY: repository, RUN_ID: runId } = process.env;
@@ -44,13 +46,20 @@ function isReplaced(run) {
   return runs[0]?.id !== run.id;
 }
 
+/** Once CircleCI passed the macOS checks, GitHub's macOS job no longer needs a runner. */
+function needsRetry(job, jobs) {
+  if (PASSING.has(job.conclusion) || REQUIRED_CHECKS.has(job.name)) return false;
+  return !(
+    job.name === GITHUB_MACOS_JOB &&
+    jobs.some(({ name, conclusion }) => name === REQUIRED_MACOS_CHECK && conclusion === "success")
+  );
+}
+
 function reasonNotToRetry(run) {
   if (run.conclusion !== "failure") return `it ended as ${run.conclusion}`;
   if (run.run_attempt >= MAX_ATTEMPTS) return `it already ran ${run.run_attempt} times`;
   const { jobs } = get(`actions/runs/${run.id}/jobs`, { per_page: 100 });
-  const unsuccessful = jobs.filter(
-    (job) => !PASSING.has(job.conclusion) && job.name !== REQUIRED_CHECK
-  );
+  const unsuccessful = jobs.filter((job) => needsRetry(job, jobs));
   const failed = unsuccessful.find((job) => !lackedRunner(job));
   if (failed) return `"${failed.name}" did not fail for lack of a runner`;
   if (unsuccessful.length === 0) return "none of its jobs failed";

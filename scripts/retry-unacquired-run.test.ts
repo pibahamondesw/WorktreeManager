@@ -22,6 +22,9 @@ const skipped = { id: 2, name: "Docs", conclusion: "skipped" };
 const noRunner = { id: 3, name: "macOS", conclusion: "cancelled" };
 const broken = { id: 4, name: "Tests", conclusion: "failure" };
 const requiredCheck = { id: 5, name: "Rust (clippy, fmt, test)", conclusion: "failure" };
+const macosNoRunner = { id: 6, name: "Rust (macOS on GitHub)", conclusion: "cancelled" };
+const macosCheck = { id: 8, name: "Rust (macOS, clippy, coverage)", conclusion: "failure" };
+const macosRunnerMissing = { [macosNoRunner.id]: [NOT_ACQUIRED] };
 
 let directory: string;
 beforeEach(() => {
@@ -84,6 +87,18 @@ it("reruns the failed jobs when they only lacked a runner", () => {
 
 it("reruns them when the required check failed only because of them", () => {
   expect(retry({ jobs: [noRunner, requiredCheck] }).rerun).not.toBe("");
+});
+
+it("reruns them when the required macOS check failed only because CircleCI did not start", () => {
+  const jobs = [macosNoRunner, macosCheck];
+  expect(retry({ jobs, annotations: macosRunnerMissing }).rerun).not.toBe("");
+});
+
+it("leaves a macOS job without a runner alone when CircleCI passed the required check", () => {
+  const jobs = [macosNoRunner, { ...macosCheck, conclusion: "success" }];
+  const { output, rerun } = retry({ jobs, annotations: macosRunnerMissing });
+  expect(output).toContain("none of its jobs failed");
+  expect(rerun).toBe("");
 });
 
 it("reruns a CI run on main even when a newer commit has its own", () => {

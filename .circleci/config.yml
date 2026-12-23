@@ -1,5 +1,5 @@
-# Runs the checks of the "Rust (macOS, clippy, coverage)" job in ci.yml when the "run-ci" label is
-# added to a PR. It holds no secrets and must stay in sync with that job.
+# Runs the checks of the "Rust (macOS on GitHub)" job in ci.yml when the "run-ci" label is added to
+# a PR, by hand or by macos-fallback.yml. It holds no secrets and must stay in sync with that job.
 version: 2.1
 
 jobs:

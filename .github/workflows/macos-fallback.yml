@@ -1,0 +1,36 @@
+name: macOS fallback on CircleCI
+
+# GitHub has few macOS runners. When a PR's macOS job waits too long for one, CircleCI runs the
+# same checks and the required check accepts either result.
+on:
+  # It runs main's copy of this workflow and script, never the code of the run it inspects.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [CI]
+    types: [requested]
+
+permissions: {}
+
+jobs:
+  fallback:
+    name: Start CircleCI when macOS has no runner
+    # Fork PRs keep waiting for GitHub: their code must not spend this repository's CircleCI credits.
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read # watch the macOS job
+      contents: read
+      pull-requests: write # add the label CircleCI starts on
+      statuses: read # see whether CircleCI already checked the commit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Start CircleCI when the macOS job waits too long
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: node scripts/macos-fallback.mjs
