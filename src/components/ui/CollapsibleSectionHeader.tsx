@@ -1,4 +1,5 @@
 import { ReactNode } from "react";
+import { ChevronRightIcon } from "./Icons";
 
 export function CollapsibleSectionHeader({
   expanded,
@@ -18,13 +19,16 @@ export function CollapsibleSectionHeader({
       type="button"
       aria-expanded={expanded}
       aria-controls={controls}
-      className="w-full flex items-center gap-2 py-2 text-left text-sm font-semibold text-text-primary cursor-pointer focus-visible:outline-accent"
+      className="w-full flex items-center gap-2 py-2 text-left text-sm font-semibold text-text-primary cursor-pointer"
       disabled={disabled}
       onClick={onToggle}
     >
-      <span aria-hidden="true" className="text-text-muted">
-        {expanded ? "▾" : "▸"}
-      </span>
+      <ChevronRightIcon
+        size={12}
+        className={`text-text-muted transition-transform duration-[160ms] motion-reduce:transition-none ${
+          expanded ? "rotate-90" : ""
+        }`}
+      />
       {children}
     </button>
   );

@@ -1,3 +1,5 @@
+import { useRef } from "react";
+import { useSlidingIndicator } from "../../hooks/useSlidingIndicator";
 import { AgentView, TaskSurface } from "../../types";
 
 interface AgentSurfaceSwitcherProps {
@@ -13,10 +15,17 @@ const VIEWS: { id: AgentView; label: string }[] = [
 
 /** Switches the open task's agent between its chat and terminal surfaces. */
 export function AgentSurfaceSwitcher({ surface, disabled, onChange }: AgentSurfaceSwitcherProps) {
+  const groupRef = useRef<HTMLDivElement>(null);
+  useSlidingIndicator(groupRef, surface.kind);
   if (surface.kind !== "chat" && surface.kind !== "terminal") return null;
   const { kind: current, agent } = surface;
   return (
-    <div role="group" aria-label="View" className="mr-3 flex rounded-md border border-border p-0.5">
+    <div
+      ref={groupRef}
+      role="group"
+      aria-label="View"
+      className="mr-3 flex rounded-md border border-border p-0.5"
+    >
       {VIEWS.map((view) => (
         <button
           key={view.id}
@@ -24,13 +33,18 @@ export function AgentSurfaceSwitcher({ surface, disabled, onChange }: AgentSurfa
           aria-pressed={view.id === current}
           disabled={disabled}
           onClick={() => view.id !== current && onChange({ kind: view.id, agent })}
-          className={`h-5 px-2 rounded text-[0.6875rem] cursor-pointer transition-colors disabled:cursor-wait ${
-            view.id === current
-              ? "bg-bg-tertiary text-text-primary"
-              : "text-text-muted hover:text-text-primary"
+          className={`relative h-5 px-2 rounded text-[0.6875rem] cursor-pointer transition-colors disabled:cursor-wait ${
+            view.id === current ? "text-text-primary" : "text-text-muted hover:text-text-primary"
           }`}
         >
-          {view.label}
+          {view.id === current && (
+            <span
+              data-active-indicator
+              aria-hidden="true"
+              className="absolute inset-0 rounded bg-bg-tertiary"
+            />
+          )}
+          <span className="relative">{view.label}</span>
         </button>
       ))}
     </div>

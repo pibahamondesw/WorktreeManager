@@ -28,7 +28,7 @@ export function Button({
 }: ButtonProps) {
   return (
     <button
-      className={`inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors cursor-pointer ${variants[variant]} ${className}`}
+      className={`inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-[color,background-color,border-color,scale] duration-100 enabled:active:scale-[0.97] motion-reduce:active:scale-100 cursor-pointer ${variants[variant]} ${className}`}
       disabled={disabled || loading}
       {...props}
     >

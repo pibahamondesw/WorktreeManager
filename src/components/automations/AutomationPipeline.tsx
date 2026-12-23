@@ -341,7 +341,7 @@ function StepNode({ step, progress, open, focusable, onOpen, onKeyDown }: StepNo
       onClick={onOpen}
       onKeyDown={onKeyDown}
       style={{ width: NODE_WIDTH, height: NODE_HEIGHT }}
-      className={`flex items-center gap-3 rounded-lg border px-3 text-left cursor-pointer transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+      className={`flex items-center gap-3 rounded-lg border px-3 text-left cursor-pointer transition-colors ${
         open ? "bg-bg-hover" : "bg-bg-tertiary hover:bg-bg-hover"
       } ${progress?.current ? "border-accent" : "border-border"} ${
         state === "not_started" ? "border-dashed" : ""

@@ -134,7 +134,7 @@ export function Calendar({
               aria-pressed={selected}
               disabled={day < min}
               onClick={() => select(day)}
-              className={`h-8 rounded-md text-sm tabular-nums transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-accent ${dayClassName(
+              className={`h-8 rounded-md text-sm tabular-nums transition-colors cursor-pointer ${dayClassName(
                 { selected, inMonth: sameMonth(day, visibleMonth), today: sameDay(day, today) }
               )}`}
             >

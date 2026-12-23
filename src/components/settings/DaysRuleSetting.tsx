@@ -1,4 +1,5 @@
 import { ReactNode, useState } from "react";
+import { Switch } from "../ui/Switch";
 
 function parseDays(value: string) {
   const days = Number(value);
@@ -35,12 +36,9 @@ export function DaysRuleSetting({
     <div className="px-6 pt-4 space-y-1">
       <div className="flex items-center gap-2 text-sm text-text-primary">
         <label className="flex items-center gap-2 cursor-pointer">
-          <input
-            type="checkbox"
+          <Switch
             checked={enabled}
-            onChange={(event) =>
-              onChange(event.target.checked ? (parseDays(draft) ?? defaultDays) : null)
-            }
+            onChange={(on) => onChange(on ? (parseDays(draft) ?? defaultDays) : null)}
           />
           {label}
         </label>

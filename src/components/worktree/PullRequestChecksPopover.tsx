@@ -4,6 +4,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { fetchGithubPrChecks } from "../../services/github";
 import { GithubPrCheck, PullRequestInfo } from "../../types";
 import { CheckIcon, CloseIcon, SpinnerIcon } from "../ui/Icons";
+import { Popover } from "../ui/Popover";
 
 type ChecksLoad =
   | { status: "loading" }
@@ -157,13 +158,13 @@ export function PullRequestChecksPopover({
           event.stopPropagation();
           toggle();
         }}
-        className="pointer-events-auto inline-flex cursor-pointer rounded-md hover:opacity-80 focus-visible:outline-2 focus-visible:outline-accent"
+        className="pointer-events-auto inline-flex cursor-pointer rounded-md hover:opacity-80"
       >
         {children}
       </button>
       {position &&
         createPortal(
-          <div
+          <Popover
             ref={popoverRef}
             id={popoverId}
             role="dialog"
@@ -174,7 +175,9 @@ export function PullRequestChecksPopover({
             onKeyDown={handleKeyDown}
             onBlur={closeWhenFocusLeaves}
             style={position}
-            className="fixed z-50 overflow-y-auto rounded-lg focus:outline-none border border-border bg-bg-secondary p-1 text-xs shadow-xl"
+            className={`fixed overflow-y-auto focus:outline-none p-1 text-xs ${
+              "bottom" in position ? "origin-bottom-left" : "origin-top-left"
+            }`}
           >
             {load.status === "loading" && (
               <div className="flex items-center gap-2 px-2 py-1.5 text-text-muted">
@@ -218,7 +221,7 @@ export function PullRequestChecksPopover({
                   </div>
                 );
               })}
-          </div>,
+          </Popover>,
           document.body
         )}
     </>

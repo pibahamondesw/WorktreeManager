@@ -24,7 +24,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function renderSettings() {
+function renderSettings(initial: { section?: SettingsSection; revealShortcuts?: boolean } = {}) {
   const onThemeChange = vi.fn();
   const onVaultChange = vi.fn();
   const onAlertsChange = vi.fn();
@@ -36,11 +36,13 @@ function renderSettings() {
   const onRecheck = vi.fn();
   const onClose = vi.fn();
   function Harness() {
-    const [section, setSection] = useState<SettingsSection | null>("theme");
+    const [section, setSection] = useState<SettingsSection | null>(initial.section ?? "theme");
     const [alerts, setAlerts] = useState(DEFAULT_AGENT_ALERTS);
     return (
       <SettingsModal
         section={section}
+        revealShortcuts={initial.revealShortcuts}
+        shortcutOperations={{ updateShortcut: vi.fn(), resetShortcuts: vi.fn() }}
         onSectionChange={setSection}
         onClose={() => {
           onClose();
@@ -95,6 +97,19 @@ function renderSettings() {
 }
 
 describe("SettingsModal", () => {
+  it("goes straight to the shortcuts when asked to reveal them", () => {
+    const scrolled: Element[] = [];
+    Element.prototype.scrollIntoView = function () {
+      scrolled.push(this);
+    };
+    try {
+      renderSettings({ section: "preferences", revealShortcuts: true });
+      expect(scrolled[0]).toHaveTextContent(/shortcuts/i);
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    }
+  });
+
   it("shows one panel at a time and preserves the existing theme and dependency actions", () => {
     const { onThemeChange, onRecheck } = renderSettings();
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
@@ -171,7 +186,7 @@ describe("SettingsModal", () => {
     const { onKeepRunningInBackgroundChange } = renderSettings();
     vi.mocked(invoke).mockResolvedValue(null);
     fireEvent.click(screen.getByRole("tab", { name: "Agent alerts" }));
-    const toggle = screen.getByRole("checkbox", { name: "Keep running in the background" });
+    const toggle = screen.getByRole("switch", { name: "Keep running in the background" });
     expect(toggle).toBeChecked();
     fireEvent.click(toggle);
     expect(onKeepRunningInBackgroundChange).toHaveBeenCalledWith(false);
@@ -185,7 +200,7 @@ describe("SettingsModal", () => {
       .mockResolvedValueOnce(undefined);
     renderSettings();
     fireEvent.click(screen.getByRole("tab", { name: "Agent alerts" }));
-    const [notify] = screen.getAllByRole("checkbox", { name: "Notify" });
+    const [notify] = screen.getAllByRole("switch", { name: "Notify" });
     fireEvent.click(notify);
     expect(invoke).not.toHaveBeenCalledWith("agent_test_notification", undefined);
     fireEvent.click(notify);
@@ -216,7 +231,7 @@ describe("SettingsModal", () => {
     const { onCompactIdleChatsChange } = renderSettings();
     vi.mocked(invoke).mockResolvedValue(null);
     fireEvent.click(screen.getByRole("tab", { name: "Agent alerts" }));
-    const toggle = screen.getByRole("checkbox", {
+    const toggle = screen.getByRole("switch", {
       name: "Compact idle Claude chats before the cache expires",
     });
     expect(toggle).toBeChecked();
@@ -227,7 +242,7 @@ describe("SettingsModal", () => {
   it("turns off creating worktrees from cached checkouts", () => {
     const { onCloneCheckoutsChange } = renderSettings();
     fireEvent.click(screen.getByRole("tab", { name: "Preferences" }));
-    const toggle = screen.getByRole("checkbox", {
+    const toggle = screen.getByRole("switch", {
       name: "Create worktrees from cached checkouts",
     });
     expect(toggle).toBeChecked();
@@ -282,14 +297,14 @@ it("saves which tool calls every chat shows from preferences", () => {
 it("turns off moving inactive tasks to Finished from preferences", () => {
   const { onAutoShelveInactiveDaysChange } = renderSettings();
   fireEvent.click(screen.getByRole("tab", { name: "Preferences" }));
-  fireEvent.click(screen.getByRole("checkbox", { name: /Move tasks inactive for/ }));
+  fireEvent.click(screen.getByRole("switch", { name: /Move tasks inactive for/ }));
   expect(onAutoShelveInactiveDaysChange).toHaveBeenCalledWith(null);
 });
 
 it("turns on deleting tasks long in Finished from preferences", () => {
   const { onAutoDeleteFinishedDaysChange } = renderSettings();
   fireEvent.click(screen.getByRole("tab", { name: "Preferences" }));
-  fireEvent.click(screen.getByRole("checkbox", { name: /Delete tasks in Finished for/ }));
+  fireEvent.click(screen.getByRole("switch", { name: /Delete tasks in Finished for/ }));
   expect(onAutoDeleteFinishedDaysChange).toHaveBeenCalledWith(30);
 });
 

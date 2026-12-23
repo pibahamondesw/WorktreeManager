@@ -61,7 +61,7 @@ function SentImage({
       type="button"
       aria-label={`Preview ${name}`}
       onClick={() => onOpen(loaded.url)}
-      className="block rounded-md cursor-zoom-in focus-visible:outline focus-visible:outline-accent"
+      className="block rounded-md cursor-zoom-in"
     >
       <img src={loaded.url} alt={name} className={`${THUMBNAIL_CLASS} object-cover`} />
     </button>

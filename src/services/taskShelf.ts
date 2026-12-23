@@ -95,3 +95,23 @@ function lastCommitAt(task: Task, gitStatuses: Record<string, GitStatus>): numbe
   if (statuses.length === 0 || statuses.some((status) => !status)) return undefined;
   return Math.max(...statuses.map((status) => status.last_commit_epoch * 1000));
 }
+
+interface ShelfActions {
+  setShelved: (id: string, shelved: boolean) => Promise<void>;
+  snooze: (id: string, until: string | null) => Promise<void>;
+  setAutoShelve: (id: string, enabled: boolean) => Promise<void>;
+}
+
+/**
+ * Puts a task back in the section it was in when `task` was read. Leaving Finished turns off
+ * moving the task there automatically, so that is restored too.
+ */
+export async function restoreTaskShelf(task: Task, actions: ShelfActions, now: number) {
+  if (task.shelvedAt !== undefined) await actions.setShelved(task.id, true);
+  else if (isTaskSnoozed(task, now)) await actions.snooze(task.id, task.snoozedUntil!);
+  else {
+    await actions.snooze(task.id, null);
+    await actions.setShelved(task.id, false);
+  }
+  if (task.autoShelve !== false) await actions.setAutoShelve(task.id, true);
+}

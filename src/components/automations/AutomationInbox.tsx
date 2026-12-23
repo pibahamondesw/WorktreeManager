@@ -209,7 +209,7 @@ function InboxRow({
           onClick={onOpen}
           onKeyDown={onKeyDown}
           aria-label={`${item.read ? "" : "Unread: "}${item.title}`}
-          className="flex-1 min-w-0 flex items-start gap-3 px-3 py-2 rounded-lg text-left cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="flex-1 min-w-0 flex items-start gap-3 px-3 py-2 rounded-lg text-left cursor-pointer"
         >
           <span
             aria-hidden="true"

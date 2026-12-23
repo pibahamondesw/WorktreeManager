@@ -56,20 +56,20 @@ it("places the project filter immediately to the left of the editor picker", () 
 describe("WorktreeListHeader sidebar toggle", () => {
   it("hides the expand button while the sidebar is visible", () => {
     renderHeader(false);
-    expect(screen.queryByTitle("Expand sidebar ([)")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Expand sidebar")).not.toBeInTheDocument();
   });
 
   it("expands the sidebar when the button is clicked", () => {
     const { onExpandSidebar } = renderHeader(true);
-    fireEvent.click(screen.getByTitle("Expand sidebar ([)"));
+    fireEvent.click(screen.getByLabelText("Expand sidebar"));
     expect(onExpandSidebar).toHaveBeenCalledOnce();
   });
 
   it("places a separator between the expand button and history controls", () => {
     renderHeader(true);
-    const expandButton = screen.getByTitle("Expand sidebar ([)");
+    const expandButton = screen.getByLabelText("Expand sidebar");
     const separator = screen.getByRole("separator");
-    const backButton = screen.getByTitle("Previous location (⌘←)");
+    const backButton = screen.getByLabelText("Previous location");
 
     expect(expandButton.compareDocumentPosition(separator)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(separator.compareDocumentPosition(backButton)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
@@ -79,21 +79,21 @@ describe("WorktreeListHeader sidebar toggle", () => {
 describe("WorktreeListHeader history controls", () => {
   it("disables both buttons when there is nowhere to go", () => {
     renderHeader(false);
-    expect(screen.getByTitle("Previous location (⌘←)")).toBeDisabled();
-    expect(screen.getByTitle("Next location (⌘→)")).toBeDisabled();
+    expect(screen.getByLabelText("Previous location")).toBeDisabled();
+    expect(screen.getByLabelText("Next location")).toBeDisabled();
   });
 
   it("navigates when a direction is available", () => {
     const { onGoBack, onGoForward } = renderHeader(false, { canGoBack: true, canGoForward: true });
-    fireEvent.click(screen.getByTitle("Previous location (⌘←)"));
-    fireEvent.click(screen.getByTitle("Next location (⌘→)"));
+    fireEvent.click(screen.getByLabelText("Previous location"));
+    fireEvent.click(screen.getByLabelText("Next location"));
     expect(onGoBack).toHaveBeenCalledOnce();
     expect(onGoForward).toHaveBeenCalledOnce();
   });
 
   it("opens recently viewed even when there is nowhere to go", () => {
     const { onOpenRecentlyViewed } = renderHeader(false);
-    fireEvent.click(screen.getByRole("button", { name: "Recently viewed (⌘Y)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Recently viewed" }));
     expect(onOpenRecentlyViewed).toHaveBeenCalledOnce();
   });
 
@@ -112,10 +112,10 @@ describe("WorktreeListHeader history controls", () => {
       locationsToward
     );
 
-    fireEvent.contextMenu(screen.getByTitle("Next location (⌘→)"));
+    fireEvent.contextMenu(screen.getByLabelText("Next location"));
     expect(screen.getByRole("menu", { name: "Next locations" })).toHaveTextContent("ABC-2 Later");
 
-    fireEvent.contextMenu(screen.getByTitle("Previous location (⌘←)"));
+    fireEvent.contextMenu(screen.getByLabelText("Previous location"));
     const menu = screen.getByRole("menu", { name: "Previous locations" });
     expect([...menu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(
       ["ABC-1 Fix login", "Payments"]
@@ -127,7 +127,7 @@ describe("WorktreeListHeader history controls", () => {
 
   it("opens no menu when there is nowhere to go", () => {
     renderHeader(false);
-    fireEvent.contextMenu(screen.getByTitle("Previous location (⌘←)"));
+    fireEvent.contextMenu(screen.getByLabelText("Previous location"));
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 });

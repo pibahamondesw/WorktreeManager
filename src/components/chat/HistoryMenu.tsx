@@ -2,6 +2,7 @@ import { KeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState } fr
 import { createPortal } from "react-dom";
 import { HistoryAction } from "../../services/chat";
 import { RewindIcon } from "../ui/Icons";
+import { Popover } from "../ui/Popover";
 
 interface HistoryMenuProps {
   disabled?: boolean;
@@ -30,13 +31,10 @@ export function HistoryMenu({ disabled, canRewind, onPick }: HistoryMenuProps) {
 
   useLayoutEffect(() => {
     if (!open) return;
-    const bottom = menuRef.current?.getBoundingClientRect().bottom ?? 0;
-    if (bottom > window.innerHeight - 8) {
-      setPosition(
-        (current) =>
-          current && { ...current, top: Math.max(8, current.top - bottom + window.innerHeight - 8) }
-      );
-    }
+    const lowestTop = window.innerHeight - 8 - (menuRef.current?.offsetHeight ?? 0);
+    setPosition(
+      (current) => current && { ...current, top: Math.max(8, Math.min(current.top, lowestTop)) }
+    );
   }, [open]);
 
   useEffect(() => {
@@ -126,14 +124,14 @@ export function HistoryMenu({ disabled, canRewind, onPick }: HistoryMenuProps) {
             toggle();
           }
         }}
-        className={`absolute -top-2 -right-2 flex size-7 items-center justify-center rounded-full border border-border bg-bg-primary text-text-muted hover:text-text-primary hover:bg-bg-hover focus-visible:outline-2 focus-visible:outline-accent transition-opacity cursor-pointer disabled:cursor-default disabled:text-text-muted ${open ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"}`}
+        className={`absolute -top-2 -right-2 flex size-7 items-center justify-center rounded-full border border-border bg-bg-primary text-text-muted hover:text-text-primary hover:bg-bg-hover transition-opacity cursor-pointer disabled:cursor-default disabled:text-text-muted ${open ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"}`}
       >
         <RewindIcon />
       </button>
       {open &&
         position &&
         createPortal(
-          <div
+          <Popover
             ref={menuRef}
             id={menuId}
             role="menu"
@@ -141,7 +139,7 @@ export function HistoryMenu({ disabled, canRewind, onPick }: HistoryMenuProps) {
             aria-label="Message history"
             onKeyDown={navigate}
             style={position}
-            className="fixed z-50 max-h-[calc(100vh-1rem)] overflow-y-auto rounded-lg border border-border bg-bg-secondary p-1 shadow-xl"
+            className="fixed origin-top-right max-h-[calc(100vh-1rem)] overflow-y-auto p-1"
           >
             {ACTIONS.map((action) => (
               <button
@@ -164,7 +162,7 @@ export function HistoryMenu({ disabled, canRewind, onPick }: HistoryMenuProps) {
                 {action.label}
               </button>
             ))}
-          </div>,
+          </Popover>,
           document.body
         )}
     </>

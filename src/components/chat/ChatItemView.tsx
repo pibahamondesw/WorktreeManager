@@ -1,3 +1,4 @@
+import { useChangeCount } from "../../hooks/useChangeCount";
 import { lazy, memo, ReactElement, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Markdown, { defaultUrlTransform, Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -216,7 +217,7 @@ function SubagentCard({ item, steps }: { item: ChatItem; steps?: SubagentSteps }
         />
       </button>
       {open && (
-        <div className="px-3 pb-2 flex flex-col gap-2">
+        <div className="motion-disclose px-3 pb-2 flex flex-col gap-2">
           {item.detail && (
             <pre className="font-mono text-text-secondary whitespace-pre-wrap select-text max-h-40 overflow-y-auto p-2 rounded-md bg-bg-secondary">
               {item.detail}
@@ -312,7 +313,7 @@ function SubagentLaunchCard({ item, launch }: { item: ChatItem; launch: Subagent
         )}
       </div>
       {open && (
-        <div className="px-3 pb-2 flex flex-col gap-2">
+        <div className="motion-disclose px-3 pb-2 flex flex-col gap-2">
           {command && (
             <pre className="font-mono text-text-secondary whitespace-pre-wrap select-text max-h-40 overflow-y-auto p-2 rounded-md bg-bg-secondary">
               {command}
@@ -364,7 +365,7 @@ function Activity({ item }: { item: ChatItem }) {
         )}
       </button>
       {open && (
-        <div className="px-3 pb-2 flex flex-col gap-2">
+        <div className="motion-disclose px-3 pb-2 flex flex-col gap-2">
           {item.title && item.text && (
             <pre className="font-mono text-text-secondary whitespace-pre-wrap select-text">
               {item.text}
@@ -406,6 +407,7 @@ function ActivityOutput({ item, onShowFull }: { item: ChatItem; onShowFull: () =
 /** A command the user ran from the composer; its agent reads it with their next message. */
 function ShellRow({ item, onStop }: { item: ChatItem; onStop?: (itemId: string) => void }) {
   const [open, setOpen] = useState(true);
+  const toggles = useChangeCount(open);
   const [full, setFull] = useState(false);
   useExpandedDetail(item.id, open ? (full ? "full" : "tail") : null);
   const running = item.status === "inProgress";
@@ -453,7 +455,7 @@ function ShellRow({ item, onStop }: { item: ChatItem; onStop?: (itemId: string) 
         )}
       </div>
       {open && hasOutput && (
-        <div className="px-3 pb-2 flex flex-col gap-2">
+        <div className={`px-3 pb-2 flex flex-col gap-2 ${toggles > 0 ? "motion-disclose" : ""}`}>
           <ActivityOutput item={item} onShowFull={() => setFull(true)} />
         </div>
       )}
@@ -533,7 +535,7 @@ function Reasoning({ item }: { item: ChatItem }) {
         />
       </button>
       {open && (
-        <p className="border-l border-border pl-3 text-xs italic text-text-muted whitespace-pre-wrap select-text">
+        <p className="motion-disclose border-l border-border pl-3 text-xs italic text-text-muted whitespace-pre-wrap select-text">
           {item.text}
         </p>
       )}
@@ -599,7 +601,7 @@ function WorkGroupView({
         />
       </button>
       {open && (
-        <div className="flex flex-col gap-2 border-l border-border pl-3">
+        <div className="motion-disclose flex flex-col gap-2 border-l border-border pl-3">
           {steps.map((item) => (
             <ChatItemView key={item.id} item={item} />
           ))}

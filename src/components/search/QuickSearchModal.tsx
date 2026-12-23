@@ -12,6 +12,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { SearchIcon } from "../ui/Icons";
 import { Kbd } from "../ui/Kbd";
 import { useEphemeralToast } from "../../hooks/useEphemeralToast";
+import { leaveOverlay } from "../../motion";
 import { WorktreeListToast } from "../worktree/WorktreeListToast";
 import { OpenTaskOptions } from "../../hooks/useOpenTask";
 import { useAgentCatalog } from "../../hooks/useAgentCatalog";
@@ -348,6 +349,7 @@ export function QuickSearchModal({
 
   return (
     <div
+      ref={leaveOverlay}
       role="dialog"
       aria-label="Search tasks"
       data-shortcut-context="palette"
@@ -438,7 +440,7 @@ export function QuickSearchModal({
         </div>
       </div>
 
-      {toast && <WorktreeListToast message={toast} />}
+      {toast && <WorktreeListToast toast={toast} />}
     </div>
   );
 }

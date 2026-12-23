@@ -21,3 +21,7 @@ export function snoozeInstant(value: string, now: number): string | null {
   const until = parseSnooze(value, now);
   return until && until.getTime() > now ? until.toISOString() : null;
 }
+
+export function snoozeDateLabel(until: string) {
+  return new Date(until).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}

@@ -233,7 +233,7 @@ describe("unified settings", () => {
     const view = render(<App />);
     fireEvent.click(view.getByRole("button", { name: "Settings" }));
     fireEvent.click(view.getByRole("tab", { name: "Agent alerts" }));
-    fireEvent.click(view.getAllByRole("checkbox")[0]);
+    fireEvent.click(view.getAllByRole("switch")[0]);
     expect(mocks.updateAlerts).toHaveBeenCalledOnce();
   });
 

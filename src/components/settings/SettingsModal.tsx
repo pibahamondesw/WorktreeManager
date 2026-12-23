@@ -11,6 +11,7 @@ import { IS_WINDOWS } from "../../platform";
 import type { Operations } from "../../services/operations";
 import { useEffect, useRef } from "react";
 import { Modal } from "../ui/Modal";
+import { Switch } from "../ui/Switch";
 import {
   BellIcon,
   BotIcon,
@@ -60,6 +61,8 @@ interface SettingsModalProps {
   section: SettingsSection | null;
   onSectionChange: (section: SettingsSection) => void;
   onClose: () => void;
+  /** Opens Preferences at its keyboard shortcuts. */
+  revealShortcuts?: boolean;
   themeId: string;
   onThemeChange: (id: string) => void;
   customColors: Record<string, string> | null;
@@ -92,14 +95,16 @@ interface SettingsModalProps {
 }
 
 export function SettingsModal(props: SettingsModalProps) {
-  const { section, onSectionChange, onClose } = props;
+  const { section, onSectionChange, onClose, revealShortcuts } = props;
   const contentRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const shortcutsRef = useRef<HTMLHeadingElement>(null);
   const open = section !== null;
 
   useEffect(() => {
     if (panelRef.current) panelRef.current.scrollTop = 0;
-  }, [section]);
+    if (revealShortcuts) shortcutsRef.current?.scrollIntoView();
+  }, [section, revealShortcuts]);
 
   useEffect(() => {
     if (!open) return;
@@ -141,7 +146,7 @@ export function SettingsModal(props: SettingsModalProps) {
                   onSectionChange(SECTIONS[next].id);
                   document.getElementById(`settings-tab-${SECTIONS[next].id}`)?.focus();
                 }}
-                className={`w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs text-left transition-colors cursor-pointer focus-visible:outline-accent ${section === id ? "bg-bg-active text-text-primary" : "text-text-secondary hover:bg-bg-hover hover:text-text-primary"}`}
+                className={`w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs text-left transition-colors cursor-pointer ${section === id ? "bg-bg-active text-text-primary" : "text-text-secondary hover:bg-bg-hover hover:text-text-primary"}`}
               >
                 <Icon size={14} />
                 {label}
@@ -194,7 +199,10 @@ export function SettingsModal(props: SettingsModalProps) {
                     <ToolVisibilitySettings />
                     {props.shortcutOperations && (
                       <>
-                        <h4 className="px-6 pt-6 text-xs font-semibold text-text-primary">
+                        <h4
+                          ref={shortcutsRef}
+                          className="px-6 pt-6 text-xs font-semibold text-text-primary"
+                        >
                           Keyboard shortcuts
                         </h4>
                         <KeyboardShortcutsSettings
@@ -290,7 +298,7 @@ function BackgroundSetting({
   return (
     <div className="px-6 pb-6 space-y-1">
       <label className="flex items-center gap-2 text-sm text-text-primary cursor-pointer">
-        <input type="checkbox" checked={keepRunning} onChange={(e) => onChange(e.target.checked)} />
+        <Switch checked={keepRunning} onChange={onChange} />
         Keep running in the background
       </label>
       <p className="text-xs text-text-muted">
@@ -312,7 +320,7 @@ function CloneCheckoutsSetting({
   return (
     <div className="px-6 pb-6 space-y-1">
       <label className="flex items-center gap-2 text-sm text-text-primary cursor-pointer">
-        <input type="checkbox" checked={clone} onChange={(e) => onChange(e.target.checked)} />
+        <Switch checked={clone} onChange={onChange} />
         Create worktrees from cached checkouts
       </label>
       <p className="text-xs text-text-muted">
@@ -335,7 +343,7 @@ function IdleCompactionSetting({
   return (
     <div className="px-6 pb-6 space-y-1">
       <label className="flex items-center gap-2 text-sm text-text-primary cursor-pointer">
-        <input type="checkbox" checked={compact} onChange={(e) => onChange(e.target.checked)} />
+        <Switch checked={compact} onChange={onChange} />
         Compact idle Claude chats before the cache expires
       </label>
       <p className="text-xs text-text-muted">

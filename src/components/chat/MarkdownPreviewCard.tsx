@@ -46,7 +46,7 @@ function MarkdownPreviewCard({
       aria-label={`Preview ${title}`}
       onClick={() => !hasSelection() && open()}
       onKeyDown={onKeyDown}
-      className="markdown-card group relative min-w-0 overflow-hidden rounded-lg border border-border bg-bg-secondary/60 text-left cursor-pointer transition-colors hover:border-border-light hover:bg-bg-secondary focus-visible:outline-none focus-visible:border-accent"
+      className="markdown-card group relative min-w-0 overflow-hidden rounded-lg border border-border bg-bg-secondary/60 text-left cursor-pointer transition-colors hover:border-border-light hover:bg-bg-secondary"
     >
       <div className="flex items-start gap-2.5 px-3 pt-2.5">
         <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md bg-accent/12 text-accent-hover">

@@ -10,6 +10,8 @@ import { ElicitationForm } from "./ElicitationForm";
 
 interface PendingRequestCardProps {
   request: PendingRequest;
+  /** Identifies the request across mounts, so it draws attention only the first time it shows. */
+  announceKey?: string;
   focused?: boolean;
   draft?: ApprovalDraft;
   onDraftChange?: (draft: ApprovalDraft) => void;
@@ -18,12 +20,15 @@ interface PendingRequestCardProps {
   onRespond: (response: ChatResponse) => Promise<void>;
 }
 
+const announcedRequests = new Set<string>();
+
 /**
  * The oldest pending request takes focus so it can be answered from the keyboard: number keys
  * pick a decision, Enter approves and Escape rejects.
  */
 export function PendingRequestCard({
   request,
+  announceKey,
   focused,
   onRespond,
   draft: sharedDraft,
@@ -37,6 +42,13 @@ export function PendingRequestCard({
   const [sending, setSending] = useState(false);
   const cardRef = useRef<HTMLElement>(null);
   const preview = useMarkdownPreview();
+  const [announcing, setAnnouncing] = useState(
+    () => announceKey !== undefined && !announcedRequests.has(announceKey)
+  );
+
+  useEffect(() => {
+    if (announceKey !== undefined) announcedRequests.add(announceKey);
+  }, [announceKey]);
 
   useEffect(() => {
     if (focused && request.kind === "approval") cardRef.current?.focus();
@@ -79,8 +91,17 @@ export function PendingRequestCard({
       aria-label={request.title}
       tabIndex={request.kind === "approval" ? 0 : undefined}
       onKeyDown={onKeyDown}
-      className="min-w-0 rounded-lg border border-warning/40 bg-warning/5 px-3 py-2 flex flex-col gap-2 focus:outline-none focus:border-warning"
+      className={`relative min-w-0 rounded-lg border border-warning/40 bg-warning/5 px-3 py-2 flex flex-col gap-2 focus:outline-none focus:border-warning ${
+        announcing ? "motion-rise" : ""
+      }`}
     >
+      {announcing && (
+        <span
+          aria-hidden="true"
+          className="motion-reveal-ring motion-request-ring rounded-lg"
+          onAnimationEnd={() => setAnnouncing(false)}
+        />
+      )}
       <h4 className="text-sm font-medium text-text-primary select-text [overflow-wrap:anywhere]">
         {request.title}
       </h4>

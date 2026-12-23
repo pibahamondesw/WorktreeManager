@@ -786,7 +786,7 @@ export function Composer({
                     title={image.name}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => setPreviewedImageId(image.id)}
-                    className="block rounded-md cursor-zoom-in focus-visible:outline focus-visible:outline-accent"
+                    className="block rounded-md cursor-zoom-in"
                   >
                     <img
                       src={image.url}
@@ -931,7 +931,7 @@ export function Composer({
                   aria-label={`Context ${contextPercent(controls.context)}% used. Show plan usage and limits`}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={actions.showUsage}
-                  className="rounded-md px-1 cursor-pointer hover:bg-bg-hover focus-visible:outline focus-visible:outline-accent"
+                  className="rounded-md px-1 cursor-pointer hover:bg-bg-hover"
                 >
                   <ContextRing {...controls.context} />
                 </button>
@@ -1177,6 +1177,7 @@ function ContextRing({ used, max }: { used: number; max: number }) {
           strokeWidth="2"
           strokeDasharray={circumference}
           strokeDashoffset={circumference * (1 - ratio)}
+          className="transition-[stroke-dashoffset] duration-300 ease-enter motion-reduce:transition-none"
         />
       </svg>
       {percent}%

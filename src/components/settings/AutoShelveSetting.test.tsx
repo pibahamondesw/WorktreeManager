@@ -11,7 +11,7 @@ function renderSetting(inactiveDays: number | null) {
   render(<AutoShelveSetting inactiveDays={inactiveDays} onChange={onChange} />);
   return {
     onChange,
-    toggle: screen.getByRole("checkbox", { name: /Move tasks inactive for/ }),
+    toggle: screen.getByRole("switch", { name: /Move tasks inactive for/ }),
     days: screen.getByLabelText("Days without activity"),
   };
 }

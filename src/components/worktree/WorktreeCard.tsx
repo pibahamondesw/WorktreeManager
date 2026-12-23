@@ -5,7 +5,6 @@ import {
   SpinnerIcon,
   WarningCircleIcon,
   BranchIcon,
-  CopyIcon,
   PullRequestIcon,
   MoreVerticalIcon,
   TrashIcon,
@@ -41,6 +40,11 @@ import { DeleteOptions, OperationResult } from "../../services/operations";
 import { DeleteRequest } from "../../services/deletion";
 import { useDeletion } from "../../hooks/useDeletion";
 import { DeleteOutcomeView } from "../ui/DeleteOutcomeView";
+import { Popover } from "../ui/Popover";
+import { tooltip } from "../ui/tooltip";
+import { useChangeCount } from "../../hooks/useChangeCount";
+import { snoozeDateLabel } from "../../services/snooze";
+import { CopyIconButton } from "./CopyIconButton";
 import { stateVariant } from "./cardStyles";
 import { EditableTaskTitle } from "../task/EditableTaskTitle";
 import { TakenOverTasksContext } from "../automations/automationTasks";
@@ -225,6 +229,7 @@ export const WorktreeCard = memo(function WorktreeCard({
 
   const age = gitStatus ? timeAgo(gitStatus.last_commit_epoch) : null;
   const indicator = taskIndicator(agentActivity, sessionStatus, preparing);
+  const indicatorChanges = useChangeCount(indicator);
   const attentionBadge = indicator && ATTENTION_BADGES[indicator];
   const takenOver = useContext(TakenOverTasksContext).has(task.id);
 
@@ -266,8 +271,8 @@ export const WorktreeCard = memo(function WorktreeCard({
                 onTogglePin();
               }}
               aria-pressed={pinned}
-              title={pinned ? "Unpin task" : "Pin task"}
-              className={`absolute inset-0 flex items-center justify-center cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100 outline-none ${
+              {...tooltip(pinned ? "Unpin task" : "Pin task")}
+              className={`absolute inset-0 flex items-center justify-center cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100 rounded ${
                 pinned ? "text-accent" : "text-text-muted hover:text-text-primary"
               }`}
             >
@@ -289,13 +294,11 @@ export const WorktreeCard = memo(function WorktreeCard({
                 >
                   {task.linearIssueIdentifier}
                 </button>
-                <button
-                  onClick={(event) => runActionFromClick(event, "copy-linear-id")}
-                  className="text-text-muted hover:text-text-primary transition-colors cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                  title="Copy Linear ID"
-                >
-                  <CopyIcon size={12} />
-                </button>
+                <CopyIconButton
+                  label="Copy Linear ID"
+                  copy={(notify) => runTaskAction("copy-linear-id", { task }, notify)}
+                  onError={onOpenError}
+                />
               </div>
             ) : onLinkIssue ? (
               <button
@@ -348,9 +351,11 @@ export const WorktreeCard = memo(function WorktreeCard({
               </span>
             )}
             {attentionBadge && (
-              <Badge subtle variant="warning">
-                {attentionBadge}
-              </Badge>
+              <span className={`inline-flex ${indicatorChanges > 0 ? "motion-badge" : ""}`}>
+                <Badge subtle variant="warning">
+                  {attentionBadge}
+                </Badge>
+              </span>
             )}
             {snoozed && task.snoozedUntil && (
               <Badge subtle>{`Snoozed until ${snoozeDateLabel(task.snoozedUntil)}`}</Badge>
@@ -361,13 +366,11 @@ export const WorktreeCard = memo(function WorktreeCard({
                 <span className="text-xs font-mono text-text-muted truncate select-text">
                   {task.branchName}
                 </span>
-                <button
-                  onClick={(event) => runActionFromClick(event, "copy-branch")}
-                  className="text-text-muted hover:text-text-primary transition-colors cursor-pointer flex-shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                  title="Copy branch name"
-                >
-                  <CopyIcon size={12} />
-                </button>
+                <CopyIconButton
+                  label="Copy branch name"
+                  copy={(notify) => runTaskAction("copy-branch", { task }, notify)}
+                  onError={onOpenError}
+                />
                 {gitStatus && (
                   <div className="flex items-center gap-2 flex-shrink-0">
                     {(gitStatus.ahead > 0 || gitStatus.behind > 0) && (
@@ -507,15 +510,15 @@ export const WorktreeCard = memo(function WorktreeCard({
                 setMenuOpen(!menuOpen);
               }}
               className="w-8 h-8 flex items-center justify-center rounded-lg text-text-muted hover:text-text-primary hover:bg-bg-hover transition-colors cursor-pointer"
-              title="More actions"
+              {...tooltip("More actions")}
             >
               <MoreVerticalIcon />
             </button>
 
             {menuOpen && (
-              <div
+              <Popover
                 data-overflows-row
-                className="motion-rise absolute right-0 top-9 z-50 w-48 rounded-lg border border-border bg-bg-secondary shadow-xl py-1"
+                className="absolute right-0 top-9 origin-top-right w-48 py-1"
               >
                 <MenuButton
                   label={shortcutLabel("list.branch")}
@@ -582,7 +585,7 @@ export const WorktreeCard = memo(function WorktreeCard({
                     Open task note
                   </MenuButton>
                 )}
-              </div>
+              </Popover>
             )}
           </div>
 
@@ -596,7 +599,7 @@ export const WorktreeCard = memo(function WorktreeCard({
                 ? "opacity-100"
                 : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
             }`}
-            title={`Delete task (${shortcutLabel("list.delete")})`}
+            {...tooltip("Delete task", shortcutLabel("list.delete"))}
           >
             {deletion.deleting ? <SpinnerIcon size={16} /> : <TrashIcon />}
           </button>
@@ -679,14 +682,10 @@ function MenuButton({
         e.stopPropagation();
         onClick();
       }}
-      className="w-full flex items-center justify-between px-3 py-1.5 text-xs text-text-secondary hover:text-text-primary hover:bg-bg-hover transition-colors cursor-pointer"
+      className="w-full flex items-center justify-between px-3 py-1.5 text-xs text-left text-text-secondary hover:text-text-primary hover:bg-bg-hover transition-colors cursor-pointer"
     >
       <span>{children}</span>
       {label && <span className="text-text-muted font-mono text-[0.625rem]">{label}</span>}
     </button>
   );
-}
-
-function snoozeDateLabel(until: string) {
-  return new Date(until).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }

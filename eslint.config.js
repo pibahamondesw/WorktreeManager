@@ -50,7 +50,7 @@ export default defineConfig([
     files: ["src/**/*.tsx"],
     ignores: ["src/**/*.test.tsx"],
     plugins: { "jsx-a11y": jsxA11y },
-    settings: { "jsx-a11y": { components: { Button: "button", Input: "input" } } },
+    settings: { "jsx-a11y": { components: { Button: "button", Input: "input", Switch: "input" } } },
     rules: {
       "jsx-a11y/label-has-associated-control": "error",
       "jsx-a11y/aria-props": "error",
