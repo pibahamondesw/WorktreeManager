@@ -28,7 +28,6 @@
     "format:check": "prettier --check \"src/**/*.{ts,tsx,css}\" \"*.{js,json,md,html}\"",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:coverage": "vitest run --coverage src/services/store.test.ts src/utils.test.ts src/services/operations.test.ts",
     "test:coverage:rust": "sh scripts/rust-coverage.sh",
     "test:watch": "vitest",
     "release": "node scripts/bump-version.mjs"
@@ -76,7 +75,6 @@
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.1.4",
-    "@vitest/coverage-v8": "4.1.11",
     "@vitest/eslint-plugin": "^1.6.27",
     "eslint": "^9.39.2",
     "eslint-plugin-jsx-a11y": "^6.10.2",

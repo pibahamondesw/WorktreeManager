@@ -17,13 +17,36 @@ on:
 
 concurrency:
   group: release-cache
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions: {}
 
 jobs:
+  changes:
+    name: Detect release build changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      release_build: ${{ steps.areas.outputs.release_build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'push'
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Ignore version bumps
+        if: github.event_name == 'push'
+        id: areas
+        env:
+          BASE: ${{ github.event.before }}
+        run: python3 scripts/ci-changes.py push "$BASE" >> "$GITHUB_OUTPUT"
+
   warm:
     name: Warm macOS release cache
+    needs: changes
+    if: github.event_name != 'push' || needs.changes.outputs.release_build == 'true'
     runs-on: macos-latest
     permissions:
       contents: read
