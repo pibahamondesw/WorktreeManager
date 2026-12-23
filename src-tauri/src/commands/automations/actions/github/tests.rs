@@ -12,6 +12,7 @@ use super::*;
 use crate::commands::agents::Agents;
 use crate::commands::automations::definition::AutomationEntry;
 use crate::commands::automations::store::AutomationState;
+use crate::commands::github::repo_alias;
 
 const T0: &str = "2026-11-10T12:00:00.000Z";
 
@@ -101,6 +102,14 @@ fn cursor(since: &str, heads: &[(u64, &str)]) -> GithubCursor {
             .iter()
             .map(|(number, head)| (*number, head.to_string()))
             .collect(),
+        runs_since: None,
+    }
+}
+
+fn with_runs_since(runs_since: &str, cursor: GithubCursor) -> GithubCursor {
+    GithubCursor {
+        runs_since: Some(runs_since.into()),
+        ..cursor
     }
 }
 
@@ -113,12 +122,20 @@ impl Executor for FakeExecutor {
     }
 }
 
-/// GitHub answering from queues per repository; an empty queue is a quiet repository.
+/// GitHub answering from queues per repository; an empty queue is a repository that did not
+/// change since its last answer. Snapshots show the next answer without taking it.
 #[derive(Default)]
 struct FakeGithub {
     graphql: Mutex<HashMap<String, VecDeque<Result<Value, String>>>>,
+    last: Mutex<HashMap<String, Value>>,
     runs: Mutex<HashMap<String, VecDeque<Value>>>,
+    unreachable: Mutex<Vec<String>>,
+    snapshots_fail: Mutex<bool>,
+    spent: Mutex<bool>,
     asked: Mutex<Vec<String>>,
+    asked_snapshots: Mutex<Vec<Vec<String>>>,
+    asked_runs: Mutex<Vec<String>>,
+    runs_asked_after_snapshots: Mutex<bool>,
     resolved: Mutex<Vec<String>>,
 }
 
@@ -136,6 +153,54 @@ impl FakeGithub {
     fn asked(&self) -> Vec<String> {
         std::mem::take(&mut self.asked.lock().unwrap())
     }
+
+    fn asked_snapshots(&self) -> Vec<Vec<String>> {
+        std::mem::take(&mut self.asked_snapshots.lock().unwrap())
+    }
+
+    fn asked_runs(&self) -> Vec<String> {
+        std::mem::take(&mut self.asked_runs.lock().unwrap())
+    }
+
+    fn snapshots(&self, variables: &Value) -> Result<Value, String> {
+        let slugs: Vec<String> = (0..variables.as_object().unwrap().len() / 2)
+            .map(|index| {
+                let part = |name: &str| variables[format!("{name}{index}")].as_str().unwrap();
+                format!("{}/{}", part("owner"), part("name"))
+            })
+            .collect();
+        self.asked_snapshots.lock().unwrap().push(slugs.clone());
+        if *self.snapshots_fail.lock().unwrap() {
+            return Err("GitHub command timed out".into());
+        }
+        let remaining = if *self.spent.lock().unwrap() {
+            50
+        } else {
+            4000
+        };
+        let mut data = json!({
+            "rateLimit": { "remaining": remaining, "resetAt": "2026-11-10T12:10:00Z" },
+            "viewer": { "login": "ada" }
+        });
+        for (index, slug) in slugs.iter().enumerate() {
+            data[repo_alias(index)] = self.snapshot(slug);
+        }
+        Ok(json!({ "data": data }))
+    }
+
+    fn snapshot(&self, slug: &String) -> Value {
+        if self.unreachable.lock().unwrap().contains(slug) {
+            return Value::Null;
+        }
+        let graphql = self.graphql.lock().unwrap();
+        match graphql.get(slug).and_then(VecDeque::front) {
+            Some(Ok(next)) => next["data"]["repository"].clone(),
+            Some(Err(_)) => {
+                answer(vec![ada(99, T0, "h99", "feat/z")])["data"]["repository"].clone()
+            }
+            None => self.last.lock().unwrap()[slug]["data"]["repository"].clone(),
+        }
+    }
 }
 
 impl GithubActivity for FakeGithub {
@@ -150,11 +215,23 @@ impl GithubActivity for FakeGithub {
 
     fn graphql(&self, query: &str, variables: Value) -> Result<Value, String> {
         assert!(query.contains("rateLimit"));
+        if query.contains("AutomationTriggerSnapshots") {
+            return self.snapshots(&variables);
+        }
         let slug = format!("{}/{}", variables["owner"], variables["name"]).replace('"', "");
         self.asked.lock().unwrap().push(slug.clone());
         let mut graphql = self.graphql.lock().unwrap();
-        let queued = graphql.entry(slug).or_default().pop_front();
-        queued.unwrap_or_else(|| Ok(answer(Vec::new())))
+        let queued = graphql.entry(slug.clone()).or_default().pop_front();
+        let mut last = self.last.lock().unwrap();
+        let answer = match queued {
+            Some(queued) => queued?,
+            None => last
+                .get(&slug)
+                .cloned()
+                .unwrap_or_else(|| answer(Vec::new())),
+        };
+        last.insert(slug, answer.clone());
+        Ok(answer)
     }
 
     fn rest(&self, path: &str) -> Result<Value, String> {
@@ -162,6 +239,9 @@ impl GithubActivity for FakeGithub {
             .strip_prefix("repos/")
             .and_then(|rest| rest.strip_suffix("/actions/runs?status=failure&per_page=30"))
             .unwrap();
+        self.asked_runs.lock().unwrap().push(slug.into());
+        *self.runs_asked_after_snapshots.lock().unwrap() =
+            !self.asked_snapshots.lock().unwrap().is_empty();
         let mut runs = self.runs.lock().unwrap();
         let queued = runs.entry(slug.into()).or_default().pop_front();
         Ok(queued.unwrap_or_else(|| json!({ "workflow_runs": [] })))
@@ -360,12 +440,12 @@ fn matching_activity_fires_once_per_trigger_key_and_advances_the_cursor() {
 
     assert_eq!(harness.poll(0), Vec::new());
     assert_eq!(harness.github.asked(), ["acme/api", "acme/web"]);
-    let baseline = cursor(T0, &[(2, "h2a"), (5, "h5")]);
+    let baseline = with_runs_since(T0, cursor(T0, &[(2, "h2a"), (5, "h5")]));
     assert_eq!(
         harness.scratch.cursors("watch"),
         BTreeMap::from([
             ("acme/api".to_string(), baseline.clone()),
-            ("acme/web".to_string(), cursor(T0, &[])),
+            ("acme/web".to_string(), with_runs_since(T0, cursor(T0, &[]))),
         ])
     );
 
@@ -442,21 +522,24 @@ fn matching_activity_fires_once_per_trigger_key_and_advances_the_cursor() {
     let cursors = harness.scratch.cursors("watch");
     assert_eq!(
         cursors["acme/api"],
-        cursor(
+        with_runs_since(
             "2026-11-10T12:00:51.000Z",
-            &[
-                (1, "h1"),
-                (2, "h2b"),
-                (3, "h3"),
-                (4, "h4"),
-                (5, "h5"),
-                (6, "h6")
-            ]
+            cursor(
+                "2026-11-10T12:00:48.000Z",
+                &[
+                    (1, "h1"),
+                    (2, "h2b"),
+                    (3, "h3"),
+                    (4, "h4"),
+                    (5, "h5"),
+                    (6, "h6")
+                ]
+            )
         )
     );
     assert_eq!(
         cursors["acme/web"],
-        cursor("2026-11-10T12:00:30.000Z", &[(1, "w1")])
+        with_runs_since(T0, cursor("2026-11-10T12:00:30.000Z", &[(1, "w1")]))
     );
 
     harness.github.answer("acme/api", Ok(active_api()));
@@ -688,7 +771,7 @@ fn repositories_are_polled_once_due_and_back_off_after_failures_and_a_spent_rate
     assert_eq!(harness.github.asked(), ["acme/api"]);
     assert_eq!(
         harness.scratch.cursors("listener")["acme/api"],
-        cursor(T0, &[])
+        with_runs_since(T0, cursor(T0, &[]))
     );
     assert!(harness.scratch.cursors("paused").is_empty());
     assert!(harness.scratch.cursors("scheduled").is_empty());
@@ -714,8 +797,10 @@ fn repositories_are_polled_once_due_and_back_off_after_failures_and_a_spent_rate
         .answer("acme/api", Err("GitHub command failed".into()));
     harness.poll(960);
     assert_eq!(harness.github.asked(), ["acme/api", "acme/web"]);
+    assert_eq!(harness.github.asked_snapshots(), [["acme/api"]]);
     harness.poll(1020);
-    assert_eq!(harness.github.asked(), ["acme/web"]);
+    assert!(harness.github.asked().is_empty());
+    assert_eq!(harness.github.asked_snapshots(), [["acme/web"]]);
     harness.github.answer(
         "acme/api",
         Ok(answer(vec![ada(1, "2026-11-10T12:17:00Z", "h1", "feat/a")])),
@@ -724,6 +809,287 @@ fn repositories_are_polled_once_due_and_back_off_after_failures_and_a_spent_rate
         harness.poll(1080),
         vec![fired("listener", "pr:1:opened:h1")]
     );
+}
+
+const BOTH: &str = "target: { workspace: Acme, repos: [api, web] }
+concurrency: { max_runs: 9 }
+pools: { active: 9 }
+trigger:
+  manual: false
+  event:
+    - { source: github, type: pr.opened }
+    - { source: github, type: pr.review_received }
+";
+
+const BOTH_WITH_API_RUNS: &str = "target: { workspace: Acme, repos: [api, web] }
+concurrency: { max_runs: 9 }
+pools: { active: 9 }
+trigger:
+  manual: false
+  event:
+    - { source: github, type: pr.opened }
+    - { source: github, type: pr.ci_failed, where: { repo: api } }
+";
+
+/// Listens to both repositories, each with one old pull request, and reads them until a snapshot
+/// is enough to know they did not change.
+fn settled(frontmatter: &str) -> Harness {
+    let mut harness = Harness::new();
+    harness.scratch.define("both", frontmatter);
+    harness.scratch.set_state("both", true, &[]);
+    for slug in ["acme/api", "acme/web"] {
+        harness.github.answer(slug, Ok(answer(vec![old_pr()])));
+    }
+    harness.poll(0);
+    harness.poll(60);
+    assert_eq!(
+        harness.github.asked(),
+        ["acme/api", "acme/web", "acme/api", "acme/web"]
+    );
+    assert!(harness.github.asked_snapshots().is_empty());
+    harness.github.asked_runs();
+    harness
+}
+
+fn old_pr() -> Value {
+    ada(1, "2026-11-10T11:00:00Z", "h1", "feat/a")
+}
+
+fn opened_pr() -> Value {
+    ada(2, "2026-11-10T12:01:30Z", "h2", "feat/b")
+}
+
+#[test]
+fn a_pass_without_changes_asks_for_one_snapshot_of_every_repository() {
+    let mut harness = settled(BOTH);
+
+    assert_eq!(harness.poll(120), Vec::new());
+
+    assert_eq!(harness.github.asked_snapshots(), [["acme/api", "acme/web"]]);
+    assert!(harness.github.asked().is_empty());
+    assert!(harness.github.asked_runs().is_empty());
+}
+
+#[test]
+fn only_the_repository_that_changed_is_read_and_once_more_for_late_reviews() {
+    let mut harness = settled(BOTH);
+    let mut reviewed = old_pr();
+    reviewed["updatedAt"] = json!("2026-11-10T12:01:30Z");
+    harness
+        .github
+        .answer("acme/api", Ok(answer(vec![reviewed.clone()])));
+    assert_eq!(harness.poll(120), Vec::new());
+    assert_eq!(harness.github.asked(), ["acme/api"]);
+    harness.github.asked_snapshots();
+
+    reviewed["reviews"]["nodes"] =
+        json!([review(11, "APPROVED", Some("bob"), "2026-11-10T12:01:37Z")]);
+    harness
+        .github
+        .answer("acme/api", Ok(answer(vec![reviewed])));
+    assert_eq!(
+        harness.poll(180),
+        vec![fired("both", "pr:1:review_received:11")]
+    );
+    assert_eq!(harness.github.asked(), ["acme/api"]);
+    assert_eq!(harness.github.asked_snapshots(), [["acme/web"]]);
+
+    assert_eq!(harness.poll(240), Vec::new());
+    assert!(harness.github.asked().is_empty());
+    assert_eq!(harness.github.asked_snapshots(), [["acme/api", "acme/web"]]);
+}
+
+#[test]
+fn a_change_whose_read_fails_stays_pending() {
+    let mut harness = settled(BOTH);
+    harness
+        .github
+        .answer("acme/api", Err("GitHub command failed".into()));
+    assert_eq!(harness.poll(120), Vec::new());
+    assert_eq!(harness.github.asked(), ["acme/api"]);
+
+    harness
+        .github
+        .answer("acme/api", Ok(answer(vec![opened_pr(), old_pr()])));
+    assert_eq!(harness.poll(180), Vec::new());
+    assert!(harness.github.asked().is_empty());
+    assert_eq!(harness.poll(240), vec![fired("both", "pr:2:opened:h2")]);
+}
+
+#[test]
+fn an_unreachable_repository_backs_off_alone() {
+    let mut harness = settled(BOTH);
+    harness
+        .github
+        .unreachable
+        .lock()
+        .unwrap()
+        .push("acme/api".into());
+    harness
+        .github
+        .answer("acme/web", Ok(answer(vec![opened_pr(), old_pr()])));
+
+    assert_eq!(harness.poll(120), vec![fired("both", "pr:2:opened:h2")]);
+    assert_eq!(harness.github.asked(), ["acme/web"]);
+    harness.github.asked_snapshots();
+
+    harness.poll(180);
+    harness.poll(240);
+    assert_eq!(harness.github.asked(), ["acme/web", "acme/api"]);
+    assert_eq!(harness.github.asked_snapshots(), [["acme/web"]]);
+}
+
+#[test]
+fn a_failed_snapshot_query_backs_off_and_then_reads_each_repository() {
+    let mut harness = settled(BOTH);
+    *harness.github.snapshots_fail.lock().unwrap() = true;
+    harness
+        .github
+        .answer("acme/api", Ok(answer(vec![opened_pr(), old_pr()])));
+
+    assert_eq!(harness.poll(120), Vec::new());
+    assert_eq!(harness.poll(180), Vec::new());
+    assert!(harness.github.asked().is_empty());
+    assert_eq!(harness.github.asked_snapshots().len(), 1);
+
+    assert_eq!(harness.poll(240), vec![fired("both", "pr:2:opened:h2")]);
+    assert_eq!(harness.github.asked(), ["acme/api", "acme/web"]);
+}
+
+#[test]
+fn failed_runs_are_only_asked_for_where_listened_to_and_fire_without_other_changes() {
+    let mut harness = settled(BOTH_WITH_API_RUNS);
+    let failed = run(900, 1, "2026-11-10T12:01:30Z", &[1], "h1");
+    harness
+        .github
+        .answer_runs("acme/api", json!({ "workflow_runs": [failed] }));
+
+    assert_eq!(harness.poll(120), vec![fired("both", "workflow_run:900:1")]);
+
+    assert!(!*harness.github.runs_asked_after_snapshots.lock().unwrap());
+    assert_eq!(harness.github.asked_snapshots().len(), 1);
+    assert!(harness.github.asked().is_empty());
+    assert_eq!(harness.github.asked_runs(), ["acme/api"]);
+}
+
+#[test]
+fn a_failed_run_query_keeps_the_changes_read_with_it_pending() {
+    let mut harness = settled(BOTH_WITH_API_RUNS);
+    harness
+        .github
+        .answer("acme/api", Ok(answer(vec![opened_pr(), old_pr()])));
+    harness
+        .github
+        .answer_runs("acme/api", json!({ "message": "Bad gateway" }));
+
+    assert_eq!(harness.poll(120), Vec::new());
+    assert_eq!(harness.poll(240), vec![fired("both", "pr:2:opened:h2")]);
+}
+
+#[test]
+fn listening_to_failed_runs_later_does_not_fire_the_earlier_ones() {
+    let mut harness = settled(BOTH);
+    harness.scratch.define("both", BOTH_WITH_API_RUNS);
+    let earlier = run(900, 1, "2026-11-10T12:00:30Z", &[1], "h1");
+    let later = run(901, 1, "2026-11-10T12:02:30Z", &[1], "h1");
+    harness
+        .github
+        .answer_runs("acme/api", json!({ "workflow_runs": [earlier.clone()] }));
+    harness
+        .github
+        .answer_runs("acme/api", json!({ "workflow_runs": [later, earlier] }));
+
+    assert_eq!(harness.poll(120), Vec::new());
+    assert_eq!(harness.poll(180), vec![fired("both", "workflow_run:901:1")]);
+}
+
+#[test]
+fn cursors_without_an_instant_for_runs_fire_only_the_runs_after_since() {
+    let mut harness = Harness::new();
+    harness.scratch.define("both", BOTH_WITH_API_RUNS);
+    let saved = cursor(T0, &[(1, "h1")]);
+    harness
+        .scratch
+        .set_state("both", true, &[("acme/api", saved)]);
+    harness
+        .github
+        .answer("acme/api", Ok(answer(vec![old_pr()])));
+    let earlier = run(900, 1, "2026-11-10T11:59:00Z", &[1], "h1");
+    let later = run(901, 1, "2026-11-10T12:00:30Z", &[1], "h1");
+    harness
+        .github
+        .answer_runs("acme/api", json!({ "workflow_runs": [later, earlier] }));
+
+    assert_eq!(harness.poll(60), vec![fired("both", "workflow_run:901:1")]);
+}
+
+#[test]
+fn a_failed_run_does_not_hide_an_earlier_change_seen_after_it() {
+    let mut harness = settled(BOTH_WITH_API_RUNS);
+    let failed = run(900, 1, "2026-11-10T12:01:55Z", &[], "elsewhere");
+    harness
+        .github
+        .answer_runs("acme/api", json!({ "workflow_runs": [failed] }));
+    assert_eq!(harness.poll(120), Vec::new());
+
+    harness
+        .github
+        .answer("acme/api", Ok(answer(vec![opened_pr(), old_pr()])));
+    assert_eq!(harness.poll(180), vec![fired("both", "pr:2:opened:h2")]);
+}
+
+#[test]
+fn a_spent_rate_limit_seen_in_a_snapshot_pauses_every_query() {
+    let mut harness = settled(BOTH_WITH_API_RUNS);
+    *harness.github.spent.lock().unwrap() = true;
+    harness.poll(120);
+    harness.github.asked_snapshots();
+    harness.github.asked_runs();
+
+    for seconds in [180, 300, 540] {
+        harness.poll(seconds);
+    }
+    assert!(harness.github.asked().is_empty());
+    assert!(harness.github.asked_snapshots().is_empty());
+    assert!(harness.github.asked_runs().is_empty());
+
+    harness.poll(1020);
+    assert_eq!(harness.github.asked(), ["acme/api", "acme/web"]);
+}
+
+#[test]
+fn activity_while_paused_never_fires_once_enabled_again() {
+    let mut harness = settled(BOTH);
+    harness.scratch.set_state("both", false, &[]);
+    harness.poll(120);
+    harness
+        .github
+        .answer("acme/api", Ok(answer(vec![opened_pr(), old_pr()])));
+    harness.scratch.set_state("both", true, &[]);
+
+    assert_eq!(harness.poll(180), Vec::new());
+    assert_eq!(harness.poll(240), Vec::new());
+    assert_eq!(
+        harness.scratch.cursors("both")["acme/api"].heads,
+        BTreeMap::from([(1, "h1".into()), (2, "h2".into())])
+    );
+}
+
+#[test]
+fn many_repositories_are_asked_for_in_batches() {
+    let github = Arc::new(FakeGithub::default());
+    let slugs: Vec<String> = (0..51).map(|index| format!("acme/r{index}")).collect();
+    for slug in &slugs {
+        github.answer(slug, Ok(answer(Vec::new())));
+    }
+    let slugs: Vec<&str> = slugs.iter().map(String::as_str).collect();
+
+    let snapshots = ActivityReader::new(github.clone()).snapshots(&slugs, 0);
+
+    assert_eq!(snapshots.len(), 51);
+    assert!(snapshots.iter().all(Result::is_ok));
+    let batches = github.asked_snapshots();
+    assert_eq!((batches[0].len(), batches[1].len()), (50, 1));
 }
 
 #[test]
@@ -758,7 +1124,7 @@ fn activity_that_cannot_fire_still_moves_the_cursor_and_unsaved_cursors_are_logg
     assert!(harness.executed().is_empty());
     assert_eq!(
         harness.scratch.cursors("listener")["acme/api"],
-        cursor("2026-11-10T12:00:30.000Z", &[(1, "h1")])
+        with_runs_since(T0, cursor("2026-11-10T12:00:30.000Z", &[(1, "h1")]))
     );
 
     harness.scratch.define("paused", LISTENER);
@@ -836,7 +1202,7 @@ fn the_reader_reports_unexpected_answers() {
         .starts_with("Unexpected GitHub answer"));
     github.answer_runs("acme/api", json!({ "message": "Not Found" }));
     assert!(reader
-        .activity("acme/api", 0)
+        .failed_runs("acme/api", 0)
         .unwrap_err()
         .starts_with("Unexpected GitHub answer"));
     github.answer_runs(
@@ -857,8 +1223,9 @@ fn the_reader_reports_unexpected_answers() {
         ("", None)
     );
     assert!(parsed.labels.is_empty() && parsed.reviews.is_empty() && !parsed.is_draft);
-    assert_eq!(activity.failed_runs[0].pull_requests, [4]);
-    assert_eq!(activity.failed_runs[0].name, None);
+    let failed_runs = reader.failed_runs("acme/api", 0).unwrap();
+    assert_eq!(failed_runs[0].pull_requests, [4]);
+    assert_eq!(failed_runs[0].name, None);
 }
 
 #[test]
@@ -939,6 +1306,18 @@ esac"#
             "api --hostname github.com repos/acme/api/actions/runs",
         ]
     );
+}
+
+#[test]
+fn the_cli_keeps_the_repositories_found_when_gh_fails_for_another() {
+    let dir = TempDir::new();
+    let partial = r#"{"data":{"viewer":{"login":"ada"},"repo0":null,"repo1":{}}}"#;
+    let gh = CliGithub::with(&script(
+        &dir.0,
+        &format!("cat > /dev/null; printf '%s' '{partial}'; exit 1"),
+    ));
+    let answer = gh.graphql("query { ok }", json!({})).unwrap();
+    assert_eq!(answer["data"]["repo1"], json!({}));
 }
 
 #[test]

@@ -125,7 +125,7 @@ pub struct GithubPrRef {
 
 type PrsByRepo = BTreeMap<String, BTreeSet<u32>>;
 
-fn repo_alias(index: usize) -> String {
+pub(super) fn repo_alias(index: usize) -> String {
     format!("repo{index}")
 }
 
