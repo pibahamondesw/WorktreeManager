@@ -87,7 +87,7 @@ export function EditableTaskTitle({
               event.stopPropagation();
               setDraft(title);
             }}
-            className="w-5 h-5 flex items-center justify-center flex-shrink-0 rounded-md text-text-muted hover:text-text-primary hover:bg-bg-hover cursor-pointer opacity-0 transition-opacity group-hover/title:opacity-100 group-hover/title:delay-300 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-accent"
+            className="w-5 h-5 flex items-center justify-center flex-shrink-0 rounded-md text-text-muted hover:text-text-primary hover:bg-bg-hover cursor-pointer opacity-0 transition-opacity group-hover/title:opacity-100 group-hover/title:delay-300 focus-visible:opacity-100"
           >
             <PencilIcon size={12} />
           </button>

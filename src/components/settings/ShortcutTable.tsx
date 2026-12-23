@@ -184,7 +184,7 @@ export function ShortcutTable({
                                 {custom && (
                                   <button
                                     type="button"
-                                    className="text-text-secondary hover:text-text-primary cursor-pointer disabled:opacity-40 focus-visible:outline-accent"
+                                    className="text-text-secondary hover:text-text-primary cursor-pointer disabled:opacity-40"
                                     disabled={busy}
                                     aria-label={`Restore defaults for ${entry.label} (${section.label})`}
                                     title={`Restore defaults: ${entry.defaults.map(formatShortcut).join(" / ")}`}

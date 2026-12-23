@@ -47,10 +47,39 @@ const STEPS_TOWARD_TEXT = {
   "bg-active": 0.12,
   border: 0.12,
   "border-light": 0.2,
-  "text-muted": 0.4,
-  "text-secondary": 0.58,
+  "text-muted": 0.56,
+  "text-secondary": 0.68,
   "text-primary": 0.88,
 };
+
+/** WCAG minimum for body text. */
+export const READABLE_CONTRAST = 4.5;
+
+function luminance(color: string) {
+  const [red, green, blue] = (parseRgba(color)?.rgb ?? [0, 0, 0])
+    .map((channel) => channel / 255)
+    .map((value) => (value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+}
+
+export function contrastRatio(one: string, other: string) {
+  const [darker, lighter] = [luminance(one), luminance(other)].sort((a, b) => a - b);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+const CONTRAST_STEP = 0.02;
+
+/** Mid-tone backgrounds need a longer way toward the text color for muted text to be readable. */
+function mutedTextStep(base: string, ink: string) {
+  const surface = mixColors(base, ink, STEPS_TOWARD_TEXT["bg-secondary"]);
+  let step = STEPS_TOWARD_TEXT["text-muted"];
+  while (
+    step < STEPS_TOWARD_TEXT["text-primary"] &&
+    contrastRatio(mixColors(base, ink, step), surface) < READABLE_CONTRAST
+  )
+    step += CONTRAST_STEP;
+  return Math.min(step, STEPS_TOWARD_TEXT["text-primary"]);
+}
 
 /** Every theme token, derived from a background and an accent color. */
 export function generateThemeColors(background: string, accent: string): Record<string, string> {
@@ -58,8 +87,14 @@ export function generateThemeColors(background: string, accent: string): Record<
   const accentColor = opaqueHex(accent, base) ?? base;
   const appearance = themeAppearance({ "bg-primary": base });
   const ink = appearance === "dark" ? "#ffffff" : "#000000";
+  const muted = mutedTextStep(base, ink);
+  const steps = {
+    ...STEPS_TOWARD_TEXT,
+    "text-muted": muted,
+    "text-secondary": Math.max(muted, STEPS_TOWARD_TEXT["text-secondary"]),
+  };
   const layers = Object.fromEntries(
-    Object.entries(STEPS_TOWARD_TEXT).map(([key, amount]) => [key, mixColors(base, ink, amount)])
+    Object.entries(steps).map(([key, amount]) => [key, mixColors(base, ink, amount)])
   );
   return {
     "bg-primary": base,

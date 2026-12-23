@@ -10,6 +10,14 @@ import {
   THEME_CHANGE_EVENT,
   THEME_COLOR_TOKENS,
 } from "./themes";
+import { contrastRatio, generateThemeColors, READABLE_CONTRAST } from "./themePalette";
+
+function expectReadableMutedText(colors: Record<string, string>) {
+  for (const background of ["bg-primary", "bg-secondary"])
+    expect(contrastRatio(colors["text-muted"], colors[background])).toBeGreaterThanOrEqual(
+      READABLE_CONTRAST
+    );
+}
 
 function mockSystemDark(dark: boolean) {
   vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({ matches: dark } as MediaQueryList));
@@ -26,6 +34,16 @@ describe("themes", () => {
     const appearances = new Set(themes.map((t) => themeAppearance(t.colors)));
     expect(appearances).toEqual(new Set(["light", "dark"]));
   });
+
+  it.each(themes.map((theme) => ({ name: theme.name, colors: theme.colors })))(
+    "keeps muted text readable in $name",
+    ({ colors }) => expectReadableMutedText(colors)
+  );
+
+  it.each(["#101820", "#fafafa", "#fdf6e3", "#3b4252", "#444444", "#555555", "#d0d0d0"])(
+    "keeps muted text readable in a theme generated from %s",
+    (background) => expectReadableMutedText(generateThemeColors(background, "#3b82f6"))
+  );
 
   it("classifies appearance from the primary background", () => {
     expect(themeAppearance({ "bg-primary": "#fdf6e3" })).toBe("light");

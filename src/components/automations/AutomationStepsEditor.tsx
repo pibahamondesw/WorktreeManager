@@ -224,7 +224,7 @@ function DraftGraph({ steps, selected, onSelect, onMove }: DraftGraphProps) {
                 onClick={() => onSelect(index)}
                 onKeyDown={(event) => navigate(event, index)}
                 style={{ width: NODE_WIDTH, height: NODE_HEIGHT }}
-                className={`flex flex-col justify-center rounded-lg border px-3 text-left cursor-pointer transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                className={`flex flex-col justify-center rounded-lg border px-3 text-left cursor-pointer transition-colors ${
                   index === selected ? "bg-bg-hover border-accent" : "bg-bg-tertiary border-border"
                 }`}
               >

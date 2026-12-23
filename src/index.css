@@ -9,8 +9,8 @@
   --color-border: #2a2a38;
   --color-border-light: #3a3a48;
   --color-text-primary: #e8e8ed;
-  --color-text-secondary: #8888a0;
-  --color-text-muted: #5a5a70;
+  --color-text-secondary: #9494a9;
+  --color-text-muted: #7e7e8f;
   --color-accent: #6366f1;
   --color-accent-hover: #818cf8;
   --color-success: #22c55e;
@@ -43,11 +43,30 @@
   --font-code: Menlo, Monaco, monospace;
   --font-size-code: calc(12px * var(--ui-zoom));
 
+  --motion-menu: 140ms;
   --motion-enter-fast: 180ms;
   --motion-enter: 200ms;
   --motion-enter-slow: 240ms;
   --motion-exit: 180ms;
   --motion-reveal-ring: 1500ms;
+}
+
+@layer base {
+  :where(
+    button,
+    a,
+    select,
+    summary,
+    input:is([type="checkbox"], [type="radio"], [type="range"]),
+    [role="tab"],
+    [role="button"]
+  ):focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+  :where(input[type="checkbox"], input[type="radio"]) {
+    accent-color: var(--color-accent);
+  }
 }
 
 :root[data-appearance="light"] {
@@ -138,10 +157,55 @@ body,
     transform: translateY(8px);
   }
 }
-@keyframes motion-slide-from-right {
+@keyframes motion-menu {
   from {
     opacity: 0;
-    transform: translateX(8px);
+    transform: scale(0.96);
+  }
+}
+@keyframes motion-toast {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+@keyframes motion-disclose {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+@keyframes motion-badge {
+  from {
+    opacity: 0;
+    transform: translateX(-4px);
+  }
+}
+@keyframes motion-side-panel {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+}
+@keyframes motion-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+@keyframes motion-count {
+  from {
+    color: var(--color-text-primary);
+    transform: scale(1.35);
+  }
+}
+@keyframes motion-ripple {
+  from {
+    opacity: 0.7;
+  }
+  to {
+    opacity: 0;
+    transform: scale(4);
   }
 }
 @keyframes motion-reveal-from-left {
@@ -196,7 +260,32 @@ body,
   animation: motion-rise var(--motion-enter-fast) var(--ease-enter);
 }
 .motion-toast {
-  animation: motion-slide-from-right var(--motion-enter) var(--ease-enter);
+  animation: motion-toast var(--motion-enter) var(--ease-enter);
+}
+.motion-menu {
+  animation: motion-menu var(--motion-menu) var(--ease-enter);
+}
+.motion-disclose {
+  animation: motion-disclose var(--motion-menu) var(--ease-enter);
+}
+.motion-badge {
+  animation: motion-badge var(--motion-enter-fast) var(--ease-enter);
+}
+.motion-side-panel {
+  animation: motion-side-panel var(--motion-enter) var(--ease-enter);
+}
+.motion-pop {
+  animation: motion-pop var(--motion-menu) var(--ease-enter);
+}
+.motion-count {
+  animation: motion-count 350ms var(--ease-enter);
+}
+.motion-ripple {
+  opacity: 0;
+  animation: motion-ripple 600ms ease-out;
+}
+.motion-tooltip {
+  animation: motion-fade 100ms var(--ease-enter);
 }
 .motion-panel-reveal {
   animation: motion-reveal-from-left var(--motion-enter-slow) var(--ease-enter);
@@ -212,6 +301,10 @@ body,
   opacity: 0;
   animation: motion-ring-fade var(--motion-reveal-ring) var(--ease-exit);
 }
+.motion-request-ring {
+  --motion-reveal-ring: 900ms;
+  box-shadow: 0 0 0 2px var(--color-warning);
+}
 .motion-spin-steps {
   animation: motion-spin 1s steps(12) infinite;
 }
@@ -226,6 +319,13 @@ body,
 .motion-expand > * {
   min-height: 0;
   overflow: hidden;
+}
+
+/* A frozen copy of something that just closed, animated out by playExit. */
+[data-leaving],
+[data-leaving] * {
+  animation: none !important;
+  transition: none !important;
 }
 
 ::view-transition-group(*) {
@@ -256,6 +356,14 @@ body,
   .motion-fade,
   .motion-rise,
   .motion-toast,
+  .motion-menu,
+  .motion-disclose,
+  .motion-badge,
+  .motion-side-panel,
+  .motion-pop,
+  .motion-count,
+  .motion-ripple,
+  .motion-tooltip,
   .motion-panel-reveal,
   .motion-expand {
     animation: none;

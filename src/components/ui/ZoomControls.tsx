@@ -6,7 +6,7 @@ export function ZoomControls() {
   const shortcutLabel = useShortcutLabels();
   const { zoom, zoomIn, zoomOut, resetZoom, canZoomIn, canZoomOut } = useZoom();
   const buttonClass =
-    "px-1 rounded hover:bg-bg-hover hover:text-text-primary disabled:opacity-30 disabled:cursor-default cursor-pointer focus-visible:outline focus-visible:outline-accent";
+    "px-1 rounded hover:bg-bg-hover hover:text-text-primary disabled:opacity-30 disabled:cursor-default cursor-pointer";
 
   return (
     <div

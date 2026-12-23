@@ -133,7 +133,7 @@ function ListTabs({ label, tabs }: { label: string; tabs: ListTab[] }) {
           onClick={tab.select}
           onKeyDown={(event) => selectWithKeys(event, index)}
           title={tab.title}
-          className={`w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-colors cursor-pointer focus-visible:outline-accent ${
+          className={`w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-colors cursor-pointer ${
             tab.selected
               ? "bg-bg-active text-text-primary"
               : "text-text-secondary hover:bg-bg-hover hover:text-text-primary"

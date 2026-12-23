@@ -10,6 +10,11 @@ export function matchesProject(task: Task, project: string): boolean {
   return !project || taskProjectKey(task) === project;
 }
 
+/** The name of the project a filter value stands for, or undefined when no task is in it. */
+export function projectName(tasks: Task[], project: string): string | undefined {
+  return tasks.find((task) => taskProjectKey(task) === project)?.linearProjectName;
+}
+
 const MAX_PROJECT_LABEL_LENGTH = 32;
 
 export function projectOptionLabel(name: string): string {
