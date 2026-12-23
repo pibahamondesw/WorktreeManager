@@ -626,6 +626,7 @@ fn routine_adopted_on_its_wait(harness: &Harness, executor: &RoutineExecutor, ru
 /// The run failed with its item on its wait step, which a retry can take it from.
 fn routine_failed_on_its_wait(harness: &Harness, run_id: &str) {
     settles(harness, run_id, RunStatus::Failed);
+    wait_until(|| !harness.executor.owns(run_id));
     let run = harness.state(run_id);
     assert_eq!(run.failure_reason, Some(FailureReason::DefinitionChanged));
     let stranded = &run.items[0];
