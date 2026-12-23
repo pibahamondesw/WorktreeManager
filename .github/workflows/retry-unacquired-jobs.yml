@@ -1,0 +1,31 @@
+name: Retry jobs without a runner
+
+# GitHub sometimes gives up on assigning a runner, mostly macOS ones, and fails the run.
+on:
+  # It runs main's copy of this workflow and script, never the code of the run it inspects.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [CI, JavaScript dependency audit, Release, Release cache]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry:
+    name: Retry jobs without a runner
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # rerun the jobs
+      checks: read # read why each job ended
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Retry the run when only runners were missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: node scripts/retry-unacquired-run.mjs
