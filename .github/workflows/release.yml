@@ -48,6 +48,10 @@ jobs:
             echo "publish=true" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Check that the vault support files are registered
+        if: ${{ steps.resolve.outputs.publish == 'true' }}
+        run: node scripts/released-support-files.mjs check
+
   release:
     name: Build & publish macOS release
     needs: version
