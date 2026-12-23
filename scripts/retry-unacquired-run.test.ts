@@ -9,6 +9,7 @@ const NOT_ACQUIRED =
 
 const run = {
   id: 7,
+  name: "CI",
   workflow_id: 3,
   conclusion: "failure",
   run_attempt: 1,
@@ -80,6 +81,10 @@ it("reruns the failed jobs when they only lacked a runner", () => {
   expect(retry({}).rerun).toBe("repos/example/app/actions/runs/7/rerun-failed-jobs\n");
 });
 
+it("reruns a CI run on main even when a newer commit has its own", () => {
+  expect(retry({ run: { event: "push" }, newestRun: 8 }).rerun).not.toBe("");
+});
+
 it.each<[string, GitHub, string]>([
   ["a real failure", { jobs: [passed, broken] }, '"Tests" did not fail for lack of a runner'],
   [
@@ -95,6 +100,11 @@ it.each<[string, GitHub, string]>([
   ["a run a new push canceled", { run: { conclusion: "cancelled" } }, "it ended as cancelled"],
   ["a run out of attempts", { run: { run_attempt: 3 } }, "it already ran 3 times"],
   ["a run a newer one of any event replaced", { newestRun: 8 }, "a newer run replaced it"],
+  [
+    "a release a newer one replaced",
+    { run: { name: "Release", event: "push" }, newestRun: 8 },
+    "a newer run replaced it",
+  ],
   ["a run without failed jobs", { jobs: [passed] }, "none of its jobs failed"],
 ])("leaves %s alone", (_, github, reason) => {
   const { output, rerun } = retry(github);

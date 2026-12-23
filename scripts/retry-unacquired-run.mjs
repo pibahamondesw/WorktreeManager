@@ -29,13 +29,17 @@ function lackedRunner(job) {
   );
 }
 
-/** Rerunning an older run would cancel the newer one, which shares its concurrency group. */
-function isNewest(run) {
+/**
+ * Outside PRs each CI run checks its own commit in its own concurrency group. Any other run may
+ * share its group with a newer one, which rerunning the older would cancel.
+ */
+function isReplaced(run) {
+  if (run.name === "CI" && run.event !== "pull_request") return false;
   const { workflow_runs: runs } = get(`actions/workflows/${run.workflow_id}/runs`, {
     branch: run.head_branch,
     per_page: 1,
   });
-  return runs[0]?.id === run.id;
+  return runs[0]?.id !== run.id;
 }
 
 function reasonNotToRetry(run) {
@@ -46,7 +50,7 @@ function reasonNotToRetry(run) {
   const failed = unsuccessful.find((job) => !lackedRunner(job));
   if (failed) return `"${failed.name}" did not fail for lack of a runner`;
   if (unsuccessful.length === 0) return "none of its jobs failed";
-  if (!isNewest(run)) return "a newer run replaced it";
+  if (isReplaced(run)) return "a newer run replaced it";
   return null;
 }
 
