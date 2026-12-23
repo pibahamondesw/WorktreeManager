@@ -93,7 +93,7 @@ jobs:
         run: pnpm test
 
   rust:
-    name: Rust (clippy, fmt, test)
+    name: Rust lint (clippy, fmt)
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-26.04
@@ -141,9 +141,6 @@ jobs:
       - name: Format check
         run: cargo fmt --all --manifest-path src-tauri/Cargo.toml -- --check
 
-      - name: Test
-        run: cargo test --manifest-path src-tauri/Cargo.toml
-
   rust-macos:
     name: Rust (macOS, clippy, coverage)
     needs: changes
@@ -153,7 +150,6 @@ jobs:
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target/clippy
       CARGO_LLVM_COV_TARGET_DIR: ${{ github.workspace }}/src-tauri/target/llvm-cov-pilot
-      RUSTFLAGS: --remap-path-prefix=tests/../src=src
     permissions:
       contents: read
     steps:
@@ -278,14 +274,13 @@ jobs:
           if ($null -eq ($answer | ConvertFrom-Json).PSObject.Properties['data']) { throw "The CLI answer has no data." }
 
   rust-coverage-linux:
-    name: Rust coverage (Linux, new lines)
+    name: Rust tests and coverage (Linux)
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
-      RUSTFLAGS: --remap-path-prefix=tests/../src=src
     permissions:
       contents: read
     steps:
@@ -328,7 +323,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Files flagged by scripts/macos-changes.py are excluded here and gated by the macOS job.
-      - name: Measure focused Rust coverage
+      - name: Run every Rust test and measure coverage
         env:
           COVERAGE_BASE: ${{ needs.changes.outputs.base }}
         run: sh scripts/rust-coverage.sh
@@ -341,6 +336,22 @@ jobs:
           path: coverage/rust/linux/
           if-no-files-found: error
           retention-days: 7
+
+  # The ruleset requires this check by name. It always reports: a skipped check counts as passed.
+  rust-required:
+    name: Rust (clippy, fmt, test)
+    needs: [changes, rust, rust-coverage-linux]
+    if: always() && needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require lint, tests and coverage to pass
+        env:
+          LINT: ${{ needs.rust.result }}
+          TESTS: ${{ needs.rust-coverage-linux.result }}
+        run: |
+          echo "Lint: $LINT. Tests and coverage: $TESTS."
+          [ "$LINT" = success ] && [ "$TESTS" = success ]
 
   dependency-policy:
     name: Rust dependency policy
