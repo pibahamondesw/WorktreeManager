@@ -135,6 +135,17 @@ describe("extractPrsFromAttachments", () => {
     expect(extractPrsFromAttachments(attachments)).toHaveLength(1);
   });
 
+  it("reads a PR whose metadata is not valid JSON from its other fields", () => {
+    const attachments: GqlAttachmentNode[] = [
+      { url: "https://github.com/org/repo/pull/1", subtitle: "Merged", metadata: "{broken" },
+      { url: "https://github.com/org/repo/pull/2", metadata: { status: "closed" } },
+    ];
+    expect(extractPrsFromAttachments(attachments).map((pr) => pr.state)).toEqual([
+      "merged",
+      "closed",
+    ]);
+  });
+
   it("skips attachments with no url", () => {
     const attachments: GqlAttachmentNode[] = [
       { title: "No URL" },
@@ -144,34 +155,80 @@ describe("extractPrsFromAttachments", () => {
   });
 });
 
-it("loads projects in bounded batches and preserves successful batches on failure", async () => {
+function serviceWithRequests() {
   const service = new LinearService("test-key");
-  const request = vi.fn(
-    async (_query: string, variables: { filter: { id: { in: string[] } } }) => ({
-      data: {
-        issues: {
-          nodes: variables.filter.id.in.map((id: string) => ({
-            id,
-            project: { id: "project", name: "API" },
-            state: null,
-            labels: { nodes: [{ name: "Bug", color: "#eb5757" }] },
-            attachments: { nodes: [] },
-          })),
-        },
-      },
-    })
-  );
+  const request = vi.fn();
   Object.defineProperty(service, "gql", { value: { rawRequest: request } });
-  const ids = Array.from({ length: 101 }, (_, index) => `issue-${index}`);
-  const result = await service.fetchIssueLinearInfoBatch(ids);
-  expect(request.mock.calls.map((call) => call[1].filter.id.in.length)).toEqual([50, 50, 1]);
-  expect(Object.keys(result)).toHaveLength(101);
-  expect(result["issue-100"].project).toEqual({ id: "project", name: "API" });
-  expect(result["issue-100"].labels).toEqual([{ name: "Bug", color: "#eb5757" }]);
+  return { service, request };
+}
+
+it("loads the info of several issues in one request and reports its failure", async () => {
+  const { service, request } = serviceWithRequests();
+  const node = {
+    id: "issue",
+    project: { id: "project", name: "API" },
+    state: null,
+    labels: { nodes: [{ name: "Bug", color: "#eb5757" }] },
+    attachments: { nodes: [] },
+  };
+  request.mockResolvedValueOnce({ data: { issues: { nodes: [node] } } });
+  await expect(service.fetchIssueLinearInfoBatch(["issue", "archived"])).resolves.toEqual({
+    issue: {
+      project: { id: "project", name: "API" },
+      status: null,
+      prs: [],
+      labels: [{ name: "Bug", color: "#eb5757" }],
+    },
+  });
+  expect(request).toHaveBeenCalledExactlyOnceWith(expect.any(String), {
+    filter: { id: { in: ["issue", "archived"] } },
+  });
   request.mockRejectedValueOnce(new Error("offline"));
-  const partial = await service.fetchIssueLinearInfoBatch(ids);
-  expect(Object.keys(partial)).toHaveLength(51);
-  expect(partial["issue-0"]).toBeUndefined();
+  await expect(service.fetchIssueLinearInfoBatch(["issue"])).rejects.toThrow("offline");
+});
+
+it("reads an issue with its project in one request", async () => {
+  const { service, request } = serviceWithRequests();
+  const issue = { id: "issue", identifier: "WOR-1", title: "Thing", branchName: "wor-1" };
+  request.mockResolvedValueOnce({
+    data: { issue: { ...issue, description: null, project: { id: "project", name: "App" } } },
+  });
+  await expect(service.getIssue("WOR-1")).resolves.toEqual({
+    ...issue,
+    description: undefined,
+    projectId: "project",
+    projectName: "App",
+  });
+  expect(request).toHaveBeenCalledOnce();
+});
+
+describe("starting an issue", () => {
+  const startable = (type: string, nodes = [{ id: "in-progress" }]) => ({
+    data: { issue: { state: { type }, team: { states: { nodes } } } },
+  });
+
+  it("moves it to In Progress with one read and one write", async () => {
+    const { service, request } = serviceWithRequests();
+    request
+      .mockResolvedValueOnce(startable("unstarted"))
+      .mockResolvedValueOnce({ data: { issueUpdate: { success: true } } });
+    await service.startIssue("issue");
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenLastCalledWith(expect.stringContaining("issueUpdate"), {
+      id: "issue",
+      input: { stateId: "in-progress" },
+    });
+  });
+
+  it.each([
+    ["was already started", startable("started")],
+    ["belongs to a team without In Progress", startable("backlog", [])],
+  ])("only reads one that %s", async (_case, response) => {
+    const { service, request } = serviceWithRequests();
+    request.mockResolvedValueOnce(response);
+    await service.startIssue("issue");
+    expect(request).toHaveBeenCalledOnce();
+  });
 });
 
 it("creates an assigned issue with nested data returned by the mutation", async () => {
@@ -252,15 +309,8 @@ describe("Linear issue suggestions", () => {
     nodes,
     pageInfo: { hasNextPage: next !== null, endCursor: next },
   });
-  const setup = () => {
-    const service = new LinearService("test-key");
-    const request = vi.fn();
-    Object.defineProperty(service, "gql", { value: { rawRequest: request } });
-    return { service, request };
-  };
-
   it("orders all five groups by relevance, then urgency, and keeps overlaps in the first group", async () => {
-    const { service, request } = setup();
+    const { service, request } = serviceWithRequests();
     for (const [index] of filters.entries()) {
       request.mockResolvedValueOnce({
         data: {
@@ -306,7 +356,7 @@ describe("Linear issue suggestions", () => {
   });
 
   it("loads later pages before sorting and uses recency to break priority ties", async () => {
-    const { service, request } = setup();
+    const { service, request } = serviceWithRequests();
     request.mockImplementation(
       async (
         _query: string,
@@ -334,7 +384,7 @@ describe("Linear issue suggestions", () => {
   });
 
   it("falls back to issues in all viewer teams only when every personal group is empty", async () => {
-    const { service, request } = setup();
+    const { service, request } = serviceWithRequests();
     for (let index = 0; index < filters.length; index++)
       request.mockResolvedValueOnce({ data: { issues: page([]) } });
     request
@@ -363,7 +413,7 @@ describe("Linear issue suggestions", () => {
   });
 
   it("returns no suggestions when the viewer has no teams", async () => {
-    const { service, request } = setup();
+    const { service, request } = serviceWithRequests();
     for (let index = 0; index < filters.length; index++)
       request.mockResolvedValueOnce({ data: { issues: page([]) } });
     request.mockResolvedValueOnce({ data: { viewer: { teams: page([]) } } });
@@ -372,14 +422,70 @@ describe("Linear issue suggestions", () => {
   });
 
   it("propagates load failures rather than treating them as empty results", async () => {
-    const { service, request } = setup();
+    const { service, request } = serviceWithRequests();
     request.mockRejectedValue(new Error("offline"));
     await expect(service.fetchSuggestedIssues()).rejects.toThrow("offline");
     expect(request).toHaveBeenCalledTimes(5);
   });
 
+  it("reuses recent suggestions, also while they load, and asks again after a minute", async () => {
+    vi.useFakeTimers();
+    const { service, request } = serviceWithRequests();
+    request.mockResolvedValue({ data: { issues: page([node("mine")]) } });
+    const [first, second] = await Promise.all([
+      service.fetchSuggestedIssues(),
+      service.fetchSuggestedIssues(),
+    ]);
+    expect(second).toBe(first);
+    expect(request).toHaveBeenCalledTimes(5);
+    vi.advanceTimersByTime(60_000);
+    await service.fetchSuggestedIssues();
+    expect(request).toHaveBeenCalledTimes(10);
+    vi.useRealTimers();
+  });
+
+  it("asks again after a failure", async () => {
+    const { service, request } = serviceWithRequests();
+    request.mockRejectedValue(new Error("offline"));
+    await expect(service.fetchSuggestedIssues("term")).rejects.toThrow("offline");
+    request
+      .mockReset()
+      .mockResolvedValueOnce({ data: { viewer: { id: "viewer" } } })
+      .mockResolvedValueOnce({ data: { searchIssues: { nodes: [] } } });
+    await expect(service.fetchSuggestedIssues("term")).resolves.toEqual([]);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks for the viewer once across searches and does not repeat a recent one", async () => {
+    const { service, request } = serviceWithRequests();
+    request.mockImplementation(async (query: string) =>
+      query.includes("SearchIssues")
+        ? { data: { searchIssues: { nodes: [] } } }
+        : { data: { viewer: { id: "viewer" } } }
+    );
+    await service.fetchSuggestedIssues("one");
+    await service.fetchSuggestedIssues("two");
+    await service.fetchSuggestedIssues(" one ");
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it("shows an issue right after creating it", async () => {
+    const { service, request } = serviceWithRequests();
+    let issues = [node("old")];
+    request.mockImplementation(async (query: string) => {
+      if (query.includes("CreateIssue")) {
+        issues = [...issues, node("new")];
+        return { data: { issueCreate: { success: true, issue: node("new") } } };
+      }
+      return { data: { viewer: { id: "viewer" }, issues: page(issues) } };
+    });
+    await service.fetchSuggestedIssues();
+    await service.createIssue({ teamId: "team", title: "new" });
+    expect((await service.fetchSuggestedIssues()).map((issue) => issue.id)).toEqual(["old", "new"]);
+  });
+
   it("preserves remote search with assigned issues first", async () => {
-    const { service, request } = setup();
+    const { service, request } = serviceWithRequests();
     request.mockResolvedValueOnce({ data: { viewer: { id: "viewer" } } }).mockResolvedValueOnce({
       data: {
         searchIssues: {

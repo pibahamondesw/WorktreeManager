@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
 import { IssueLinearInfo, PullRequestInfo, Task, Workspace } from "../types";
+import { refreshGithubPrs, resetGithubCache } from "./github";
 import { LINEAR_REFRESH_INTERVAL_MS, TaskLinearStore } from "./taskLinear";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 const pr: PullRequestInfo = {
   number: 12,
@@ -222,24 +226,64 @@ it("reports each task's pull requests once GitHub has refreshed them", async () 
   await vi.waitFor(() => expect(reportPrs).toHaveBeenCalledWith([{ task, prs: [pr] }]));
 });
 
-it("retries an empty Linear response instead of caching a network failure as fresh", async () => {
-  const { store, fetch } = fixture();
-  fetch.mockResolvedValueOnce({});
-  await store.refreshIssues(workspace, ["i1"]);
-  expect(store.taskInfo(task, workspace)).toBeUndefined();
-  await store.refreshIssues(workspace, ["i1"]);
-  expect(fetch).toHaveBeenCalledTimes(2);
-  expect(store.taskInfo(task, workspace)).toEqual(info);
-});
-
-it("only renews returned issues when a stale batch receives a partial response", async () => {
+it("counts an issue Linear does not return as fetched, and keeps what was known of it", async () => {
   const { store, fetch } = fixture();
   await store.refreshIssues(workspace, ["i1", "i2"]);
   vi.advanceTimersByTime(LINEAR_REFRESH_INTERVAL_MS);
   fetch.mockResolvedValueOnce({ i1: info });
   await store.refreshIssues(workspace, ["i1", "i2"]);
-  expect(store.info(workspace)).toEqual({ i1: info, i2: info });
+  vi.advanceTimersByTime(60 * 1000);
   await store.refreshIssues(workspace, ["i1", "i2"]);
-  expect(fetch).toHaveBeenCalledTimes(3);
-  expect(fetch).toHaveBeenLastCalledWith(["i2"]);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(store.info(workspace)).toEqual({ i1: info, i2: info });
+});
+
+it("retries a failed Linear query on the next cycle", async () => {
+  const { store, fetch } = fixture();
+  fetch.mockRejectedValueOnce(new Error("offline"));
+  await expect(store.refreshIssues(workspace, ["i1"])).rejects.toThrow("offline");
+  vi.advanceTimersByTime(60 * 1000);
+  await store.refreshIssues(workspace, ["i1"]);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(store.taskInfo(task, workspace)).toEqual(info);
+});
+
+it("loads issues in bounded batches and keeps the ones that succeed", async () => {
+  const { store, fetch } = fixture();
+  fetch.mockRejectedValueOnce(new Error("offline"));
+  const ids = Array.from({ length: 101 }, (_, index) => `i${index}`);
+  await expect(store.refreshIssues(workspace, ids)).rejects.toThrow("offline");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch.mock.calls.map(([batch]) => batch.length)).toEqual([50, 50, 1]);
+  expect(Object.keys(store.info(workspace))).toHaveLength(51);
+  await store.refreshIssues(workspace, ids);
+  expect(fetch).toHaveBeenLastCalledWith(ids.slice(0, 50));
+});
+
+it("asks GitHub once per cycle for the PRs of every workspace, repeating none", async () => {
+  vi.mocked(invoke).mockResolvedValue({});
+  resetGithubCache();
+  const other = { ...workspace, id: "w2", linearApiKey: "other-key" };
+  const shared = { ...pr, number: 13 };
+  const store = new TaskLinearStore({
+    linear: (apiKey) => ({
+      fetchIssueLinearInfoBatch: async (ids) =>
+        Object.fromEntries(
+          ids.map((id) => [id, { ...info, prs: apiKey === "key" ? [pr] : [pr, shared] }])
+        ),
+    }),
+    resolveSlug: async () => null,
+    refreshPrs: refreshGithubPrs,
+    reportPrs: vi.fn(),
+  });
+  const tasks = [task, { ...task, id: "t2", workspaceId: "w2", linearIssueId: "i2" }];
+  const stop = store.watch(tasks, [workspace, other]);
+  await vi.advanceTimersByTimeAsync(60 * 1000);
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("github_pr_status_batch", {
+    prs: [
+      { repoSlug: "org/web", number: 12 },
+      { repoSlug: "org/web", number: 13 },
+    ],
+  });
+  stop();
 });
