@@ -18,6 +18,7 @@ use crate::commands::doppler::repo_uses_doppler;
 use crate::commands::editor::gui_app_exists;
 use crate::commands::github::{authentication, run_gh, GithubError, GithubFailure};
 use crate::commands::login_shell::{remember_availability, LoginShell};
+use crate::commands::profile_environment::profile_environments;
 
 #[derive(serde::Serialize)]
 pub struct CliProbe {
@@ -67,6 +68,7 @@ pub async fn doctor_probe(
     repo_paths: Vec<String>,
 ) -> Result<DoctorReport, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        profile_environments().forget();
         let clis = probe_clis(&clis);
         let has_gh = clis
             .iter()

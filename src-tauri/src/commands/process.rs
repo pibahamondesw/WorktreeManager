@@ -29,10 +29,12 @@ pub struct OwnedProcess {
 
 impl OwnedProcess {
     pub fn spawn(command: &mut Command) -> Result<Self, String> {
+        Self::try_spawn(command).map_err(|error| error.to_string())
+    }
+
+    pub fn try_spawn(command: &mut Command) -> io::Result<Self> {
         Ok(Self {
-            child: platform::own_group(command)
-                .spawn()
-                .map_err(|error| error.to_string())?,
+            child: platform::own_group(command).spawn()?,
             terminated: false,
         })
     }

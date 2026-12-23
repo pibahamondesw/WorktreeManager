@@ -1656,6 +1656,15 @@ fn cli_forge_fast_forwards_to_the_remote_branch_and_never_over_local_commits() {
 }
 
 #[test]
+fn cli_forge_reports_a_gh_that_cannot_start_as_not_installed() {
+    let dir = TempDir::new("missing-gh");
+    let forge = CliForge::with("/nonexistent/wtm-gh", Vec::new());
+    let error = forge.set_draft(&dir.0, 7, true).unwrap_err();
+    assert_eq!(error.failure, GithubFailure::NotInstalled);
+    assert!(error.to_string().starts_with("gh pr: "), "{error}");
+}
+
+#[test]
 fn cli_forge_stops_a_push_whose_hooks_outlast_the_timeout() {
     let (_remote, clone) = clone_with_remote();
     hook(&clone.0, "#!/bin/sh\nsleep 30\n");

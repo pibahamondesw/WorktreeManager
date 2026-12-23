@@ -10,8 +10,10 @@ use super::login_shell::LoginShell;
 use super::process::OwnedProcess;
 
 mod error;
+mod launch;
 
 pub use error::{GithubError, GithubFailure};
+pub(crate) use launch::run_gh_launch;
 
 #[derive(serde::Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -71,7 +73,8 @@ pub(super) fn run_process(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut process = OwnedProcess::spawn(command)?;
+    let mut process =
+        OwnedProcess::try_spawn(command).map_err(|error| GithubError::from_spawn(&error))?;
     let stdout = read_all(process.child_mut().stdout.take().unwrap());
     let stderr = read_all(process.child_mut().stderr.take().unwrap());
     let mut stdin = process.child_mut().stdin.take().unwrap();
@@ -115,12 +118,9 @@ pub(super) fn run_gh(args: &[&str], input: &[u8]) -> Result<Vec<u8>, GithubError
 
 fn run_logged(program: &str, args: &[&str], input: &[u8]) -> Result<Vec<u8>, GithubError> {
     let allow_partial = args.first() == Some(&"api");
-    run_process(
-        &mut LoginShell::program(program, args).command(),
-        input,
-        Duration::from_secs(30),
-        allow_partial,
-    )
+    run_gh_launch(&LoginShell::program(program, args), |command| {
+        run_process(command, input, Duration::from_secs(30), allow_partial)
+    })
     .inspect_err(|error| {
         let failed = format!("gh {} failed: {error}", args[..2.min(args.len())].join(" "));
         log::warn!("{failed}");
