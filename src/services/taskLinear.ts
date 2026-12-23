@@ -6,6 +6,8 @@ import { reportPrChanges, TaskPrs } from "./automationEvents";
 import { LinearService } from "./linear";
 
 export const LINEAR_REFRESH_INTERVAL_MS = 15 * 60 * 1000;
+/** Each batch is its own request, so one that fails does not discard the others. */
+const MAX_ISSUES_PER_REQUEST = 50;
 
 export interface RefreshClock {
   refreshedAt: number;
@@ -178,7 +180,7 @@ export class TaskLinearStore {
         if (account.info[id]) cached[id] = account.info[id];
         continue;
       }
-      if (!account.batch) {
+      if (!account.batch || account.batch.ids.size >= MAX_ISSUES_PER_REQUEST) {
         const batchIds = new Set<string>();
         const promise = Promise.resolve().then(async () => {
           account.batch = undefined;
@@ -186,9 +188,7 @@ export class TaskLinearStore {
             const info = await this.ports.linear(apiKey).fetchIssueLinearInfoBatch([...batchIds]);
             if (this.accounts.get(apiKey) !== account) return {};
             account.info = { ...account.info, ...info };
-            for (const issueId of batchIds) {
-              if (info[issueId]) account.fetchedAt.set(issueId, Date.now());
-            }
+            for (const issueId of batchIds) account.fetchedAt.set(issueId, Date.now());
             this.publish();
             return info;
           } finally {

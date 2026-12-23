@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -50,6 +50,12 @@ fn validate_repo(slug: &str) -> Result<(&str, &str), String> {
     Ok((parts[0], parts[1]))
 }
 
+fn has_partial_data(output: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(output).is_ok_and(|value| {
+        value["data"]["repository"].is_object() || value["data"].get(repo_alias(0)).is_some()
+    })
+}
+
 pub(super) fn run_process(
     command: &mut Command,
     input: &[u8],
@@ -94,12 +100,7 @@ pub(super) fn run_process(
         .join()
         .map_err(|_| "Could not read GitHub response")?
         .map_err(|_| "Could not read GitHub response")?;
-    if completed
-        && allow_partial
-        && serde_json::from_slice::<Value>(&output)
-            .ok()
-            .is_some_and(|value| value["data"]["repository"].is_object())
-    {
+    if completed && allow_partial && has_partial_data(&output) {
         return Ok(output);
     }
     result.map(|_| output)
@@ -115,17 +116,53 @@ fn run_gh(args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
     )
 }
 
-fn batch_payload(repo_slug: &str, numbers: &[u32]) -> Result<Value, String> {
-    let (owner, name) = validate_repo(repo_slug)?;
-    if numbers.contains(&0) {
-        return Err("Invalid pull request number".into());
+#[derive(serde::Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubPrRef {
+    repo_slug: String,
+    number: u32,
+}
+
+type PrsByRepo = BTreeMap<String, BTreeSet<u32>>;
+
+fn repo_alias(index: usize) -> String {
+    format!("repo{index}")
+}
+
+/// Leaves out malformed references, so one never fails the pull requests batched with it.
+fn group_by_repo(prs: Vec<GithubPrRef>) -> PrsByRepo {
+    let mut repos = PrsByRepo::new();
+    for pr in prs {
+        if pr.number > 0 && validate_repo(&pr.repo_slug).is_ok() {
+            repos.entry(pr.repo_slug).or_default().insert(pr.number);
+        }
     }
-    let fields = numbers.iter().collect::<BTreeSet<_>>().into_iter().map(|number| format!(
-        "pr{number}: pullRequest(number: {number}) {{ state isDraft mergeable reviewDecision latestReviews(first: 20) {{ nodes {{ state author {{ __typename }} }} }} latestOpinionatedReviews(first: 20) {{ nodes {{ state author {{ __typename }} }} }} labels(first: 20) {{ nodes {{ name color }} }} commits(last: 1) {{ nodes {{ commit {{ oid statusCheckRollup {{ state contexts(first: 1) {{ totalCount checkRunCountsByState {{ state count }} statusContextCountsByState {{ state count }} }} }} }} }} }} }}"
-    )).collect::<Vec<_>>().join(" ");
-    Ok(
-        json!({"query": format!("query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {fields} }} }}"), "variables": {"owner": owner, "name": name}}),
-    )
+    repos
+}
+
+fn batch_payload(repos: &PrsByRepo) -> Value {
+    let mut parameters = Vec::new();
+    let mut selections = Vec::new();
+    let mut variables = serde_json::Map::new();
+    for (index, (slug, numbers)) in repos.iter().enumerate() {
+        let (owner, name) = slug.split_once('/').unwrap_or_default();
+        let fields = numbers.iter().map(|number| format!(
+            "pr{number}: pullRequest(number: {number}) {{ state isDraft mergeable reviewDecision latestReviews(first: 20) {{ nodes {{ state author {{ __typename }} }} }} latestOpinionatedReviews(first: 20) {{ nodes {{ state author {{ __typename }} }} }} labels(first: 20) {{ nodes {{ name color }} }} commits(last: 1) {{ nodes {{ commit {{ oid statusCheckRollup {{ state contexts(first: 1) {{ totalCount checkRunCountsByState {{ state count }} statusContextCountsByState {{ state count }} }} }} }} }} }} }}"
+        )).collect::<Vec<_>>().join(" ");
+        let alias = repo_alias(index);
+        parameters.push(format!("$owner{index}: String!, $name{index}: String!"));
+        selections.push(format!(
+            "{alias}: repository(owner: $owner{index}, name: $name{index}) {{ {fields} }}"
+        ));
+        variables.insert(format!("owner{index}"), owner.into());
+        variables.insert(format!("name{index}"), name.into());
+    }
+    let query = format!(
+        "query({}) {{ {} }}",
+        parameters.join(", "),
+        selections.join(" ")
+    );
+    json!({"query": query, "variables": variables})
 }
 
 const UNFINISHED_CHECK_STATES: [&str; 6] = [
@@ -209,14 +246,9 @@ fn reviewed_by(pr: &Value, list: &str, review_state: &str) -> &'static str {
     }
 }
 
-fn parse_statuses(bytes: &[u8]) -> Result<HashMap<u32, GithubPrStatus>, String> {
-    let value: Value = serde_json::from_slice(bytes).map_err(|_| "Invalid GitHub response")?;
-    let repo = value
-        .pointer("/data/repository")
-        .and_then(Value::as_object)
-        .ok_or("GitHub repository unavailable")?;
+fn repo_statuses(repo: &Value) -> HashMap<u32, GithubPrStatus> {
     let mut statuses = HashMap::new();
-    for (alias, pr) in repo {
+    for (alias, pr) in repo.as_object().into_iter().flatten() {
         let Some(number) = alias.strip_prefix("pr").and_then(|n| n.parse().ok()) else {
             continue;
         };
@@ -283,27 +315,44 @@ fn parse_statuses(bytes: &[u8]) -> Result<HashMap<u32, GithubPrStatus>, String> 
             },
         );
     }
+    statuses
+}
+
+type PrStatuses = HashMap<String, GithubPrStatus>;
+
+/// Statuses by `owner/name#number`. A pull request GitHub cannot show is left out.
+fn parse_batch(repos: &PrsByRepo, bytes: &[u8]) -> Result<PrStatuses, String> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|_| "Invalid GitHub response")?;
+    let data = value["data"]
+        .as_object()
+        .ok_or("GitHub pull requests unavailable")?;
+    let mut statuses = PrStatuses::new();
+    for (index, slug) in repos.keys().enumerate() {
+        let repo = data.get(&repo_alias(index)).unwrap_or(&Value::Null);
+        for (number, status) in repo_statuses(repo) {
+            statuses.insert(format!("{slug}#{number}"), status);
+        }
+    }
     Ok(statuses)
 }
 
-#[tauri::command]
-pub async fn github_pr_status_batch(
-    repo_slug: String,
-    pr_numbers: Vec<u32>,
-) -> Result<HashMap<u32, GithubPrStatus>, String> {
-    let payload = batch_payload(&repo_slug, &pr_numbers)?;
-    if pr_numbers.is_empty() {
-        return Ok(HashMap::new());
+fn query_statuses(prs: Vec<GithubPrRef>, gh: GhRunner) -> Result<PrStatuses, String> {
+    let repos = group_by_repo(prs);
+    if repos.is_empty() {
+        return Ok(PrStatuses::new());
     }
-    tauri::async_runtime::spawn_blocking(move || {
-        let bytes = run_gh(
-            &["api", "graphql", "--hostname", "github.com", "--input", "-"],
-            &serde_json::to_vec(&payload).unwrap(),
-        )?;
-        parse_statuses(&bytes)
-    })
-    .await
-    .map_err(|_| "GitHub task failed".to_string())?
+    let bytes = gh(
+        &["api", "graphql", "--hostname", "github.com", "--input", "-"],
+        &serde_json::to_vec(&batch_payload(&repos)).unwrap(),
+    )?;
+    parse_batch(&repos, &bytes)
+}
+
+#[tauri::command]
+pub async fn github_pr_status_batch(prs: Vec<GithubPrRef>) -> Result<PrStatuses, String> {
+    tauri::async_runtime::spawn_blocking(move || query_statuses(prs, run_gh))
+        .await
+        .map_err(|_| "GitHub task failed".to_string())?
 }
 
 #[derive(serde::Serialize, Debug, PartialEq)]
@@ -456,16 +505,69 @@ mod tests {
         );
     }
 
+    fn parse_statuses(bytes: &[u8]) -> Result<HashMap<u32, GithubPrStatus>, String> {
+        let value: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+        Ok(repo_statuses(&value["data"]["repository"]))
+    }
+
+    fn pr_ref(repo_slug: &str, number: u32) -> GithubPrRef {
+        GithubPrRef {
+            repo_slug: repo_slug.into(),
+            number,
+        }
+    }
+
     #[test]
-    fn batch_deduplicates_and_validates_inputs() {
-        let payload = batch_payload("org/repo", &[2, 2, 3]).unwrap();
+    fn one_query_covers_every_repository_without_repeating_or_malformed_prs() {
+        let prs = [
+            ("org/web", 2),
+            ("org/api", 2),
+            ("org/web", 2),
+            ("org/web", 3),
+            ("org/web;bad", 2),
+            ("org/web", 0),
+        ];
+        let repos = group_by_repo(prs.map(|(slug, number)| pr_ref(slug, number)).to_vec());
+        let payload = batch_payload(&repos);
+        let query = payload["query"].as_str().unwrap();
+        assert_eq!(query.matches("repository(").count(), 2);
+        assert_eq!(query.matches("pr2: pullRequest(number: 2)").count(), 2);
+        assert_eq!(query.matches("pullRequest(").count(), 3);
         assert_eq!(
-            payload["query"].as_str().unwrap().matches("pr2:").count(),
-            1
+            payload["variables"],
+            json!({"owner0": "org", "name0": "api", "owner1": "org", "name1": "web"})
         );
-        assert_eq!(payload["variables"]["owner"], "org");
-        assert!(batch_payload("org/repo;bad", &[2]).is_err());
-        assert!(batch_payload("org/repo", &[0]).is_err());
+    }
+
+    #[test]
+    fn an_inaccessible_repository_does_not_affect_the_others() {
+        let statuses = query_statuses(vec![pr_ref("org/gone", 1), pr_ref("org/web", 1)], |_, _| {
+            Ok(br#"{"data":{"repo0":null,"repo1":{"pr1":{"state":"OPEN","isDraft":false}}},"errors":[{"type":"NOT_FOUND"}]}"#.to_vec())
+        })
+        .unwrap();
+        assert_eq!(statuses.keys().collect::<Vec<_>>(), ["org/web#1"]);
+    }
+
+    #[test]
+    fn a_batch_reports_failures_and_skips_github_without_valid_prs() {
+        let offline: GhRunner = |_, _| Err("offline".into());
+        assert_eq!(
+            query_statuses(vec![pr_ref("org/web", 1)], offline).unwrap_err(),
+            "offline"
+        );
+        let unavailable: GhRunner = |_, _| Ok(br#"{"data":null}"#.to_vec());
+        assert!(query_statuses(vec![pr_ref("org/web", 1)], unavailable).is_err());
+        let only_malformed = github_pr_status_batch(vec![pr_ref("bad", 1)]);
+        assert!(tauri::async_runtime::block_on(only_malformed)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn a_batch_of_only_inaccessible_repositories_is_an_answer() {
+        assert!(has_partial_data(br#"{"data":{"repo0":null}}"#));
+        assert!(!has_partial_data(br#"{"data":{"repository":null}}"#));
+        assert!(!has_partial_data(b"bad"));
     }
 
     #[test]

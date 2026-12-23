@@ -80,6 +80,13 @@ interface ViewerTeamsResponse {
   };
 }
 
+interface StartableIssueResponse {
+  issue: {
+    state: { type: string };
+    team: { states: { nodes: { id: string }[] } };
+  };
+}
+
 interface IssueStateResponse {
   issue: { state: { name: string; type: string } | null } | null;
 }
@@ -256,6 +263,29 @@ const SEARCH_ISSUES_QUERY = `
   }
 `;
 
+const ISSUE_QUERY = `
+  query Issue($id: String!) {
+    issue(id: $id) {
+      id identifier title branchName description priority updatedAt
+      state { name type }
+      project { id name }
+    }
+  }
+`;
+
+const STARTABLE_ISSUE_QUERY = `
+  query StartableIssue($id: String!) {
+    issue(id: $id) {
+      state { type }
+      team {
+        states(filter: { type: { eq: "started" }, name: { eqIgnoreCase: "in progress" } }, first: 1) {
+          nodes { id }
+        }
+      }
+    }
+  }
+`;
+
 const VIEWER_ID_QUERY = `
   query { viewer { id } }
 `;
@@ -305,6 +335,15 @@ function mapIssueNode(node: GqlIssueNode): LinearIssue {
   };
 }
 
+function parseMetadata(metadata: string | Record<string, unknown>): unknown {
+  if (typeof metadata !== "string") return metadata;
+  try {
+    return JSON.parse(metadata);
+  } catch {
+    return null;
+  }
+}
+
 export function extractPrsFromAttachments(attachments: GqlAttachmentNode[]): PullRequestInfo[] {
   const prs: PullRequestInfo[] = [];
   const seen = new Set<string>();
@@ -320,7 +359,7 @@ export function extractPrsFromAttachments(attachments: GqlAttachmentNode[]): Pul
     let state = "open";
     const meta = att.metadata;
     if (meta) {
-      const parsed: unknown = typeof meta === "string" ? JSON.parse(meta) : meta;
+      const parsed = parseMetadata(meta);
       const metadata = parsed && typeof parsed === "object" ? parsed : {};
       const metaState =
         ("status" in metadata ? metadata.status : undefined) ??
@@ -348,6 +387,8 @@ export function extractPrsFromAttachments(attachments: GqlAttachmentNode[]): Pul
   return prs;
 }
 
+const SUGGESTIONS_TTL_MS = 60_000;
+
 /** How long a Linear request may run, so one that never settles cannot stall an operation. */
 const LINEAR_REQUEST_TIMEOUT_MS = 60_000;
 
@@ -374,6 +415,8 @@ function requestDeadline(timeoutMs: number): AbortSignal {
 
 export class LinearService {
   private client: LinearClient;
+  private viewerId?: Promise<string>;
+  private suggestions = new Map<string, { requestedAt: number; issues: Promise<LinearIssue[]> }>();
 
   constructor(apiKey: string, requestTimeoutMs = LINEAR_REQUEST_TIMEOUT_MS) {
     this.client = timedClient(apiKey, requestTimeoutMs);
@@ -387,26 +430,52 @@ export class LinearService {
     return fetchOrgUrlKey(this.client);
   }
 
-  async fetchSuggestedIssues(query?: string): Promise<LinearIssue[]> {
-    if (query && query.trim().length > 0) {
-      const [viewerRes, searchRes] = await Promise.all([
-        this.gql.rawRequest<ViewerIdResponse, Record<string, unknown>>(VIEWER_ID_QUERY, {}),
-        this.gql.rawRequest<SearchIssuesResponse, Record<string, unknown>>(SEARCH_ISSUES_QUERY, {
-          query: query.trim(),
-          first: 50,
-        }),
-      ]);
-      const viewerId = viewerRes.data!.viewer.id;
-      const nodes = searchRes.data!.searchIssues.nodes;
+  private fetchViewerId(): Promise<string> {
+    if (this.viewerId) return this.viewerId;
+    const request = this.gql
+      .rawRequest<ViewerIdResponse, Record<string, unknown>>(VIEWER_ID_QUERY, {})
+      .then((res) => res.data!.viewer.id);
+    this.viewerId = request;
+    request.catch(() => (this.viewerId = undefined));
+    return request;
+  }
 
-      const mine: LinearIssue[] = [];
-      const others: LinearIssue[] = [];
-      for (const n of nodes) {
-        (n.assignee?.id === viewerId ? mine : others).push(mapIssueNode(n));
-      }
-      return [...mine, ...others];
+  /** The viewer's open issues, or the ones matching `query`. Repeating a recent request reuses it. */
+  fetchSuggestedIssues(query = ""): Promise<LinearIssue[]> {
+    const term = query.trim();
+    const now = Date.now();
+    for (const [key, { requestedAt }] of this.suggestions)
+      if (now - requestedAt >= SUGGESTIONS_TTL_MS) this.suggestions.delete(key);
+    const recent = this.suggestions.get(term);
+    if (recent) return recent.issues;
+    const entry = {
+      requestedAt: now,
+      issues: term ? this.searchIssues(term) : this.fetchViewerIssues(),
+    };
+    this.suggestions.set(term, entry);
+    entry.issues.catch(() => {
+      if (this.suggestions.get(term) === entry) this.suggestions.delete(term);
+    });
+    return entry.issues;
+  }
+
+  private async searchIssues(query: string): Promise<LinearIssue[]> {
+    const [viewerId, searchRes] = await Promise.all([
+      this.fetchViewerId(),
+      this.gql.rawRequest<SearchIssuesResponse, Record<string, unknown>>(SEARCH_ISSUES_QUERY, {
+        query,
+        first: 50,
+      }),
+    ]);
+    const mine: LinearIssue[] = [];
+    const others: LinearIssue[] = [];
+    for (const n of searchRes.data!.searchIssues.nodes) {
+      (n.assignee?.id === viewerId ? mine : others).push(mapIssueNode(n));
     }
+    return [...mine, ...others];
+  }
 
+  private async fetchViewerIssues(): Promise<LinearIssue[]> {
     const me = { isMe: { eq: true } };
     const groups = await Promise.all(
       [
@@ -477,16 +546,19 @@ export class LinearService {
     projectId?: string;
     projectName?: string;
   }> {
-    const issue = await this.client.issue(id);
-    const project = await issue.project;
+    const res = await this.gql.rawRequest<{ issue: GqlIssueNode }, Record<string, unknown>>(
+      ISSUE_QUERY,
+      { id }
+    );
+    const { issue } = res.data!;
     return {
       id: issue.id,
       identifier: issue.identifier,
       title: issue.title,
       branchName: issue.branchName,
       description: issue.description ?? undefined,
-      projectId: project?.id,
-      projectName: project?.name,
+      projectId: issue.project?.id,
+      projectName: issue.project?.name,
     };
   }
 
@@ -500,10 +572,7 @@ export class LinearService {
     title: string;
     description?: string;
   }): Promise<LinearIssue> {
-    const viewer = await this.gql.rawRequest<ViewerIdResponse, Record<string, unknown>>(
-      VIEWER_ID_QUERY,
-      {}
-    );
+    const assigneeId = await this.fetchViewerId();
     const result = await this.gql.rawRequest<
       { issueCreate: { success: boolean; issue: GqlIssueNode | null } },
       Record<string, unknown>
@@ -525,12 +594,13 @@ export class LinearService {
           teamId: input.teamId,
           title: input.title,
           description: input.description || undefined,
-          assigneeId: viewer.data!.viewer.id,
+          assigneeId,
         },
       }
     );
     const payload = result.data?.issueCreate;
     if (!payload?.success || !payload.issue) throw new Error("Linear rejected the issue creation");
+    this.suggestions.clear();
     return mapIssueNode(payload.issue);
   }
 
@@ -551,7 +621,7 @@ export class LinearService {
     return res.data!.issue;
   }
 
-  private async updateMarkedIssue(id: string, input: Record<string, unknown>): Promise<void> {
+  private async updateIssue(id: string, input: Record<string, unknown>): Promise<void> {
     const res = await this.gql.rawRequest<
       { issueUpdate: { success: boolean } },
       Record<string, unknown>
@@ -667,7 +737,7 @@ export class LinearService {
         : {}),
     };
     const updated = Object.keys(changes).length > 0;
-    if (updated) await this.updateMarkedIssue(existing.id, changes);
+    if (updated) await this.updateIssue(existing.id, changes);
     const { id, identifier, url, branchName } = existing;
     return {
       id,
@@ -698,7 +768,7 @@ export class LinearService {
     if (named(issue.state)) return { identifier: issue.identifier, changed: false };
     const target = issue.team.states.nodes.find(named);
     if (!target) throw new Error(`Linear state ${state} not found in the issue's team`);
-    await this.updateMarkedIssue(issue.id, { stateId: target.id });
+    await this.updateIssue(issue.id, { stateId: target.id });
     return { identifier: issue.identifier, changed: true };
   }
 
@@ -708,25 +778,14 @@ export class LinearService {
   }
 
   async startIssue(issueId: string): Promise<void> {
-    const issue = await this.client.issue(issueId);
-    const currentState = await issue.state;
-
-    const startableTypes = ["triage", "backlog", "unstarted"];
-    if (currentState && !startableTypes.includes(currentState.type)) {
-      return;
-    }
-
-    const team = await issue.team;
-    if (!team) return;
-
-    const states = await team.states();
-    const inProgress = states.nodes.find(
-      (s) => s.type === "started" && s.name.toLowerCase() === "in progress"
+    const res = await this.gql.rawRequest<StartableIssueResponse, Record<string, unknown>>(
+      STARTABLE_ISSUE_QUERY,
+      { id: issueId }
     );
-
-    if (inProgress) {
-      await this.client.updateIssue(issueId, { stateId: inProgress.id });
-    }
+    const { state, team } = res.data!.issue;
+    const inProgress = team.states.nodes[0];
+    if (!["triage", "backlog", "unstarted"].includes(state.type) || !inProgress) return;
+    await this.updateIssue(issueId, { stateId: inProgress.id });
   }
 
   async getIssueStatus(issueId: string): Promise<{ name: string; type: string } | null> {
@@ -759,42 +818,22 @@ export class LinearService {
     }
   }
 
+  /** Info of up to 50 issues. One Linear cannot show, such as an archived one, is left out. */
   async fetchIssueLinearInfoBatch(issueIds: string[]): Promise<Record<string, IssueLinearInfo>> {
-    if (issueIds.length === 0) return {};
-    if (issueIds.length > 50) {
-      const result: Record<string, IssueLinearInfo> = {};
-      for (let offset = 0; offset < issueIds.length; offset += 50) {
-        Object.assign(
-          result,
-          await this.fetchIssueLinearInfoBatch(issueIds.slice(offset, offset + 50))
-        );
-      }
-      return result;
+    const res = await this.gql.rawRequest<IssuesBatchResponse, Record<string, unknown>>(
+      ISSUES_BATCH_QUERY,
+      { filter: { id: { in: issueIds } } }
+    );
+    const result: Record<string, IssueLinearInfo> = {};
+    for (const node of res.data!.issues.nodes) {
+      result[node.id] = {
+        project: node.project,
+        status: node.state ? { name: node.state.name, type: node.state.type } : null,
+        prs: extractPrsFromAttachments(node.attachments?.nodes ?? []),
+        labels: node.labels?.nodes.map(({ name, color }) => ({ name, color })) ?? [],
+      };
     }
-
-    try {
-      const res = await this.gql.rawRequest<IssuesBatchResponse, Record<string, unknown>>(
-        ISSUES_BATCH_QUERY,
-        {
-          filter: { id: { in: issueIds } },
-        }
-      );
-
-      const nodes = res.data!.issues.nodes;
-
-      const result: Record<string, IssueLinearInfo> = {};
-      for (const node of nodes) {
-        result[node.id] = {
-          project: node.project,
-          status: node.state ? { name: node.state.name, type: node.state.type } : null,
-          prs: extractPrsFromAttachments(node.attachments?.nodes ?? []),
-          labels: node.labels?.nodes.map(({ name, color }) => ({ name, color })) ?? [],
-        };
-      }
-      return result;
-    } catch {
-      return {};
-    }
+    return result;
   }
 }
 

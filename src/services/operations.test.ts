@@ -1981,7 +1981,9 @@ describe("markPrReady", () => {
       .spyOn(LinearService.prototype, "fetchIssueLinearInfoBatch")
       .mockResolvedValue({ i1: { status: null, prs: [pr] } });
     vi.mocked(invoke).mockImplementation((async (command: string) =>
-      command === "github_pr_status_batch" ? { 1: status } : undefined) as typeof invoke);
+      command === "github_pr_status_batch"
+        ? { "org/repo#1": status }
+        : undefined) as typeof invoke);
     await refreshGithubPrs([pr]);
     vi.mocked(invoke).mockClear();
   });
@@ -2000,8 +2002,10 @@ describe("markPrReady", () => {
     vi.mocked(invoke).mockClear();
     await operations.markPrReady(task.id, pr);
     expect(invoke).toHaveBeenLastCalledWith("github_pr_status_batch", {
-      repoSlug: "org/repo",
-      prNumbers: [1, 2],
+      prs: [
+        { repoSlug: "org/repo", number: 1 },
+        { repoSlug: "org/repo", number: 2 },
+      ],
     });
   });
 
@@ -2045,7 +2049,7 @@ describe("markPrReady", () => {
   it("preserves success when the subsequent refresh fails", async () => {
     vi.mocked(invoke).mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("offline"));
     await expect(operations.markPrReady(task.id, pr)).resolves.toBeUndefined();
-    expect(githubPrStatus(pr)).toBeUndefined();
+    expect(githubPrStatus(pr)).toEqual({ ...status, isDraft: false });
   });
 
   it("marks a PR ready by its URL without a view having loaded its status", async () => {
@@ -2072,7 +2076,7 @@ describe("markPrReady", () => {
   it("reports why GitHub refused to mark a PR ready by its URL", async () => {
     vi.mocked(invoke).mockImplementation((async (command: string) => {
       if (command === "github_pr_ready") throw new Error("denied");
-      return { 1: status };
+      return { "org/repo#1": status };
     }) as typeof invoke);
     await expect(operations.markPrReadyByUrl(task.id, pr.url)).rejects.toMatchObject({
       code: "github_failed",
@@ -2081,7 +2085,7 @@ describe("markPrReady", () => {
   });
 
   it("keeps the validation error of a PR that is already ready", async () => {
-    vi.mocked(invoke).mockResolvedValue({ 1: { ...status, isDraft: false } });
+    vi.mocked(invoke).mockResolvedValue({ "org/repo#1": { ...status, isDraft: false } });
     await expect(operations.markPrReadyByUrl(task.id, pr.url)).rejects.toMatchObject({
       code: "invalid_input",
     });
