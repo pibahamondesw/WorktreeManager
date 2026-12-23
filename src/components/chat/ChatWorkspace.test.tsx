@@ -566,7 +566,7 @@ it("opens on the automation when the owner's conversation has no messages", asyn
     folders: ["/wt/a"],
     tab: undefined,
   });
-  expect(chatOpens()).toEqual([expect.objectContaining({ sessionId: "as1" })]);
+  await waitFor(() => expect(chatOpens()).toEqual([expect.objectContaining({ sessionId: "as1" })]));
 });
 
 it("keeps the owner's conversation selected when another tab's has no messages", async () => {
@@ -815,10 +815,12 @@ it("keeps the kept conversation read-only while the engine relaunches its sessio
   };
   emit("chat-status", automationChat("as2", "auto-relaunch", "busy", "main"));
   expect(await screen.findByRole("tab", { name: "nightly · Fix findings" })).toBeInTheDocument();
-  expect(chatOpens()).toEqual([
-    expect.objectContaining({ sessionId: "as1" }),
-    expect.objectContaining({ sessionId: "as2" }),
-  ]);
+  await waitFor(() =>
+    expect(chatOpens()).toEqual([
+      expect.objectContaining({ sessionId: "as1" }),
+      expect.objectContaining({ sessionId: "as2" }),
+    ])
+  );
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(screen.queryByRole("alert")).toBeNull();
 });

@@ -12,6 +12,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -589,11 +590,25 @@ fn task_config(peers: &[PathBuf]) -> Value {
     json!({ "permission": { "external_directory": rules } })
 }
 
+/// Below the ports the system assigns on its own, so no other connection takes the port while
+/// OpenCode starts.
+const PORTS: std::ops::Range<u32> = 20_000..32_768;
+
+/// Each call starts after the previous one, so two launches never get the same port. The process
+/// id keeps two running apps apart.
 fn free_port() -> Result<u16, String> {
-    TcpListener::bind((HOSTNAME, 0))
-        .and_then(|listener| listener.local_addr())
-        .map(|address| address.port())
-        .map_err(|error| format!("No free port for OpenCode: {error}"))
+    static LAUNCHES: AtomicU32 = AtomicU32::new(0);
+    let count = PORTS.end - PORTS.start;
+    first_free((0..count).map(|_| {
+        let offset = std::process::id().wrapping_add(LAUNCHES.fetch_add(1, Ordering::Relaxed));
+        (PORTS.start + offset % count) as u16
+    }))
+}
+
+fn first_free(mut ports: impl Iterator<Item = u16>) -> Result<u16, String> {
+    ports
+        .find(|port| TcpListener::bind((HOSTNAME, *port)).is_ok())
+        .ok_or("No free port for OpenCode".to_string())
 }
 
 /// The version `opencode --version` printed last, as `[major, minor, patch]`.

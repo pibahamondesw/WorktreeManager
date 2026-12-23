@@ -716,7 +716,7 @@ describe("ChatPane", () => {
       fireEvent.click(screen.getByRole("button", { name: "Preview one.png" }));
       const viewer = await screen.findByRole("dialog", { name: "Preview of one.png" });
       expect(within(viewer).getByRole("img", { name: "one.png" })).toBeInTheDocument();
-      expect(viewer).toHaveFocus();
+      await waitFor(() => expect(viewer).toHaveFocus());
       return { box, viewer };
     };
 

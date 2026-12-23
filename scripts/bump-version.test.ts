@@ -11,9 +11,15 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 
 const script = resolve("scripts/bump-version.mjs");
 const PR_URL = "https://github.com/example/app/pull/7";
+
+const SKILL = "# Demo\n";
+const EDITED_SKILL = "# Demo\n\nEdited\n";
+const entry = (contents: string, path: string) =>
+  `${createHash("sha256").update(contents).digest("hex")}  ${path}\n`;
 
 let directory: string;
 let origin: string;
@@ -91,6 +97,14 @@ beforeEach(() => {
   git(directory, "init", "--quiet", "-b", "main", work);
   git(work, "remote", "add", "origin", origin);
   writeVersionFiles("0.1.0");
+  mkdirSync(join(work, "vault-kit", "scripts"), { recursive: true });
+  mkdirSync(join(work, "vault-kit", "skills", "demo"), { recursive: true });
+  writeFileSync(join(work, "vault-kit", "scripts", "new.sh"), "echo new\n");
+  writeFileSync(join(work, "vault-kit", "skills", "demo", "SKILL.md"), SKILL);
+  writeFileSync(
+    join(work, "vault-kit", "released-files.sha256"),
+    entry("echo new\n", "scripts/new.sh") + entry(SKILL, "skills/demo/SKILL.md")
+  );
   git(work, "add", ".");
   git(work, "commit", "--quiet", "-m", "Initial commit");
   git(work, "tag", "v0.1.0");
@@ -189,4 +203,38 @@ it("rejects a version that is not semver", () => {
 
   expect(result.status).toBe(1);
   expect(result.stderr).toContain("must be semver");
+});
+
+const registry = () => readFileSync(join(work, "vault-kit", "released-files.sha256"), "utf8");
+const editSkill = () =>
+  writeFileSync(join(work, "vault-kit", "skills", "demo", "SKILL.md"), EDITED_SKILL);
+const checkRegistry = () =>
+  spawnSync(process.execPath, [resolve("scripts/released-support-files.mjs"), "check"], {
+    cwd: work,
+    env,
+    encoding: "utf8",
+  });
+
+it("registers only the vault support files changed since the last release", () => {
+  const before = registry();
+  editSkill();
+  landOnMain("Edit a skill (#1)");
+  publishMain();
+  expect(checkRegistry().status).toBe(1);
+
+  expect(release().status).toBe(0);
+
+  expect(registry()).toBe(before + entry(EDITED_SKILL, "skills/demo/SKILL.md"));
+  expect(git(work, "status", "--porcelain")).toBe("");
+  expect(checkRegistry().status).toBe(0);
+});
+
+it("names the unregistered vault support files that block publishing", () => {
+  editSkill();
+
+  const result = checkRegistry();
+
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(entry(EDITED_SKILL, "skills/demo/SKILL.md").trim());
+  expect(result.stderr).not.toContain("scripts/new.sh");
 });

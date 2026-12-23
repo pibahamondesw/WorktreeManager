@@ -797,6 +797,25 @@ fn a_fork_opencode_refuses_fails_with_its_status() {
     );
 }
 
+#[test]
+fn launches_get_different_ports_the_system_does_not_assign_on_its_own() {
+    let ports = [free_port().unwrap(), free_port().unwrap()];
+    assert_ne!(ports[0], ports[1]);
+    assert!(ports.iter().all(|port| PORTS.contains(&u32::from(*port))));
+}
+
+#[test]
+fn a_taken_port_is_skipped() {
+    let listener = TcpListener::bind((HOSTNAME, 0)).unwrap();
+    let taken = listener.local_addr().unwrap().port();
+    let free = free_port().unwrap();
+    assert_eq!(first_free([taken, free].into_iter()), Ok(free));
+    assert_eq!(
+        first_free([taken].into_iter()),
+        Err("No free port for OpenCode".into())
+    );
+}
+
 const MAIN_SESSION: &str = "ses_main";
 const DEADLINE: Duration = Duration::from_secs(20);
 

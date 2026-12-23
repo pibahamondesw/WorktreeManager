@@ -8,10 +8,12 @@
  *   pnpm run release 0.2.0      # explicit version, e.g. 0.2.0 or 0.2.0-rc.1
  *
  * Version sources kept in lockstep: package.json, src-tauri/tauri.conf.json,
- * src-tauri/Cargo.toml and src-tauri/Cargo.lock.
+ * src-tauri/Cargo.toml and src-tauri/Cargo.lock. The release also registers the vault support
+ * files it installs (scripts/released-support-files.mjs).
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 
 const SEMVER = /^\d+\.\d+\.\d+(-[\w.]+)?$/;
@@ -79,6 +81,10 @@ if (git("tag", "--list", tag)) fail(`Tag ${tag} already exists.`);
 
 git("switch", "--quiet", "--no-track", "-c", `release/${tag}`, "origin/main");
 bumpVersionFiles(root, version);
+run(process.execPath, [
+  fileURLToPath(new URL("released-support-files.mjs", import.meta.url)),
+  "add",
+]);
 git("commit", "--quiet", "-am", `Release ${tag}`);
 git("push", "--quiet", "-u", "origin", "HEAD");
 const prUrl = run("gh", [
