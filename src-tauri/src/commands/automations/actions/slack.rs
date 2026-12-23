@@ -32,7 +32,7 @@ use crate::commands::automations::definition::{
 use crate::commands::automations::scheduler::pool_skip;
 use crate::commands::automations::store::SlackCursor;
 use crate::commands::automations::watchers::backoff_ms;
-use api::{Channel, Mention, Message, Reaction, SlackAccount, SlackReader};
+use api::{Channel, Mention, Message, Reaction, SlackAccount, SlackError, SlackReader};
 pub use api::{RestSlack, SlackApi, TokenReader};
 use socket::{SocketState, CLOCK_MARGIN};
 pub use token::{SlackAppToken, SlackToken};
@@ -69,13 +69,16 @@ const POSTED_SUBTYPES: [&str; 4] = [
 /// Polls Slack for the automations listening to it, one channel, or the reactions, at a time,
 /// and fires them on the events the socket brings.
 pub struct SlackTriggers {
+    api: Arc<dyn SlackApi>,
     reader: SlackReader,
+    /// The token everything below was read with.
+    token: Option<String>,
     socket: Arc<SocketState>,
     polls: HashMap<String, Poll>,
     /// Each channel read and when.
     channels: HashMap<String, (Timestamp, Channel)>,
     /// Whose the user token is, and when it was asked.
-    account: Option<(Timestamp, Result<SlackAccount, String>)>,
+    account: Option<(Timestamp, Result<SlackAccount, SlackError>)>,
     /// The automations whose seen reactions the last reactions poll recorded: only for them does
     /// a reaction they have not seen tell it came after that poll.
     reactions_recorded_for: HashSet<String>,
@@ -86,10 +89,15 @@ struct Poll {
     polled_at_ms: Option<i64>,
     succeeded_at_ms: Option<i64>,
     failures: u32,
+    /// When Slack, which is rate limiting it, wants it polled again.
+    retry_at_ms: Option<i64>,
 }
 
 impl Poll {
     fn due(&self, now_ms: i64, interval_ms: u64) -> bool {
+        if let Some(retry_at) = self.retry_at_ms {
+            return now_ms >= retry_at;
+        }
         let wait = match self.failures {
             0 => interval_ms,
             failures => backoff_ms(INTERVAL_MS, failures, MAX_BACKOFF_MS),
@@ -180,7 +188,9 @@ impl<'a> Reacted<'a> {
 impl SlackTriggers {
     pub fn new(api: Arc<dyn SlackApi>, socket: Arc<SocketState>) -> Self {
         Self {
-            reader: SlackReader::new(api),
+            reader: SlackReader::new(api.clone()),
+            api,
+            token: None,
             socket,
             polls: HashMap::new(),
             channels: HashMap::new(),
@@ -199,6 +209,7 @@ impl SlackTriggers {
         now: Timestamp,
     ) -> Vec<EventRun> {
         self.socket.confirm_missed();
+        self.forget_previous_token();
         let now_ms = now.as_millisecond();
         let owner = self.known_owner();
         let mut listeners = listening(store, definitions, owner.as_deref());
@@ -224,13 +235,11 @@ impl SlackTriggers {
         for resource in &due {
             self.polls.entry(resource.clone()).or_default().polled_at_ms = Some(now_ms);
         }
-        let account = self.reader.account();
-        self.account = Some((now, account.clone()));
-        let account = match account {
+        let account = match self.known_account(now) {
             Ok(account) => account,
             Err(error) => {
                 for resource in &due {
-                    self.fail(resource, &error);
+                    self.fail(resource, &error, now_ms);
                 }
                 return Vec::new();
             }
@@ -248,10 +257,11 @@ impl SlackTriggers {
                 Ok(fired) => {
                     let poll = self.polls.entry(resource.clone()).or_default();
                     poll.failures = 0;
+                    poll.retry_at_ms = None;
                     poll.succeeded_at_ms = Some(now_ms);
                     runs.extend(fired);
                 }
-                Err(error) => self.fail(resource, &error),
+                Err(error) => self.fail(resource, &error, now_ms),
             }
         }
         runs
@@ -278,8 +288,33 @@ impl SlackTriggers {
         }
     }
 
-    fn fail(&mut self, resource: &str, error: &str) {
-        self.polls.entry(resource.to_string()).or_default().failures += 1;
+    /// What another token read, and how long Slack wanted it to wait, says nothing of this one.
+    fn forget_previous_token(&mut self) {
+        let token = self.api.token();
+        if token != self.token {
+            self.token = token;
+            self.account = None;
+            self.channels.clear();
+            self.polls.clear();
+        }
+    }
+
+    /// Backs off as long as Slack asks, or longer after each failure otherwise.
+    fn fail(&mut self, resource: &str, error: &SlackError, now_ms: i64) {
+        let poll = self.polls.entry(resource.to_string()).or_default();
+        match error {
+            SlackError::RateLimited { retry_after, .. } => {
+                poll.retry_at_ms = Some(now_ms + retry_after.as_millis() as i64);
+            }
+            _ => {
+                poll.retry_at_ms = None;
+                poll.failures += 1;
+            }
+        }
+        let rejected = matches!(error, SlackError::TokenRejected(_));
+        if rejected && self.known_owner().is_some() {
+            self.account = None;
+        }
         let failed = format!("Polling Slack {resource} failed: {error}");
         log::warn!("{failed}");
     }
@@ -294,7 +329,7 @@ impl SlackTriggers {
         channel: &str,
         account: &SlackAccount,
         now: Timestamp,
-    ) -> Result<Vec<EventRun>, String> {
+    ) -> Result<Vec<EventRun>, SlackError> {
         let mut watched = Vec::new();
         for listener in listeners
             .iter_mut()
@@ -386,7 +421,7 @@ impl SlackTriggers {
         since: &str,
         replies: bool,
         floor: &str,
-    ) -> Result<Vec<Message>, String> {
+    ) -> Result<Vec<Message>, SlackError> {
         let oldest = if replies { floor } else { since };
         let mut messages = BTreeMap::new();
         for message in self.reader.history(channel, oldest)? {
@@ -418,7 +453,7 @@ impl SlackTriggers {
         listeners: &mut [Listener],
         account: &SlackAccount,
         now: Timestamp,
-    ) -> Result<Vec<EventRun>, String> {
+    ) -> Result<Vec<EventRun>, SlackError> {
         let mut watched = Vec::new();
         for listener in listeners.iter_mut().filter(|listener| listener.mentioned()) {
             match listener
@@ -494,7 +529,7 @@ impl SlackTriggers {
         listeners: &mut [Listener],
         account: &SlackAccount,
         now: Timestamp,
-    ) -> Result<Vec<EventRun>, String> {
+    ) -> Result<Vec<EventRun>, SlackError> {
         let mut reacting: Vec<&mut Listener> = listeners
             .iter_mut()
             .filter(|listener| listener.sees_owner_reactions(Some(&account.user_id)))
@@ -600,7 +635,8 @@ impl SlackTriggers {
         if !listened {
             return Vec::new();
         }
-        let Some(account) = self.known_account(now) else {
+        self.forget_previous_token();
+        let Ok(account) = self.known_account(now) else {
             return Vec::new();
         };
         match pushed["type"].as_str() {
@@ -736,26 +772,23 @@ impl SlackTriggers {
     }
 
     /// Whose the user token is, asked again once the last answer is a while old.
-    fn known_account(&mut self, now: Timestamp) -> Option<SlackAccount> {
-        let fresh = |(asked_at, answer): &(Timestamp, Result<SlackAccount, String>)| {
-            let minutes = if answer.is_ok() {
-                CHANNEL_CHECK_MINUTES
-            } else {
-                ACCOUNT_RETRY_MINUTES
+    fn known_account(&mut self, now: Timestamp) -> Result<SlackAccount, SlackError> {
+        if let Some((asked_at, answer)) = &self.account {
+            let minutes = match answer {
+                Ok(_) => CHANNEL_CHECK_MINUTES,
+                Err(_) => ACCOUNT_RETRY_MINUTES,
             };
-            now - SignedDuration::from_mins(minutes) < *asked_at
-        };
-        if !self.account.as_ref().is_some_and(fresh) {
-            let answer = self.reader.account();
-            if let Err(error) = &answer {
-                let unknown = format!("Slack triggers skip the socket's events: {error}");
-                log::warn!("{unknown}");
+            if now - SignedDuration::from_mins(minutes) < *asked_at {
+                return answer.clone();
             }
-            self.account = Some((now, answer));
         }
-        self.account
-            .as_ref()
-            .and_then(|(_, answer)| answer.as_ref().ok().cloned())
+        let answer = self.reader.account();
+        if let Err(error) = &answer {
+            let unknown = format!("Slack triggers do not know whose the token is: {error}");
+            log::warn!("{unknown}");
+        }
+        self.account = Some((now, answer.clone()));
+        answer
     }
 
     /// `id`, or `None` when Slack cannot tell: a mention or reaction there is skipped rather than
@@ -770,7 +803,7 @@ impl SlackTriggers {
     }
 
     /// `id`, read again once the last read is a while old; why it fires nothing is logged then.
-    fn channel(&mut self, id: &str, now: Timestamp) -> Result<Channel, String> {
+    fn channel(&mut self, id: &str, now: Timestamp) -> Result<Channel, SlackError> {
         if let Some((read_at, channel)) = self.channels.get(id) {
             if now - SignedDuration::from_mins(CHANNEL_CHECK_MINUTES) < *read_at {
                 return Ok(channel.clone());

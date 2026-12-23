@@ -66,7 +66,7 @@ impl SlackToken {
 
     fn check(&self, token: String) -> Result<SlackAccount, String> {
         let api = RestSlack::at(Arc::new(move || Ok(Some(token.clone()))), &self.root);
-        SlackReader::new(Arc::new(api)).account()
+        Ok(SlackReader::new(Arc::new(api)).account()?)
     }
 }
 

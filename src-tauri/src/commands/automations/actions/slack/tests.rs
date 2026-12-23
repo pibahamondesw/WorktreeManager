@@ -4,6 +4,7 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::thread;
+use std::time::Duration;
 
 use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 use tauri::Manager;
@@ -12,7 +13,7 @@ mod events_off;
 mod pushed;
 
 use super::super::circleci::SecretItem;
-use super::api::{BotProfile, ReactedItem};
+use super::api::{BotProfile, ReactedItem, SlackError};
 use super::token::{slack_account, slack_token_remove, slack_token_save};
 use super::*;
 use crate::commands::agents::Agents;
@@ -141,15 +142,46 @@ impl Executor for FakeExecutor {
 
 /// Answers each method, by its `channel`, `ts` and `cursor`, with what it was given, an empty
 /// answer otherwise, and records each call with its query.
-#[derive(Default)]
 struct FakeSlack {
-    answers: Mutex<HashMap<String, Result<Value, String>>>,
+    answers: Mutex<HashMap<String, Result<Value, SlackError>>>,
     asked: Mutex<Vec<String>>,
+    token: Mutex<Option<String>>,
+}
+
+impl Default for FakeSlack {
+    fn default() -> Self {
+        Self {
+            answers: Mutex::default(),
+            asked: Mutex::default(),
+            token: Mutex::new(Some(TOKEN.into())),
+        }
+    }
 }
 
 impl FakeSlack {
     fn answer(&self, key: &str, answer: Result<Value, String>) {
-        self.answers.lock().unwrap().insert(key.into(), answer);
+        self.answers
+            .lock()
+            .unwrap()
+            .insert(key.into(), answer.map_err(SlackError::from));
+    }
+
+    fn fail(&self, key: &str, error: SlackError) {
+        self.answers.lock().unwrap().insert(key.into(), Err(error));
+    }
+
+    fn limit(&self, key: &str, method: &str, seconds: u64) {
+        self.fail(
+            key,
+            SlackError::RateLimited {
+                method: method.into(),
+                retry_after: Duration::from_secs(seconds),
+            },
+        );
+    }
+
+    fn change_token(&self, token: Option<&str>) {
+        *self.token.lock().unwrap() = token.map(String::from);
     }
 
     fn asked(&self) -> Vec<String> {
@@ -158,7 +190,11 @@ impl FakeSlack {
 }
 
 impl SlackApi for FakeSlack {
-    fn call(&self, method: &str, query: &[(&str, String)]) -> Result<Value, String> {
+    fn token(&self) -> Option<String> {
+        self.token.lock().unwrap().clone()
+    }
+
+    fn call(&self, method: &str, query: &[(&str, String)]) -> Result<Value, SlackError> {
         let pairs: Vec<String> = query.iter().map(|(k, v)| format!("{k}={v}")).collect();
         self.asked
             .lock()
@@ -340,7 +376,6 @@ fn messages_after_the_cursor_fire_once_per_trigger_key() {
     assert_eq!(
         harness.slack.asked(),
         [
-            "auth.test".to_string(),
             "conversations.info channel=C0001".to_string(),
             format!(
                 "conversations.history channel=C0001&oldest={}&limit=200",
@@ -729,7 +764,9 @@ fn messages_are_read_a_few_pages_at_most() {
     );
     let unexpected = reader.history("C0003", &ts(0)).unwrap_err();
     assert!(
-        unexpected.starts_with("Unexpected Slack answer: "),
+        unexpected
+            .to_string()
+            .starts_with("Unexpected Slack answer: "),
         "{unexpected}"
     );
 }
@@ -761,7 +798,7 @@ fn channels_shared_with_other_organizations_fire_nothing() {
     );
 
     harness.poll(420);
-    assert_eq!(harness.slack.asked(), ["auth.test"]);
+    assert!(harness.slack.asked().is_empty());
     harness.poll(360 + 3600);
     assert_eq!(
         harness.slack.asked(),
@@ -905,8 +942,77 @@ fn polls_back_off_per_channel_and_all_of_them_when_the_token_fails() {
         .any(|call| call.contains("channel=C0001&")));
 
     harness.slack.answer("auth.test", Ok(json!({ "ok": true })));
-    harness.poll(1200);
+    harness.poll(120 + 3600);
     assert_eq!(harness.slack.asked(), ["auth.test"]);
+}
+
+fn follower_after_a_poll() -> Harness {
+    let mut harness = Harness::new();
+    harness.scratch.define("follower", FOLLOWER);
+    harness
+        .scratch
+        .set_state("follower", true, Some(channels(&[("C0001", &ts(0))])));
+    harness.poll(0);
+    assert_eq!(harness.slack.asked()[0], "auth.test");
+    harness
+}
+
+fn history_reads(harness: &Harness) -> usize {
+    let asked = harness.slack.asked();
+    asked.iter().filter(|call| call.contains("history")).count()
+}
+
+#[test]
+fn a_rate_limited_channel_waits_what_slack_asks() {
+    let mut harness = follower_after_a_poll();
+    let history = "conversations.history";
+    harness
+        .slack
+        .limit("conversations.history C0001", history, 300);
+
+    harness.poll(60);
+    assert_eq!(history_reads(&harness), 1);
+    harness.messages("conversations.history C0001", json!([]));
+    harness.poll(359);
+    assert_eq!(history_reads(&harness), 0);
+    harness.poll(360);
+    assert_eq!(history_reads(&harness), 1);
+    harness.poll(420);
+    assert_eq!(history_reads(&harness), 1);
+}
+
+#[test]
+fn another_token_is_asked_whose_it_is_and_does_not_wait_for_the_previous_one() {
+    let mut harness = follower_after_a_poll();
+    let history = "conversations.history";
+    harness
+        .slack
+        .limit("conversations.history C0001", history, 3000);
+    harness.poll(60);
+    harness.slack.asked();
+
+    harness.slack.change_token(Some("xoxp-other"));
+    harness.poll(120);
+
+    assert_eq!(
+        harness.slack.asked()[..2],
+        ["auth.test", "conversations.info channel=C0001"]
+    );
+}
+
+#[test]
+fn a_rejected_token_is_asked_whose_it_is_again_once() {
+    let mut harness = follower_after_a_poll();
+    let revoked = || SlackError::TokenRejected("Slack answered: token_revoked".into());
+    harness.slack.fail("conversations.history C0001", revoked());
+    harness.slack.fail("auth.test", revoked());
+
+    harness.poll(60);
+    assert_eq!(history_reads(&harness), 1);
+    harness.poll(180);
+    assert_eq!(harness.slack.asked(), ["auth.test"]);
+    harness.receive(200, message(200, "UBOB", "hi"));
+    assert!(harness.slack.asked().is_empty());
 }
 
 #[test]
@@ -1036,17 +1142,25 @@ pub(super) struct Server {
 
 /// Answers each request in turn with a status and body, recording its head.
 pub(super) fn serve(responses: Vec<(u16, String)>) -> Server {
+    let without_headers = responses
+        .into_iter()
+        .map(|(status, body)| (status, "", body))
+        .collect();
+    serve_with_headers(without_headers)
+}
+
+fn serve_with_headers(responses: Vec<(u16, &'static str, String)>) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let requests = Arc::new(Mutex::new(Vec::new()));
     let recorded = requests.clone();
     thread::spawn(move || {
-        for (status, body) in responses {
+        for (status, headers, body) in responses {
             let (mut stream, _) = listener.accept().unwrap();
             let head = read_head(&mut stream);
             recorded.lock().unwrap().push(head);
             let response = format!(
-                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} X\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             stream.write_all(response.as_bytes()).unwrap();
@@ -1125,7 +1239,7 @@ fn failures_never_carry_the_token() {
     ]);
     let slack = RestSlack::at(token(Ok(Some(TOKEN))), &server.url);
     let mut failures: Vec<String> = (0..6)
-        .map(|_| slack.call("auth.test", &[]).unwrap_err())
+        .map(|_| slack.call("auth.test", &[]).unwrap_err().to_string())
         .collect();
     assert_eq!(
         failures,
@@ -1139,14 +1253,14 @@ fn failures_never_carry_the_token() {
         ]
     );
     let unreachable = RestSlack::at(token(Ok(Some(TOKEN))), "http://127.0.0.1:9");
-    let failure = unreachable.call("auth.test", &[]).unwrap_err();
+    let failure = unreachable.call("auth.test", &[]).unwrap_err().to_string();
     assert!(
         failure.starts_with("Slack could not be reached: "),
         "{failure}"
     );
     failures.push(failure);
     let invalid = RestSlack::at(token(Ok(Some(TOKEN))), "not a url");
-    let failure = invalid.call("auth.test", &[]).unwrap_err();
+    let failure = invalid.call("auth.test", &[]).unwrap_err().to_string();
     assert!(
         failure.starts_with("Slack could not be reached: "),
         "{failure}"
@@ -1161,11 +1275,63 @@ fn failures_never_carry_the_token() {
         ),
     ] {
         let slack = RestSlack::at(token(saved), "http://127.0.0.1:9");
-        assert_eq!(slack.call("auth.test", &[]).unwrap_err(), expected);
+        assert_eq!(
+            slack.call("auth.test", &[]).unwrap_err().to_string(),
+            expected
+        );
     }
     for failure in &failures {
         assert!(!failure.contains(TOKEN));
     }
+}
+
+#[test]
+fn a_rate_limited_method_is_not_called_again_with_that_token_until_slack_allows_it() {
+    let ok = || json!({ "ok": true }).to_string();
+    let server = serve_with_headers(vec![
+        (429, "Retry-After: 0\r\n", String::new()),
+        (429, "Retry-After: 3000\r\n", String::new()),
+        (200, "", ok()),
+        (200, "", ok()),
+    ]);
+    let saved = Arc::new(Mutex::new(TOKEN));
+    let read = saved.clone();
+    let slack = RestSlack::at(
+        Arc::new(move || Ok(Some(read.lock().unwrap().to_string()))),
+        &server.url,
+    );
+    let history = || slack.call("conversations.history", &[]);
+
+    let first = history().unwrap_err().to_string();
+    assert_eq!(
+        first,
+        "Slack is rate limiting conversations.history for 0 s"
+    );
+    let second = history().unwrap_err().to_string();
+    assert_eq!(
+        second,
+        "Slack is rate limiting conversations.history for 3000 s"
+    );
+    let waiting = history().unwrap_err();
+    assert!(matches!(waiting, SlackError::RateLimited { .. }));
+    assert_eq!(server.requests.lock().unwrap().len(), 2);
+
+    slack.call("conversations.info", &[]).unwrap();
+    *saved.lock().unwrap() = "xoxp-other";
+    history().unwrap();
+    assert_eq!(slack.token().as_deref(), Some("xoxp-other"));
+}
+
+#[test]
+fn a_token_slack_rejects_is_told_apart() {
+    let revoked = json!({ "ok": false, "error": "token_revoked" }).to_string();
+    let server = serve(vec![(200, revoked)]);
+    let slack = RestSlack::at(token(Ok(Some(TOKEN))), &server.url);
+
+    assert_eq!(
+        slack.call("auth.test", &[]).unwrap_err(),
+        SlackError::TokenRejected("Slack answered auth.test: token_revoked".into())
+    );
 }
 
 pub(super) struct MemoryItem(pub(super) Mutex<Result<Option<String>, String>>);
@@ -1254,7 +1420,7 @@ fn accounts_need_a_user() {
     let slack = Arc::new(FakeSlack::default());
     slack.answer("auth.test", Ok(json!({ "ok": true, "team": "Acme" })));
     assert_eq!(
-        SlackReader::new(slack).account().unwrap_err(),
+        SlackReader::new(slack).account().unwrap_err().to_string(),
         "Slack answered auth.test without a user"
     );
 }
@@ -1330,7 +1496,7 @@ fn mentions_anywhere_after_the_cursor_fire_once() {
         ]
     );
     let asked = harness.slack.asked();
-    assert_eq!(asked[1], search_call(1));
+    assert_eq!(asked[0], search_call(1));
     let payloads = harness.executed();
     assert_eq!(payloads[0]["type"], "message.mentioned");
     assert_eq!(
@@ -1527,8 +1693,5 @@ fn mentions_catch_up_a_day_back_and_back_off_on_failures() {
     harness.poll(120);
     assert_eq!(harness.slack.asked(), Vec::<String>::new());
     harness.poll(180);
-    assert_eq!(
-        harness.slack.asked(),
-        ["auth.test".to_string(), search_call(1)]
-    );
+    assert_eq!(harness.slack.asked(), [search_call(1)]);
 }
