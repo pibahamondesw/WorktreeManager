@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { CheckIcon } from "../ui/Icons";
+import { Popover } from "../ui/Popover";
 
 export interface MenuOption {
   id: string;
@@ -38,7 +39,7 @@ export function OptionMenu({
   }, [active]);
 
   return (
-    <div className="absolute bottom-full left-0 right-0 mb-2 rounded-lg border border-border bg-bg-secondary shadow-xl overflow-hidden z-10">
+    <Popover className="absolute bottom-full left-0 right-0 origin-bottom mb-2 overflow-hidden">
       <div className="px-3 py-1.5 text-[0.6875rem] uppercase tracking-wide text-text-muted border-b border-border">
         {label}
       </div>
@@ -85,6 +86,6 @@ export function OptionMenu({
           ))}
         </ul>
       )}
-    </div>
+    </Popover>
   );
 }

@@ -1,5 +1,6 @@
 import { KeyboardEvent, useState } from "react";
 import { AgentIcon, CloseIcon, PlusIcon } from "../ui/Icons";
+import { tooltip } from "../ui/tooltip";
 import { Button } from "../ui/Button";
 import { TaskIndicatorDot } from "../ui/TaskIndicatorDot";
 import { agentPresentation } from "../../services/agents";
@@ -117,7 +118,7 @@ export function ChatTabBar({
                   onDoubleClick={() =>
                     tab.canRename && setRenaming({ id: tab.id, title: tab.title })
                   }
-                  className="min-w-0 truncate cursor-pointer outline-none focus-visible:underline"
+                  className="min-w-0 truncate cursor-pointer rounded-sm"
                 >
                   {tab.title}
                 </button>
@@ -125,8 +126,8 @@ export function ChatTabBar({
               {tab.indicator && <TaskIndicatorDot indicator={tab.indicator} />}
               <button
                 type="button"
+                {...tooltip("Close conversation")}
                 aria-label={`Close conversation ${tab.title}`}
-                title="Close conversation"
                 onClick={() => onClose(tab)}
                 className={`flex size-5 flex-shrink-0 items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer focus-visible:opacity-100 ${
                   selected ? "opacity-100" : "opacity-0 group-hover:opacity-100"
@@ -140,8 +141,7 @@ export function ChatTabBar({
       </div>
       <button
         type="button"
-        aria-label={newLabel}
-        title={newLabel}
+        {...tooltip(newLabel)}
         onClick={onNew}
         className="flex size-7 flex-shrink-0 items-center justify-center rounded-md text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
       >

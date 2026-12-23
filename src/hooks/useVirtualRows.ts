@@ -358,6 +358,7 @@ export function useVirtualRows(keys: readonly string[]) {
     rowRef,
     start,
     end,
+    atBottom: stuck,
     nearTop: viewport !== null && start === 0,
     before: offsets[start],
     after: offsets[keys.length] - offsets[end],

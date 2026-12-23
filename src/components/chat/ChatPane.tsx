@@ -11,6 +11,7 @@ import { createPortal } from "react-dom";
 import { Button } from "../ui/Button";
 import { ChatItemView, QueuedActions, WorkGroup } from "./ChatItemView";
 import { ChatFindBar } from "./ChatFindBar";
+import { JumpToLatest } from "./JumpToLatest";
 import { ConversationMinimap } from "./ConversationMinimap";
 import { useChatFind } from "./useChatFind";
 import { ItemDetailContext } from "./itemDetailContext";
@@ -66,6 +67,7 @@ import { agentPresentation, describeAgent } from "../../services/agents";
 import { AgentSignIn } from "./AgentSignIn";
 import { useAgentCatalog } from "../../hooks/useAgentCatalog";
 import { AgentId } from "../../types";
+import { leaveSidePanel } from "../../motion";
 
 interface ChatPaneProps {
   taskId: string;
@@ -107,6 +109,15 @@ interface ReadOnlySession {
   ended: boolean;
   /** Takes the composer's place. */
   footer: ReactNode;
+}
+
+/** Covers the chat, arriving from the side its button is on. */
+function SidePanel({ children }: { children: ReactNode }) {
+  return (
+    <div ref={leaveSidePanel} className="motion-side-panel absolute inset-0 z-20">
+      {children}
+    </div>
+  );
 }
 
 const CLOSED: ChatStatus = { kind: "exited", code: null };
@@ -632,6 +643,7 @@ export function ChatPane({
                 <PendingRequestCard
                   key={`${sessionKey}:${request.id}`}
                   request={request}
+                  announceKey={`${sessionKey}:${request.id}`}
                   focused={index === 0}
                   draft={approvalDraft(request.id)}
                   onDraftChange={(draft) => changeApprovalDraft(request.id, draft)}
@@ -690,7 +702,12 @@ export function ChatPane({
             )}
           </div>
         </div>
-        <div className="border-t border-border px-4 py-3">
+        <JumpToLatest
+          atBottom={timeline.atBottom}
+          latestRow={rowKeys.at(-1)}
+          onJump={stickToBottom}
+        />
+        <div className="relative border-t border-border px-4 py-3">
           <TodoPanel todos={controls.todos} />
           {actionError && (
             <p role="alert" className="max-w-3xl mx-auto mb-1.5 text-xs text-danger select-text">
@@ -753,65 +770,69 @@ export function ChatPane({
           />
         )}
         {changesScope !== null && changes && (
-          <ChangesPanel
-            multiRepo={folders.length > 1}
-            taskId={taskId}
-            agent={agent}
-            tab={tab}
-            changes={changes}
-            prompts={Object.fromEntries(
-              items
-                .filter((item) => item.kind === "user")
-                .map((item) => [item.id, referencesAsLabels(item.text)])
-            )}
-            scope={changesScope}
-            threads={diffThreads}
-            onThreadsChange={setDiffThreads}
-            onSendComments={sendDiffComments}
-            onOpenFile={(path, line) =>
-              previewContext.open({ source: { kind: "code", path, line } })
-            }
-            covered={preview !== null}
-            onClose={() => setChangesScope(null)}
-          />
+          <SidePanel>
+            <ChangesPanel
+              multiRepo={folders.length > 1}
+              taskId={taskId}
+              agent={agent}
+              tab={tab}
+              changes={changes}
+              prompts={Object.fromEntries(
+                items
+                  .filter((item) => item.kind === "user")
+                  .map((item) => [item.id, referencesAsLabels(item.text)])
+              )}
+              scope={changesScope}
+              threads={diffThreads}
+              onThreadsChange={setDiffThreads}
+              onSendComments={sendDiffComments}
+              onOpenFile={(path, line) =>
+                previewContext.open({ source: { kind: "code", path, line } })
+              }
+              covered={preview !== null}
+              onClose={() => setChangesScope(null)}
+            />
+          </SidePanel>
         )}
         {preview && (
-          <MarkdownPreviewPanel
-            key={JSON.stringify(preview.source)}
-            request={preview}
-            folders={folders}
-            error={actionError}
-            busy={busy}
-            initialFileEdit={keptFileEditOf(preview.source)}
-            onUnsavedFileEdit={keepUnsavedFileEdit}
-            onClose={closePreview}
-            editable={
-              previewRequest?.kind === "approval" && previewRequest.editablePlan
-                ? {
-                    text: approvalDraft(previewRequest.id).plan ?? previewRequest.detail ?? "",
-                    onChange: (plan) =>
-                      changeApprovalDraft(previewRequest.id, {
-                        ...approvalDraft(previewRequest.id),
-                        plan,
-                      }),
-                    disabled: responding !== null,
-                  }
-                : undefined
-            }
-            footer={
-              previewRequest?.kind === "approval" && (
-                <ApprovalActions
-                  shortcuts={false}
-                  request={previewRequest}
-                  draft={approvalDraft(previewRequest.id)}
-                  onDraftChange={(draft) => changeApprovalDraft(previewRequest.id, draft)}
-                  sending={responding !== null}
-                  onRespond={(response) => answerApproval(previewRequest, response)}
-                  onNewConversation={() => answerApproval(previewRequest)}
-                />
-              )
-            }
-          />
+          <SidePanel>
+            <MarkdownPreviewPanel
+              key={JSON.stringify(preview.source)}
+              request={preview}
+              folders={folders}
+              error={actionError}
+              busy={busy}
+              initialFileEdit={keptFileEditOf(preview.source)}
+              onUnsavedFileEdit={keepUnsavedFileEdit}
+              onClose={closePreview}
+              editable={
+                previewRequest?.kind === "approval" && previewRequest.editablePlan
+                  ? {
+                      text: approvalDraft(previewRequest.id).plan ?? previewRequest.detail ?? "",
+                      onChange: (plan) =>
+                        changeApprovalDraft(previewRequest.id, {
+                          ...approvalDraft(previewRequest.id),
+                          plan,
+                        }),
+                      disabled: responding !== null,
+                    }
+                  : undefined
+              }
+              footer={
+                previewRequest?.kind === "approval" && (
+                  <ApprovalActions
+                    shortcuts={false}
+                    request={previewRequest}
+                    draft={approvalDraft(previewRequest.id)}
+                    onDraftChange={(draft) => changeApprovalDraft(previewRequest.id, draft)}
+                    sending={responding !== null}
+                    onRespond={(response) => answerApproval(previewRequest, response)}
+                    onNewConversation={() => answerApproval(previewRequest)}
+                  />
+                )
+              }
+            />
+          </SidePanel>
         )}
         {hooksSession === sessionKey && (
           <HooksDialog

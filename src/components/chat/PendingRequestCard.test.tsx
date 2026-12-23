@@ -86,3 +86,12 @@ it("does not include rejection feedback when approving", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Approve" }));
   await waitFor(() => expect(onRespond).toHaveBeenCalledWith({ decision: "accept" }));
 });
+
+it("draws attention only the first time a request shows", () => {
+  const card = <PendingRequestCard request={request} announceKey="tab:1" onRespond={vi.fn()} />;
+  const first = render(card);
+  expect(first.container.querySelector(".motion-request-ring")).not.toBeNull();
+  first.unmount();
+  const second = render(card);
+  expect(second.container.querySelector(".motion-request-ring")).toBeNull();
+});

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { CloseIcon } from "../ui/Icons";
+import { tooltip } from "../ui/tooltip";
 import { ChatPane } from "./ChatPane";
 import { ChatOpenIntent } from "../../services/chat";
 import { AgentId } from "../../types";
@@ -30,15 +31,14 @@ export function SideChatPanel({
   return (
     <aside
       aria-label="Side chat"
-      className="w-[28rem] max-w-[50%] shrink-0 min-h-0 flex flex-col border-l border-border"
+      className="motion-side-panel w-[28rem] max-w-[50%] shrink-0 min-h-0 flex flex-col border-l border-border"
     >
       <div className="flex items-center gap-1 shrink-0 h-9 pl-3 pr-2 border-b border-border">
         <span className="text-xs font-medium text-text-secondary">Side chat</span>
         <div ref={setToolbar} className="ml-auto flex items-center gap-1" />
         <button
           type="button"
-          aria-label="Close side chat"
-          title="Close side chat"
+          {...tooltip("Close side chat")}
           onClick={onClose}
           className="flex size-6 items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
         >
