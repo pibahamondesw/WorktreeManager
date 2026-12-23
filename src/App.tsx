@@ -5,6 +5,7 @@ import { WorkspaceList } from "./components/sidebar/WorkspaceList";
 import { WorktreeList, TaskActions, ListNavigation } from "./components/worktree/WorktreeList";
 import { QuickSearchModal } from "./components/search/QuickSearchModal";
 import { RecentlyViewedModal } from "./components/search/RecentlyViewedModal";
+import { TooltipLayer } from "./components/ui/TooltipLayer";
 import { SettingsModal, SettingsSection } from "./components/settings/SettingsModal";
 import { SpinnerIcon } from "./components/ui/Icons";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
@@ -138,6 +139,15 @@ function App() {
   });
   const [revealTaskId, setRevealTaskId] = useState<string | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
+  const [revealShortcuts, setRevealShortcuts] = useState(false);
+  const showSettingsSection = (section: SettingsSection | null) => {
+    setSettingsSection(section);
+    setRevealShortcuts(false);
+  };
+  const showAllShortcuts = () => {
+    setSettingsSection("preferences");
+    setRevealShortcuts(true);
+  };
   const [doctorAlertDismissed, setDoctorAlertDismissed] = useState(false);
   const [workspaceAction, setWorkspaceAction] = useState<WorkspaceAction | null>(null);
   const handleWorkspaceAction = (action: WorkspaceAction) => {
@@ -788,6 +798,7 @@ function App() {
                   dialogDismissals={dialogDismissals}
                   autoShelve={autoShelve}
                   autoDeleteFinished={autoDeleteFinished}
+                  onShowShortcuts={showAllShortcuts}
                 />
               </FirstPromptContext.Provider>
             </TaskConversationsContext.Provider>
@@ -854,8 +865,9 @@ function App() {
         taskCount={selectedTasks.length}
         paletteTaskCount={state.tasks.length}
         section={settingsSection}
-        onSectionChange={setSettingsSection}
-        onClose={() => setSettingsSection(null)}
+        onSectionChange={showSettingsSection}
+        onClose={() => showSettingsSection(null)}
+        revealShortcuts={revealShortcuts}
         themeId={themeId}
         onThemeChange={(id) => void updateThemeId(id)}
         customColors={customColors}
@@ -908,6 +920,7 @@ function App() {
           })().catch(() => console.error("Could not recheck system status"));
         }}
       />
+      <TooltipLayer />
     </div>
   );
 }

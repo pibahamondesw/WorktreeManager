@@ -9,7 +9,7 @@ afterEach(cleanup);
 it("turns deletion on with the shown days and off again", () => {
   const onChange = vi.fn();
   const view = render(<AutoDeleteFinishedSetting finishedDays={null} onChange={onChange} />);
-  const toggle = screen.getByRole("checkbox", { name: /Delete tasks in Finished for/ });
+  const toggle = screen.getByRole("switch", { name: /Delete tasks in Finished for/ });
   expect(screen.getByLabelText("Days in Finished")).toBeDisabled();
   fireEvent.click(toggle);
   expect(onChange).toHaveBeenLastCalledWith(30);
