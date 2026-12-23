@@ -24,6 +24,7 @@ jobs:
     outputs:
       base: ${{ steps.areas.outputs.base }}
       frontend: ${{ steps.areas.outputs.frontend }}
+      frontend_tests: ${{ steps.areas.outputs.frontend_tests }}
       rust: ${{ steps.areas.outputs.rust }}
       macos: ${{ steps.areas.outputs.macos }}
       windows: ${{ steps.areas.outputs.windows }}
@@ -47,8 +48,8 @@ jobs:
           areas=$(python3 scripts/ci-changes.py "$EVENT_NAME" "$BASE")
           echo "$areas" | tee -a "$GITHUB_OUTPUT"
 
-  frontend:
-    name: Frontend (lint, typecheck, test)
+  frontend-lint:
+    name: Frontend lint
     needs: changes
     if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
@@ -59,15 +60,26 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - name: Install dependencies
+        uses: ./.github/actions/frontend-deps # zizmor: ignore[self-repository] actionlint 1.7.12 rejects the $/ syntax
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Lint
+        run: pnpm run lint:ts --concurrency=2
+
+  frontend-build:
+    name: Frontend build (lockfile, types, Knip)
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 24
-          cache: pnpm
+          persist-credentials: false
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        uses: ./.github/actions/frontend-deps # zizmor: ignore[self-repository] actionlint 1.7.12 rejects the $/ syntax
 
       - name: Verify lockfile is up to date
         run: |
@@ -76,9 +88,6 @@ jobs:
             echo "::error::pnpm-lock.yaml is out of date (see diff above). Run 'pnpm install' locally and commit the updated pnpm-lock.yaml."
             exit 1
           fi
-
-      - name: Lint
-        run: pnpm run lint:ts
 
       - name: Typecheck
         run: pnpm run typecheck
@@ -89,8 +98,54 @@ jobs:
       - name: Build
         run: pnpm exec vite build
 
+  frontend-tests:
+    name: Frontend tests (${{ matrix.shard }})
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/2, 2/2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        uses: ./.github/actions/frontend-deps # zizmor: ignore[self-repository] actionlint 1.7.12 rejects the $/ syntax
+
+      # scripts/ci-changes.py picks the changed files whose dependent tests run, or all tests.
       - name: Test
-        run: pnpm test
+        env:
+          TESTS: ${{ needs.changes.outputs.frontend_tests }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          if [ "$TESTS" = all ]; then
+            pnpm test --shard="$SHARD"
+          else
+            mapfile -t files < <(jq -r '.[]' <<< "$TESTS")
+            pnpm exec vitest related --run --passWithNoTests --shard="$SHARD" "${files[@]}"
+          fi
+
+  # The ruleset requires this check by name. It always reports: a skipped check counts as passed.
+  frontend-required:
+    name: Frontend (lint, typecheck, test)
+    needs: [changes, frontend-lint, frontend-build, frontend-tests]
+    if: always() && needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require lint, build and tests to pass
+        env:
+          LINT: ${{ needs.frontend-lint.result }}
+          BUILD: ${{ needs.frontend-build.result }}
+          TESTS: ${{ needs.frontend-tests.result }}
+        run: |
+          echo "Lint: $LINT. Build: $BUILD. Tests: $TESTS."
+          [ "$LINT" = success ] && [ "$BUILD" = success ] && [ "$TESTS" = success ]
 
   rust:
     name: Rust lint (clippy, fmt)

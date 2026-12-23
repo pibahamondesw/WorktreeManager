@@ -1,5 +1,6 @@
 import argparse
 import fnmatch
+import json
 import os
 import re
 import subprocess
@@ -48,7 +49,7 @@ RELEASE_BUILD = (
     ".github/workflows/release.yml",
     ".github/workflows/release-cache.yml",
 )
-# Frontend tests read these files from the Rust tree.
+# Frontend tests read these files from the Rust tree, where `vitest related` cannot trace them.
 FRONTEND_IN_RUST = (
     "src-tauri/src/commands/code_server/*.js",
     "src-tauri/src/commands/code_server/*.cjs",
@@ -69,6 +70,8 @@ NOT_FRONTEND = (
     ".actionlint/*",
     ".vscode/*",
 )
+SCRIPT_TESTS = "scripts/*.test.ts"
+ALL_TESTS = "all"
 AREAS = ("frontend", "rust", "macos", "windows", "sast", "workflow_security", "workflow_lint")
 PR_NUMBER = re.compile(r"\(#(\d+)\)$")
 
@@ -125,6 +128,30 @@ def select_areas(event, base, paths):
     return path_areas(paths) | {"macos": False, "windows": True}
 
 
+def script_tests():
+    tracked = git("ls-files", "-z", "scripts").decode().split("\0")
+    return [path for path in tracked if matches(path, (SCRIPT_TESTS,))]
+
+
+def select_frontend_tests(event, base, paths):
+    """Files whose dependent tests run, traced by `vitest related`, or ALL_TESTS."""
+    if event != "pull_request" or publishes_release(base):
+        return ALL_TESTS
+    selected = set()
+    for path in filter(affects_frontend, paths):
+        if path.startswith("scripts/"):
+            # These tests run the scripts instead of importing them.
+            selected.update(script_tests())
+        elif not path.startswith("src/"):
+            return ALL_TESTS
+        elif Path(path).is_file():
+            selected.add(path)
+        elif not matches(path, ("*.test.ts", "*.test.tsx")):
+            # Nothing left imports a deleted file, so its dependents cannot be traced.
+            return ALL_TESTS
+    return json.dumps(sorted(selected))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("event", choices=("pull_request", "push", "schedule"))
@@ -140,6 +167,7 @@ def main():
         ),
     }
     print(f"base={base}")
+    print(f"frontend_tests={select_frontend_tests(args.event, base, paths)}")
     for name, value in outputs.items():
         print(f"{name}={str(value).lower()}")
 
