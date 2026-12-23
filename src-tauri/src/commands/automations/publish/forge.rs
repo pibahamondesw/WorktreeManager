@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::{Forge, NewPullRequest, PullRequest};
 use crate::commands::git::git_command;
-use crate::commands::github::GithubError;
+use crate::commands::github::{run_gh_launch, GithubError};
 use crate::commands::login_shell::LoginShell;
 use crate::commands::process::tail;
 use crate::commands::terminal::run_headless;
@@ -43,16 +43,17 @@ impl CliForge {
     }
 
     fn gh(&self, worktree: &Path, args: &[&str]) -> Result<String, GithubError> {
-        let output = self
-            .login(&self.gh, args, worktree)
-            .output()
-            .map_err(|e| format!("gh {}: {e}", args[0]))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let command = format!("gh {} {}", args[0], args[1]);
-            return Err(GithubError::from_exit(output.status.code(), &stderr).during(&command));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        run_gh_launch(&self.login(&self.gh, args, worktree), |command| {
+            let output = command.output().map_err(|error| {
+                GithubError::from_spawn(&error).during(&format!("gh {}", args[0]))
+            })?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let command = format!("gh {} {}", args[0], args[1]);
+                return Err(GithubError::from_exit(output.status.code(), &stderr).during(&command));
+            }
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        })
     }
 
     fn git(&self, worktree: &Path, args: &[&str]) -> Result<String, String> {

@@ -4,13 +4,19 @@
 //! runs, where and with which environment; dynamic values reach the shell as positional
 //! arguments, never as script text, so nothing needs quoting.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use super::git::GIT_ENV_SCRUB;
+use super::profile_environment::ProfileEnvironment;
+
+/// How long a missing program or a profile environment that let a call fail is trusted before
+/// it is looked up again. The Doctor refresh looks again right away.
+pub(crate) const RECHECK_AFTER: Duration = Duration::from_secs(120);
 
 #[cfg(unix)]
 const SCRIPT_NAME: &str = "zsh";
@@ -78,6 +84,8 @@ const SAVE_LAUNCH_STATE: &str = r#"wtm_launch_arguments=("$@") wtm_launch_dir=$P
 const RESTORE_LAUNCH_STATE: &str = r#"[ "$PWD" = "$wtm_launch_dir" ] || cd -- "$wtm_launch_dir"
 set -- "${wtm_launch_arguments[@]}"; unset wtm_launch_arguments wtm_launch_dir"#;
 
+const RUN_PROGRAM: &str = r#"exec "$@""#;
+
 pub(crate) const SHIM_DIR_ENV: &str = "WTM_SHIM_DIR";
 const PREFER_SHIMS: &str = r#"[ -z "$WTM_SHIM_DIR" ] || ! command -v doppler >/dev/null 2>&1 || PATH="$WTM_SHIM_DIR:$PATH""#;
 
@@ -111,7 +119,7 @@ impl LoginShell {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        Self::script(r#"exec "$@""#).args([program]).args(args)
+        Self::script(RUN_PROGRAM).args([program]).args(args)
     }
 
     /// Runs a script written by the app. Dynamic values go through `args` and are read as `"$1"`,
@@ -182,6 +190,31 @@ impl LoginShell {
         command
     }
 
+    /// The same captured launch of a [`Self::program`], run without the shell in an environment
+    /// the profiles already built. Scripts, and an environment that could not be read, still go
+    /// through the login shell.
+    pub fn command_in(&self, environment: &ProfileEnvironment) -> Command {
+        let (Some(variables), Some((program, args)), true) = (
+            environment.variables(),
+            self.arguments.split_first(),
+            self.script == RUN_PROGRAM,
+        ) else {
+            return self.command();
+        };
+        let mut command = Command::new(program);
+        crate::platform::hide_console(&mut command)
+            .args(args)
+            .env_clear()
+            .envs(variables)
+            .envs(self.env.iter().map(|(key, value)| (key, value)));
+        if let Some(cwd) = &self.cwd {
+            command.current_dir(cwd);
+            #[cfg(unix)]
+            command.env("PWD", cwd);
+        }
+        command
+    }
+
     pub fn output(&self) -> io::Result<Output> {
         self.command().output()
     }
@@ -222,38 +255,62 @@ impl LoginShell {
     }
 }
 
-static AVAILABLE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+#[derive(Clone, Copy)]
+enum Availability {
+    Found,
+    MissingSince(Instant),
+}
+
+static AVAILABILITY: Mutex<BTreeMap<String, Availability>> = Mutex::new(BTreeMap::new());
 
 /// True when `program` resolves after the profiles. An absolute path doesn't depend on them, so it
-/// is checked directly. A found program is remembered for the rest of the process so launches
-/// don't source the profiles once more just to check; a missing one is probed again on every
-/// call. The Doctor refresh replaces what is remembered.
+/// is checked directly. A found program is remembered for the rest of the process and a missing
+/// one for [`RECHECK_AFTER`], so launches don't source the profiles once more just to check. The
+/// Doctor refresh replaces what is remembered.
 pub fn cli_available(program: &str) -> bool {
-    if AVAILABLE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .contains(program)
-    {
-        return true;
-    }
-    let found = if Path::new(program).is_absolute() {
-        is_executable_file(Path::new(program))
-    } else {
+    cli_available_with(program, |program| {
         availability_probe(program)
             .output()
             .is_ok_and(|output| output.status.success())
+    })
+}
+
+fn cli_available_with(program: &str, probe: impl Fn(&str) -> bool) -> bool {
+    let absolute = Path::new(program).is_absolute();
+    match remembered(program) {
+        Some(Availability::Found) => return true,
+        Some(Availability::MissingSince(since)) if !absolute && since.elapsed() < RECHECK_AFTER => {
+            return false
+        }
+        _ => {}
+    }
+    let found = if absolute {
+        is_executable_file(Path::new(program))
+    } else {
+        probe(program)
     };
     remember_availability(program, found);
     found
 }
 
+fn remembered(program: &str) -> Option<Availability> {
+    AVAILABILITY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(program)
+        .copied()
+}
+
 pub(crate) fn remember_availability(program: &str, found: bool) {
-    let mut available = AVAILABLE.lock().unwrap_or_else(PoisonError::into_inner);
-    if found {
-        available.insert(program.to_string());
+    let availability = if found {
+        Availability::Found
     } else {
-        available.remove(program);
-    }
+        Availability::MissingSince(Instant::now())
+    };
+    AVAILABILITY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(program.to_string(), availability);
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -438,6 +495,60 @@ mod tests {
             .run(&availability_probe("wtm-not-installed"))
             .status
             .success());
+    }
+
+    #[test]
+    fn missing_programs_are_remembered_for_a_while() {
+        let probes = std::cell::Cell::new(0);
+        let probe = |_: &str| {
+            probes.set(probes.get() + 1);
+            false
+        };
+        assert!(!cli_available_with("wtm-remembered-missing", probe));
+        assert!(!cli_available_with("wtm-remembered-missing", probe));
+        assert_eq!(probes.get(), 1);
+        let long_ago = Instant::now().checked_sub(RECHECK_AFTER).unwrap();
+        AVAILABILITY.lock().unwrap().insert(
+            "wtm-remembered-missing".into(),
+            Availability::MissingSince(long_ago),
+        );
+        assert!(!cli_available_with("wtm-remembered-missing", probe));
+        assert_eq!(probes.get(), 2);
+    }
+
+    fn environment(variables: &str) -> std::sync::Arc<ProfileEnvironment> {
+        let environments = crate::commands::profile_environment::ProfileEnvironments::new(
+            Box::new({
+                let variables = variables.to_string();
+                move || {
+                    (!variables.is_empty())
+                        .then(|| [("PATH".to_string(), variables.clone())].into())
+                }
+            }),
+            RECHECK_AFTER,
+        );
+        environments.current()
+    }
+
+    #[test]
+    fn programs_run_directly_in_the_read_environment() {
+        let command = LoginShell::program("gh", ["api"])
+            .current_dir("/tmp")
+            .env("FROM_CALLER", "kept")
+            .command_in(&environment("/read/bin"));
+        assert_eq!(command.get_program(), "gh");
+        let envs: Vec<_> = command.get_envs().collect();
+        assert!(envs.contains(&("PATH".as_ref(), Some("/read/bin".as_ref()))));
+        assert!(envs.contains(&("FROM_CALLER".as_ref(), Some("kept".as_ref()))));
+        assert!(envs.contains(&("PWD".as_ref(), Some("/tmp".as_ref()))));
+    }
+
+    #[test]
+    fn scripts_and_an_unreadable_environment_keep_the_login_shell() {
+        let script = LoginShell::script("true").command_in(&environment("/read/bin"));
+        assert_eq!(script.get_program(), shell().as_str());
+        let program = LoginShell::program("gh", ["api"]).command_in(&environment(""));
+        assert_eq!(program.get_program(), shell().as_str());
     }
 
     #[test]

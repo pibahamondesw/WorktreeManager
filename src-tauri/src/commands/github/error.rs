@@ -129,6 +129,14 @@ impl GithubError {
         Self { failure, message }
     }
 
+    /// A `gh` started without a shell fails to start, rather than exiting 127, when it is missing.
+    pub fn from_spawn(error: &std::io::Error) -> Self {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            return Self::from_exit(Some(COMMAND_NOT_FOUND), "");
+        }
+        error.to_string().into()
+    }
+
     pub fn timed_out() -> Self {
         Self {
             failure: GithubFailure::Transient,
@@ -179,6 +187,20 @@ mod tests {
 
     fn failure(stderr: &str) -> GithubFailure {
         GithubError::from_exit(Some(1), stderr).failure
+    }
+
+    #[test]
+    fn a_gh_that_cannot_start_is_missing_only_when_not_found() {
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert_eq!(
+            GithubError::from_spawn(&missing).failure,
+            GithubFailure::NotInstalled
+        );
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            GithubError::from_spawn(&denied).failure,
+            GithubFailure::Other
+        );
     }
 
     #[test]

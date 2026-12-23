@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::commands::automations::watchers::RateLimit;
 use crate::commands::git::git_command;
-use crate::commands::github::{repo_alias, run_process, GithubError};
+use crate::commands::github::{repo_alias, run_gh_launch, run_process, GithubError};
 use crate::commands::login_shell::LoginShell;
 
 const GH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -471,8 +471,9 @@ impl CliGithub {
     }
 
     fn api(&self, args: &[&str], input: &[u8], partial: bool) -> Result<Value, GithubError> {
-        let mut command = LoginShell::program(&self.gh, args).command();
-        let answer = run_process(&mut command, input, GH_TIMEOUT, partial)?;
+        let answer = run_gh_launch(&LoginShell::program(&self.gh, args), |command| {
+            run_process(command, input, GH_TIMEOUT, partial)
+        })?;
         serde_json::from_slice(&answer).map_err(|_| "Invalid GitHub response".into())
     }
 }

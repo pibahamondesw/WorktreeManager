@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::commands::git::git_command;
-use crate::commands::github::{run_process, GithubError};
+use crate::commands::github::{run_gh_launch, run_process, GithubError};
 use crate::commands::login_shell::LoginShell;
 
 const GH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -62,7 +62,9 @@ impl CliWatchForge {
             shell = shell.current_dir(worktree);
         }
         let partial = args.first() == Some(&"api");
-        run_process(&mut shell.command(), input, GH_TIMEOUT, partial)
+        run_gh_launch(&shell, |command| {
+            run_process(command, input, GH_TIMEOUT, partial)
+        })
     }
 }
 
