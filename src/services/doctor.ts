@@ -310,8 +310,7 @@ export async function runDoctor(
           scope: "app",
           status: "broken",
           severity: "error",
-          reason:
-            "Could not read your saved Linear credentials. Re-check to retry Keychain access.",
+          reason: "Could not read your saved credentials. Re-check to retry Keychain access.",
           detail: config.keychainError,
         })
       : checkLinearKeys(config.linearKeys, deps),

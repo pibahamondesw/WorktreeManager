@@ -398,6 +398,7 @@ fn the_app_token_is_saved_once_slack_opens_a_socket_with_it() {
     assert_eq!(save(&format!("  {APP_TOKEN}\n")), Ok(()));
     assert_eq!(item.read(), Ok(Some(APP_TOKEN.to_string())));
     assert_eq!(slack_app_token_saved(state()), Ok(true));
+    assert_eq!(state().read(), Ok(Some(APP_TOKEN.to_string())));
     assert_eq!(socket.token_version(), 1);
     assert!(server
         .requests

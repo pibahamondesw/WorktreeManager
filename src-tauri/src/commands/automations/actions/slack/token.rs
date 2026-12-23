@@ -1,5 +1,5 @@
 //! The Slack user token Slack event triggers poll with, and the app-level token their socket opens
-//! with, kept in Keychain with the other automation tokens. The interface can save one once Slack
+//! with, kept in Keychain with the app's other credentials. The interface can save one once Slack
 //! accepts it, remove it and ask whether it is saved, or whose it is, never read it back.
 
 use std::sync::Arc;
@@ -13,6 +13,10 @@ use super::socket::{socket_url, SocketState};
 
 const USER_TOKEN_PREFIX: &str = "xoxp-";
 const APP_TOKEN_PREFIX: &str = "xapp-";
+
+fn present(token: Option<String>) -> Option<String> {
+    token.filter(|token| !token.trim().is_empty())
+}
 
 /// The Slack token in Keychain, and the API that checks it.
 #[derive(Clone)]
@@ -34,12 +38,12 @@ impl SlackToken {
     }
 
     pub fn read(&self) -> Result<Option<String>, String> {
-        Ok(self.item.read()?.filter(|token| !token.trim().is_empty()))
+        Ok(present(self.item.read()?))
     }
 
     /// Whose the saved token is, as Slack tells; `None` without one.
     fn account(&self) -> Result<Option<SlackAccount>, String> {
-        match self.read()? {
+        match present(self.item.retry()?) {
             Some(token) => self.check(token).map(Some),
             None => Ok(None),
         }
@@ -81,7 +85,7 @@ pub async fn slack_token_save(
     blocking(move || token.save(&value)).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn slack_token_remove(token: State<'_, SlackToken>) -> Result<(), String> {
     token.remove()
 }
@@ -108,7 +112,7 @@ impl SlackAppToken {
     }
 
     pub fn read(&self) -> Result<Option<String>, String> {
-        Ok(self.item.read()?.filter(|token| !token.trim().is_empty()))
+        Ok(present(self.item.read()?))
     }
 
     /// What the socket opened with this token and the Slack triggers tell each other.
@@ -135,9 +139,9 @@ impl SlackAppToken {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn slack_app_token_saved(token: State<'_, SlackAppToken>) -> Result<bool, String> {
-    Ok(token.read()?.is_some())
+    Ok(present(token.item.retry()?).is_some())
 }
 
 #[tauri::command]
@@ -155,7 +159,7 @@ pub fn slack_events_off(token: State<'_, SlackAppToken>) -> bool {
     token.state.events_off()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn slack_app_token_remove(token: State<'_, SlackAppToken>) -> Result<(), String> {
     token.remove()
 }
