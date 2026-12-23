@@ -99,7 +99,7 @@ function knownSecrets(secrets: SecretBundle | null): SecretBundle | null {
 }
 
 export async function restoreKeychainSecrets(getState: () => AppState): Promise<AppState> {
-  const stored = await loadSecrets();
+  const stored = await loadSecrets({ fresh: true });
   if (!stored.secrets) throw new Error(stored.error);
   credentialState.stored = knownSecrets(stored.secrets);
   const state = getState();

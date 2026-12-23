@@ -5,10 +5,11 @@ export type SecretReadResult =
   | { secrets: SecretBundle; error: null }
   | { secrets: null; error: string };
 
-export async function loadSecrets(): Promise<SecretReadResult> {
+/** `fresh` reads the keychain again instead of what the app already knows this session. */
+export async function loadSecrets({ fresh = false } = {}): Promise<SecretReadResult> {
   let raw: string | null;
   try {
-    raw = await invoke<string | null>("keychain_get");
+    raw = await invoke<string | null>("keychain_get", { fresh });
   } catch (error) {
     return { secrets: null, error: String(error) };
   }
@@ -49,6 +50,6 @@ export async function saveAndVerifySecrets(secrets: SecretBundle): Promise<boole
   } catch {
     return false;
   }
-  const readBack = await loadSecrets();
+  const readBack = await loadSecrets({ fresh: true });
   return readBack.secrets != null && JSON.stringify(readBack.secrets) === JSON.stringify(secrets);
 }

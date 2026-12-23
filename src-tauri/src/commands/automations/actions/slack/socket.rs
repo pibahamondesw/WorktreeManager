@@ -184,7 +184,7 @@ impl<T: Read + Write + Send> Stream for T {}
 /// Wraps a connection to `host` in TLS.
 pub type Connector = Arc<dyn Fn(&str, TcpStream) -> Result<Box<dyn Stream>, String> + Send + Sync>;
 
-/// Socket Mode over Slack's WebSocket, with the app-level token read from Keychain for each
+/// Socket Mode over Slack's WebSocket, with the app-level token asked for on each
 /// connection.
 pub struct WssSocket {
     token: TokenReader,

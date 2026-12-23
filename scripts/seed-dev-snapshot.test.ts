@@ -15,7 +15,13 @@ beforeEach(() => {
     join(directory, "security"),
     `#!/bin/sh
 case "$1" in
-  find-generic-password) [ -n "\${SECRET:-}" ] && printf '%s\\n' "$SECRET" || exit 44 ;;
+  find-generic-password)
+    case "$5" in
+      automation-tokens) secret="\${SHARED_SECRET:-}" ;;
+      *) secret="\${SECRET:-}" ;;
+    esac
+    [ -n "$secret" ] && printf '%s\\n' "$secret" || exit 44 ;;
+  delete-generic-password) echo "$*" >> "$SECURITY_LOG" ;;
   -i) cat >> "$SECURITY_LOG" ;;
 esac
 `,
@@ -42,6 +48,14 @@ function writeSourceStore(content: string) {
   writeFileSync(sourceStore(), content);
 }
 
+function seededWith(secret: string) {
+  const hex = Buffer.from(secret).toString("hex");
+  return (
+    "delete-generic-password -s com.worktreemanager.dev.snapshot -a automation-tokens\n" +
+    `add-generic-password -U -s com.worktreemanager.dev.snapshot -a linear-api-keys -X ${hex}\n`
+  );
+}
+
 describe("development snapshot seeder", () => {
   it("copies state and credentials into the snapshot profile before launching", () => {
     writeSourceStore('{"workspaces":[]}');
@@ -50,10 +64,24 @@ describe("development snapshot seeder", () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toBe("launched arg with spaces\n");
     expect(readFileSync(snapshotStore(), "utf8")).toBe('{"workspaces":[]}');
-    const hex = Buffer.from('{"ws1":"lin_api_key"}').toString("hex");
     expect(readFileSync(join(directory, "security.log"), "utf8")).toBe(
-      `add-generic-password -U -s com.worktreemanager.dev.snapshot -a linear-api-keys -X ${hex}\n`
+      seededWith('{"ws1":"lin_api_key"}')
     );
+  });
+
+  it("copies only the Linear credentials of the shared item, ahead of their older one", () => {
+    writeSourceStore("{}");
+    seed({
+      SECRET: "older",
+      SHARED_SECRET: JSON.stringify({ "linear-api-keys": "newer", "slack-token": "xoxp-secret" }),
+    });
+    expect(readFileSync(join(directory, "security.log"), "utf8")).toBe(seededWith("newer"));
+  });
+
+  it("copies the older item while the shared one lacks the Linear credentials", () => {
+    writeSourceStore("{}");
+    seed({ SECRET: "older", SHARED_SECRET: '{"slack-token":"xoxp-secret"}' });
+    expect(readFileSync(join(directory, "security.log"), "utf8")).toBe(seededWith("older"));
   });
 
   it("refreshes an existing snapshot", () => {

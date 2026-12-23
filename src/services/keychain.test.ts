@@ -32,5 +32,6 @@ describe("loadSecrets", () => {
       .mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce("authorization denied");
     expect(await saveAndVerifySecrets({ setup: "lin_test", workspaces: {} })).toBe(false);
+    expect(invoke).toHaveBeenLastCalledWith("keychain_get", { fresh: true });
   });
 });

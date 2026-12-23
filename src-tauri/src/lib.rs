@@ -51,7 +51,8 @@ pub fn run() {
             let handle = app.handle().clone();
             std::thread::spawn(move || commands::chat::purge_stale_chat_pastes(handle));
             commands::chat::resume::start_resume_timer(app.handle().clone());
-            let tokens = automation_tokens(&app.config().identifier);
+            let tokens = shared_tokens(&app.config().identifier);
+            app.manage(commands::keychain::LinearKeys(tokens.clone()));
             app.manage(circleci::CircleciToken(
                 tokens.token(CIRCLECI_TOKEN_ACCOUNT),
             ));
@@ -260,9 +261,7 @@ fn start_automations(app: &tauri::AppHandle) -> Result<(), String> {
     use commands::automations::{actions, routine, scheduler, selector};
     let operations = Arc::new(cli_bridge::AppOperations(app.clone()));
     let leases = app.state::<cli_bridge::CliBridge>().leases();
-    let keychain = app.clone();
-    let secrets: actions::linear::SecretReader =
-        Arc::new(move || commands::keychain::keychain_get(keychain.clone()));
+    let secrets = app.state::<commands::keychain::LinearKeys>().reader();
     let executor: Arc<dyn scheduler::Executor> = Arc::new(
         routine::RoutineExecutor::of(app, operations)?
             .with_lease_pools(Arc::new(leases))
@@ -312,9 +311,7 @@ fn start_linear_triggers(
 ) -> Result<(), String> {
     use commands::automations::{actions::linear, definition, store::RunStore};
     let store = RunStore::of(app)?;
-    let keychain = app.clone();
-    let secrets: linear::SecretReader =
-        Arc::new(move || commands::keychain::keychain_get(keychain.clone()));
+    let secrets = app.state::<commands::keychain::LinearKeys>().reader();
     let mut triggers = linear::LinearTriggers::new(Arc::new(linear::GraphqlLinear::new(secrets)));
     let app = app.clone();
     std::thread::spawn(move || {
@@ -337,15 +334,16 @@ fn start_linear_triggers(
     Ok(())
 }
 
-const AUTOMATION_TOKENS_ACCOUNT: &str = "automation-tokens";
+const SHARED_ACCOUNT: &str = "automation-tokens";
 const CIRCLECI_TOKEN_ACCOUNT: &str = "circleci-token";
 const SLACK_TOKEN_ACCOUNT: &str = "slack-token";
 const SLACK_APP_TOKEN_ACCOUNT: &str = "slack-app-token";
 const SLACK_EVENTS_OFF_EVENT: &str = "slack-events-off";
 
-/// The shared Keychain item of the CircleCI and Slack tokens, which each lived in an item named
-/// after their key before.
-fn automation_tokens(service: &str) -> Arc<tokens::SharedTokens> {
+/// The Keychain item every credential shares. The account keeps the name it had when it only held
+/// the automation tokens, which older versions of the app still read from it.
+fn shared_tokens(service: &str) -> Arc<tokens::SharedTokens> {
+    use commands::keychain::LINEAR_KEYS_ACCOUNT;
     let item = |account| -> Arc<dyn circleci::SecretItem> {
         Arc::new(KeychainItem {
             service: service.into(),
@@ -356,14 +354,19 @@ fn automation_tokens(service: &str) -> Arc<tokens::SharedTokens> {
         CIRCLECI_TOKEN_ACCOUNT,
         SLACK_TOKEN_ACCOUNT,
         SLACK_APP_TOKEN_ACCOUNT,
+        LINEAR_KEYS_ACCOUNT,
     ]
     .into_iter()
-    .map(|account| (account, item(account)))
+    .map(|account| tokens::PreviousItem {
+        key: account,
+        item: item(account),
+        kept: account == LINEAR_KEYS_ACCOUNT,
+    })
     .collect();
-    tokens::SharedTokens::new(item(AUTOMATION_TOKENS_ACCOUNT), previous)
+    tokens::SharedTokens::new(item(SHARED_ACCOUNT), previous)
 }
 
-/// A Keychain item of the app's own service, apart from the Linear keys the frontend owns.
+/// A Keychain item of the app's own service.
 struct KeychainItem {
     service: String,
     account: &'static str,
