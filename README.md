@@ -164,6 +164,8 @@ The Linux job reports Clippy wall/user/system seconds in the run summary, includ
 | macOS                  | PRs with macOS code, as [macos-changes.py](scripts/macos-changes.py) detects it, and every night on main. |
 | Windows                | PRs that touch `src-tauri` or [platform code](src/platform.ts), and every push to main.                   |
 
+In a PR, the Frontend tests are those that import a changed file, directly or not, as `vitest related` traces them. Changing `scripts/` runs all its tests. A deleted module or a change outside `src` and `scripts`, such as dependencies or configuration, runs every test, and so do release PRs and main. The required check **Frontend (lint, typecheck, test)** passes only when the lint, build and test jobs pass.
+
 A release PR, one that changes the version in [tauri.conf.json](src-tauri/tauri.conf.json), runs every job. Its push to main skips them when the content is identical to the PR's. The [release cache](.github/workflows/release-cache.yml) ignores changes that only bump the version.
 
 ### macOS check

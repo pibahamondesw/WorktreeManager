@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 const AREAS = [
   "frontend",
@@ -139,6 +139,87 @@ describe("CI areas of a PR", () => {
     git("merge", "-q", "--no-ff", "-m", "merge", "feature");
     expect(areas("pull_request", "HEAD^1")).toEqual([]);
     expect(detect("pull_request", "HEAD^1").base).toBe(mainTip);
+  });
+});
+
+describe("frontend tests of a PR", () => {
+  const selected = (event = "pull_request") => detect(event).frontend_tests;
+
+  beforeEach(() => {
+    base = commit({
+      "src/utils.ts": "export {};\n",
+      "src/utils.test.ts": "export {};\n",
+      "scripts/run.sh": "true\n",
+      "scripts/run.test.ts": "export {};\n",
+      "scripts/tests/editor.test.ts": "export {};\n",
+    });
+  });
+
+  it("traces the tests of a shared module", () => {
+    commit({ "src/utils.ts": "export const shared = 1;\n", "README.md": "changed\n" });
+    expect(selected()).toBe('["src/utils.ts"]');
+  });
+
+  it("has Vitest run the selected tests and those that import a module indirectly", () => {
+    const passing = 'import { it } from "vitest"; it("runs", () => {});\n';
+    commit({
+      "src/feature.ts": 'export * from "./utils";\n',
+      "src/feature.test.ts": `import "./feature"; ${passing}`,
+      "src/other.test.ts": passing,
+      "scripts/run.test.ts": passing,
+    });
+    symlinkSync(resolve("node_modules"), join(directory, "node_modules"), "dir");
+    const result = spawnSync(
+      process.execPath,
+      [
+        resolve("node_modules/vitest/vitest.mjs"),
+        ...["related", "--run", "--reporter=json", "src/utils.ts", "scripts/run.test.ts"],
+      ],
+      { cwd: directory, encoding: "utf8" }
+    );
+    const report = JSON.parse(result.stdout) as { testResults: { name: string }[] };
+    expect(report.testResults.map(({ name }) => basename(name)).sort()).toEqual([
+      "feature.test.ts",
+      "run.test.ts",
+    ]);
+  });
+
+  it("adds every script test when a script changes", () => {
+    commit({ "src/App.tsx": "export const app = 1;\n", "scripts/run.sh": "false\n" });
+    expect(selected()).toBe(
+      '["scripts/run.test.ts", "scripts/tests/editor.test.ts", "src/App.tsx"]'
+    );
+  });
+
+  it.each([
+    "package.json",
+    "pnpm-lock.yaml",
+    "vitest.config.ts",
+    "new.config.js",
+    ".github/workflows/ci.yml",
+    "src-tauri/src/commands/code_server/trust.js",
+  ])("runs every test when %s changes", (path) => {
+    commit({ [path]: "changed\n", "src/utils.ts": "export const shared = 1;\n" });
+    expect(selected()).toBe("all");
+  });
+
+  it("runs every test when a module is deleted or renamed", () => {
+    git("mv", "src/utils.ts", "src/helpers.ts");
+    commit({});
+    expect(selected()).toBe("all");
+  });
+
+  it("runs the remaining tests when only a test is deleted", () => {
+    git("rm", "-q", "src/utils.test.ts");
+    commit({ "src/App.tsx": "export const app = 1;\n" });
+    expect(selected()).toBe('["src/App.tsx"]');
+  });
+
+  it("runs every test in a release and on main", () => {
+    commit({ "src/utils.ts": "export const shared = 1;\n" });
+    expect(selected("push")).toBe("all");
+    commit({ "src-tauri/tauri.conf.json": versionFiles("0.2.0")["src-tauri/tauri.conf.json"] });
+    expect(selected()).toBe("all");
   });
 });
 

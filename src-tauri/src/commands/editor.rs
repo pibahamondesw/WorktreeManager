@@ -615,12 +615,10 @@ mod tests {
 
     #[test]
     fn embedded_agents_are_installed_when_their_cli_resolves() {
-        for (editor, cli) in [
-            ("claude-code", "claude"),
-            ("codex", "codex"),
-            ("opencode", "opencode"),
-        ] {
+        for (editor, cli) in [("claude-code", "claude"), ("codex", "codex")] {
             assert_eq!(check_app_installed(editor.into()), Ok(cli_available(cli)));
         }
+        let opencode = Agents::default().get("opencode").unwrap().installed();
+        assert_eq!(check_app_installed("opencode".into()), Ok(opencode));
     }
 }
