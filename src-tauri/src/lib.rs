@@ -11,7 +11,13 @@ mod html_preview;
 mod lease;
 mod lifecycle;
 mod menu;
+#[doc(hidden)]
+pub mod native_tests;
 mod platform;
+
+fn context() -> tauri::Context {
+    tauri::generate_context!()
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -244,7 +250,7 @@ pub fn run() {
                 }
             }
         })
-        .build(tauri::generate_context!())
+        .build(context())
         .expect("error while building tauri application")
         .run(lifecycle::on_run_event);
 }

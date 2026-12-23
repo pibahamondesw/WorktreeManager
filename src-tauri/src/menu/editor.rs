@@ -147,8 +147,7 @@ fn priority_event(event: *mut AnyObject) -> bool {
     }
 }
 
-#[cfg(test)]
-#[allow(dead_code)]
+#[cfg(debug_assertions)]
 pub fn native_test_nontext_event(event: *mut AnyObject) {
     assert!(!priority_event(event));
 }

@@ -87,7 +87,7 @@ fn replace_once(source: &str, before: &str, after: &str) -> Result<String, Strin
     Ok(source.replacen(before, after, 1))
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(any(test, debug_assertions), target_os = "macos"))]
 pub fn install_fake_runtime(root: &Path, script: &str) {
     use std::os::unix::fs::PermissionsExt;
     let binary = runtime::binary(root).unwrap();
