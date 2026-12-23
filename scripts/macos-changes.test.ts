@@ -129,7 +129,7 @@ describe("macOS change detection", () => {
     "src-tauri/Cargo.lock",
     "src-tauri/tauri.conf.json",
     "src-tauri/tauri.snapshot.conf.json",
-    ".github/workflows/ci.yml",
+    ".github/workflows/macos.yml",
   ])("flags the build input %s", (path) => {
     commit({ [path]: "changed\n" });
     expect(detect(base)).toEqual([path]);

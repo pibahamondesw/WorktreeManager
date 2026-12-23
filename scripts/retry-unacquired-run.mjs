@@ -9,8 +9,12 @@ import { execFileSync } from "node:child_process";
 
 const MAX_ATTEMPTS = 3;
 const PASSING = new Set(["success", "skipped", "neutral"]);
-// It fails whenever a job it waits for does, so those jobs tell why.
-const REQUIRED_CHECKS = new Set(["Rust (clippy, fmt, test)", "Frontend (lint, typecheck, test)"]);
+// They fail whenever a job they wait for does, so those jobs tell why.
+const REQUIRED_CHECKS = new Set([
+  "Rust (clippy, fmt, test)",
+  "Frontend (lint, typecheck, test)",
+  "Rust (macOS, clippy, coverage)",
+]);
 const NOT_ACQUIRED = /^The job was not acquired by Runner/;
 
 const { GITHUB_REPOSITORY: repository, RUN_ID: runId } = process.env;

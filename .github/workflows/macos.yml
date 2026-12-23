@@ -1,0 +1,104 @@
+name: macOS
+
+# Apart from CI so that macos-fallback.yml can remove a run GitHub never gave a runner.
+on:
+  pull_request:
+  # macOS runners are scarce: main runs its job once a day, which also saves its cache.
+  schedule:
+    - cron: "23 5 * * *"
+
+concurrency:
+  group: macos-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+jobs:
+  changes:
+    name: Detect macOS changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      base: ${{ steps.areas.outputs.base }}
+      macos: ${{ steps.areas.outputs.macos }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Detect areas
+        id: areas
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          # PRs check out their merge commit, whose first parent is the base branch.
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || 'HEAD' }}
+        run: |
+          areas=$(python3 scripts/ci-changes.py "$EVENT_NAME" "$BASE")
+          echo "$areas" | tee -a "$GITHUB_OUTPUT"
+
+  rust-macos:
+    name: Rust (macOS on GitHub)
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target/clippy
+      CARGO_LLVM_COV_TARGET_DIR: ${{ github.workspace }}/src-tauri/target/llvm-cov-pilot
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install pinned Rust, Clippy and LLVM tools
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: 1.93.1
+          components: clippy, llvm-tools-preview
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install diff-cover
+        run: pip install -r scripts/coverage-requirements.txt
+
+      - name: Install cargo-llvm-cov
+        run: |
+          archive="$RUNNER_TEMP/cargo-llvm-cov.tar.gz"
+          curl -fsSL https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.1/cargo-llvm-cov-aarch64-apple-darwin.tar.gz -o "$archive"
+          echo "7e821a6c90c0884f79f759f5d9be50799ade67bb82515186d922f26032ef43b8  $archive" | shasum -a 256 --check
+          mkdir -p "$RUNNER_TEMP/coverage-tools"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/coverage-tools" cargo-llvm-cov
+          echo "$RUNNER_TEMP/coverage-tools" >> "$GITHUB_PATH"
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            src-tauri -> target/clippy
+            src-tauri -> target/llvm-cov-pilot
+          key: llvm-cov-0.9.1
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets --manifest-path src-tauri/Cargo.toml -- -D warnings
+
+      - name: Measure Rust coverage and test the native menu
+        env:
+          COVERAGE_BASE: ${{ needs.changes.outputs.base }}
+        run: sh scripts/rust-coverage.sh
+
+      - name: Upload coverage and timing reports
+        if: ${{ !cancelled() && hashFiles('coverage/rust/macos/toolchain.txt') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-coverage-macos
+          path: coverage/rust/macos/
+          if-no-files-found: error
+          retention-days: 7

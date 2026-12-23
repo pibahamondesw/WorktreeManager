@@ -31,7 +31,7 @@ BUILD_INPUTS = (
     "src-tauri/Cargo.toml",
     "src-tauri/Cargo.lock",
     "src-tauri/tauri*.conf.json",
-    ".github/workflows/ci.yml",
+    ".github/workflows/macos.yml",
     "scripts/macos-changes.py",
     "scripts/rust-coverage.sh",
     "scripts/rust-coverage-report.py",

@@ -154,7 +154,7 @@ The Linux job reports Clippy wall/user/system seconds in the run summary, includ
 
 ### What CI runs
 
-[ci-changes.py](scripts/ci-changes.py) picks the jobs of the [CI workflow](.github/workflows/ci.yml) from the changed files:
+[ci-changes.py](scripts/ci-changes.py) picks the jobs of the [CI](.github/workflows/ci.yml) and [macOS](.github/workflows/macos.yml) workflows from the changed files:
 
 | Job                    | Runs on                                                                                                   |
 | ---------------------- | --------------------------------------------------------------------------------------------------------- |
@@ -170,7 +170,16 @@ A release PR, one that changes the version in [tauri.conf.json](src-tauri/tauri.
 
 ### macOS check
 
-**Rust (macOS, clippy, coverage)** runs Clippy on every macOS target, the instrumented unit tests and the native menu test, which exercises WebKit key routing, editor focus and embedded lifecycle cleanup. Only main saves its cache, so the nightly run also keeps it alive. Reproduce the native tests on macOS with:
+**Rust (macOS on GitHub)** runs Clippy on every macOS target, the instrumented unit tests and the native menu test, which exercises WebKit key routing, editor focus and embedded lifecycle cleanup. Only main saves its cache, so the nightly run also keeps it alive.
+
+The required check, **Rust (macOS, clippy, coverage)**, passes when that job passes. GitHub has few macOS runners, so when a PR's job waits 5 minutes for one, the [macOS fallback](.github/workflows/macos-fallback.yml) adds the `run-ci` label, which runs the same checks on [CircleCI](.circleci/config.yml):
+
+- The required check also accepts CircleCI passing on the same commit while GitHub's job has no runner. The fallback then removes GitHub's run, which would otherwise end as cancelled and show the PR as failed. CircleCI's result stays in the PR as `ci/circleci: rust-macos`.
+- Once GitHub's runner starts, the check waits for its result, unless it had already passed with CircleCI's. A CircleCI failure decides only after GitHub gives up on a runner three times.
+- Fork PRs don't use the fallback. Adding the label by hand runs CircleCI on any PR.
+- After a failure that wasn't the code's, rerun where it happened first, then the required check in CI. On GitHub, rerun the macOS workflow; on CircleCI, remove and re-add the label.
+
+Reproduce the native tests on macOS with:
 
 ```bash
 CARGO_TARGET_DIR="$HOME/.cache/worktreemanager-target" cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- commands::login_shell::tests:: commands::agent_notifications::tests:: commands::embedded:: menu::tests::
@@ -198,7 +207,7 @@ The gate uses a combined diff from the base to the current working tree, includi
 
 On Linux this is the only CI job that runs the Rust tests. The required check **Rust (clippy, fmt, test)** passes only when it and **Rust lint (clippy, fmt)** pass.
 
-CI publishes the `rust-coverage-macos` artifact for seven days and fails when the requirement is not met. Disable it by removing the coverage step of the `rust-macos` job from the [CI workflow](.github/workflows/ci.yml).
+CI publishes the `rust-coverage-macos` artifact for seven days and fails when the requirement is not met. Disable it by removing the coverage step of the `rust-macos` job from the [macOS workflow](.github/workflows/macos.yml).
 
 ## Releasing
 
