@@ -56,17 +56,18 @@ async function settle() {
   });
 }
 
-it("refreshes GitHub at five minutes while retaining the fifteen-minute Linear interval", async () => {
+it("refreshes open PRs every minute while retaining the fifteen-minute Linear interval", async () => {
+  vi.mocked(invoke).mockResolvedValue({
+    "org/repo#1": { state: "open", isDraft: false, ci: "running", review: "pending" },
+  });
   const { result } = renderHook(() => useWorktreeData(tasks, workspace));
   await settle();
   expect(invoke).toHaveBeenCalledOnce();
   await act(() => vi.advanceTimersByTimeAsync(4 * 60 * 1000));
-  expect(invoke).toHaveBeenCalledOnce();
-  await act(() => vi.advanceTimersByTimeAsync(60 * 1000));
-  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(invoke).toHaveBeenCalledTimes(5);
   expect(fetchInfo).toHaveBeenCalledOnce();
   await act(() => result.current.handleRefresh());
-  expect(invoke).toHaveBeenCalledTimes(3);
+  expect(invoke).toHaveBeenCalledTimes(6);
   expect(fetchInfo).toHaveBeenCalledTimes(2);
 });
 
@@ -108,8 +109,7 @@ it("keeps delayed results in their workspace cache after switching", async () =>
   await act(() => vi.advanceTimersByTimeAsync(5 * 60 * 1000));
   expect(invoke).toHaveBeenCalledTimes(3);
   expect(invoke).toHaveBeenLastCalledWith("github_pr_status_batch", {
-    repoSlug: "other/repo",
-    prNumbers: [1],
+    prs: [{ repoSlug: "other/repo", number: 1 }],
   });
 });
 
@@ -129,8 +129,7 @@ it("refreshes known PRs manually even when Linear is unavailable", async () => {
   await act(() => result.current.handleRefresh());
   expect(invoke).toHaveBeenCalledTimes(2);
   expect(invoke).toHaveBeenLastCalledWith("github_pr_status_batch", {
-    repoSlug: "org/repo",
-    prNumbers: [1],
+    prs: [{ repoSlug: "org/repo", number: 1 }],
   });
 });
 
@@ -145,8 +144,7 @@ it("notifies workspace readiness while an optional GitHub refresh is still pendi
   await settle();
   try {
     expect(invoke).toHaveBeenCalledWith("github_pr_status_batch", {
-      repoSlug: "org/repo",
-      prNumbers: [1],
+      prs: [{ repoSlug: "org/repo", number: 1 }],
     });
     expect(onReady).toHaveBeenCalledWith("w1");
   } finally {

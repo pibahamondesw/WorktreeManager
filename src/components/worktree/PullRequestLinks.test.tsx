@@ -32,7 +32,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 it("shares verified CI and draft with both rendered views, without review while draft", async () => {
-  vi.mocked(invoke).mockResolvedValue({ 1: status });
+  vi.mocked(invoke).mockResolvedValue({ "org/repo#1": status });
   const onReady = vi.fn().mockResolvedValue(undefined);
   const parentClick = vi.fn();
   render(
@@ -72,8 +72,8 @@ it("keeps existing links and hides ready when GitHub is unavailable", async () =
 
 it("omits CI when no checks exist and hides active chips for merged PRs", async () => {
   vi.mocked(invoke).mockResolvedValue({
-    1: { ...status, ci: "none", isDraft: false },
-    2: { ...status, state: "merged", isDraft: false },
+    "org/repo#1": { ...status, ci: "none", isDraft: false },
+    "org/repo#2": { ...status, state: "merged", isDraft: false },
   });
   render(
     <PullRequestLinks prs={[pr, { ...pr, number: 2, url: `${pr.url}2` }]} onReady={vi.fn()} />
@@ -87,10 +87,10 @@ it("omits CI when no checks exist and hides active chips for merged PRs", async 
 
 it("shows CI as an icon with the share of finished checks while running", async () => {
   vi.mocked(invoke).mockResolvedValue({
-    1: { ...status, isDraft: false, checksTotal: 4, checksDone: 1 },
-    2: { ...status, isDraft: false, ci: "passing" },
-    3: { ...status, isDraft: false, ci: "failing" },
-    4: { ...status, isDraft: false, ci: "unknown" },
+    "org/repo#1": { ...status, isDraft: false, checksTotal: 4, checksDone: 1 },
+    "org/repo#2": { ...status, isDraft: false, ci: "passing" },
+    "org/repo#3": { ...status, isDraft: false, ci: "failing" },
+    "org/repo#4": { ...status, isDraft: false, ci: "unknown" },
   });
   const prs = [1, 2, 3, 4].map((number) => ({ ...pr, number, url: `${pr.url}${number}` }));
   render(<PullRequestLinks prs={prs} />);
@@ -113,8 +113,15 @@ it("shows CI as an icon with the share of finished checks while running", async 
 
 it("shows failed checks as a red share of the ring", async () => {
   vi.mocked(invoke).mockResolvedValue({
-    1: { ...status, isDraft: false, ci: "failing", checksTotal: 4, checksDone: 4, checksFailed: 1 },
-    2: { ...status, isDraft: false, ci: "failing" },
+    "org/repo#1": {
+      ...status,
+      isDraft: false,
+      ci: "failing",
+      checksTotal: 4,
+      checksDone: 4,
+      checksFailed: 1,
+    },
+    "org/repo#2": { ...status, isDraft: false, ci: "failing" },
   });
   const prs = [1, 2].map((number) => ({ ...pr, number, url: `${pr.url}${number}` }));
   render(<PullRequestLinks prs={prs} />);
@@ -132,7 +139,9 @@ it("shows failed checks as a red share of the ring", async () => {
 it("shows each review state as its own icon", async () => {
   const reviews = ["changes_requested", "commented", "pending"] as const;
   vi.mocked(invoke).mockResolvedValue(
-    Object.fromEntries(reviews.map((review, i) => [i + 1, { ...status, isDraft: false, review }]))
+    Object.fromEntries(
+      reviews.map((review, i) => [`org/repo#${i + 1}`, { ...status, isDraft: false, review }])
+    )
   );
   const prs = reviews.map((_, i) => ({ ...pr, number: i + 1, url: `${pr.url}${i + 1}` }));
   render(<PullRequestLinks prs={prs} />);
@@ -144,7 +153,7 @@ it("shows each review state as its own icon", async () => {
 
 it("marks comments left only by bots with a bot", async () => {
   vi.mocked(invoke).mockResolvedValue({
-    1: { ...status, isDraft: false, review: "commented", reviewedBy: "bot" },
+    "org/repo#1": { ...status, isDraft: false, review: "commented", reviewedBy: "bot" },
   });
   render(<PullRequestLinks prs={[pr]} />);
   await act(() => refreshGithubPrs([pr]));
@@ -155,8 +164,8 @@ it("marks comments left only by bots with a bot", async () => {
 
 it("shows approvals as a check, with a bot when only bots approved", async () => {
   vi.mocked(invoke).mockResolvedValue({
-    1: { ...status, isDraft: false, review: "approved", reviewedBy: "human" },
-    2: { ...status, isDraft: false, review: "approved", reviewedBy: "bot" },
+    "org/repo#1": { ...status, isDraft: false, review: "approved", reviewedBy: "human" },
+    "org/repo#2": { ...status, isDraft: false, review: "approved", reviewedBy: "bot" },
   });
   const prs = [1, 2].map((number) => ({ ...pr, number, url: `${pr.url}${number}` }));
   render(<PullRequestLinks prs={prs} />);
@@ -169,7 +178,7 @@ it("shows approvals as a check, with a bot when only bots approved", async () =>
 });
 
 it("reports a ready failure without losing the draft", async () => {
-  vi.mocked(invoke).mockResolvedValue({ 1: status });
+  vi.mocked(invoke).mockResolvedValue({ "org/repo#1": status });
   const onOpenError = vi.fn();
   render(
     <PullRequestLinks
@@ -206,11 +215,11 @@ it("shows a distinct state icon for draft, open, merged, closed and conflicting 
   const numbers = [1, 2, 3, 4, 5];
   const prs = numbers.map((number) => ({ ...pr, number, url: `${pr.url}/${number}` }));
   vi.mocked(invoke).mockResolvedValue({
-    1: status,
-    2: { ...status, isDraft: false },
-    3: { ...status, isDraft: false, state: "merged" },
-    4: { ...status, isDraft: false, state: "closed" },
-    5: { ...status, isDraft: false, hasConflicts: true },
+    "org/repo#1": status,
+    "org/repo#2": { ...status, isDraft: false },
+    "org/repo#3": { ...status, isDraft: false, state: "merged" },
+    "org/repo#4": { ...status, isDraft: false, state: "closed" },
+    "org/repo#5": { ...status, isDraft: false, hasConflicts: true },
   });
   render(<PullRequestLinks prs={prs} numbersOnly />);
   await act(() => refreshGithubPrs(prs));
@@ -237,7 +246,7 @@ it("loads checks only when the CI popover opens and opens their links", async ()
           { name: "test", state: "failing", url: "https://ci/test" },
           { name: "docs", state: "skipped" },
         ]
-      : { 1: { ...status, isDraft: false, ci: "failing" } }
+      : { "org/repo#1": { ...status, isDraft: false, ci: "failing" } }
   );
   const parentClick = vi.fn();
   render(
@@ -264,7 +273,7 @@ it("loads checks only when the CI popover opens and opens their links", async ()
 it("shows the checks error inside the popover", async () => {
   vi.mocked(invoke).mockImplementation(async (command) => {
     if (command === "github_pr_checks") throw "GitHub command timed out";
-    return { 1: { ...status, isDraft: false, ci: "passing" } };
+    return { "org/repo#1": { ...status, isDraft: false, ci: "passing" } };
   });
   render(<PullRequestLinks prs={[pr]} />);
   await act(() => refreshGithubPrs([pr]));
@@ -278,7 +287,7 @@ it("keeps popover interactions away from the card and closes when focus leaves",
   vi.mocked(invoke).mockImplementation(async (command) =>
     command === "github_pr_checks"
       ? [{ name: "test", state: "failing", url: "https://ci/test" }]
-      : { 1: { ...status, isDraft: false, ci: "failing" } }
+      : { "org/repo#1": { ...status, isDraft: false, ci: "failing" } }
   );
   const parentMouseDown = vi.fn();
   render(
@@ -306,7 +315,7 @@ it("ignores checks from a previous opening of the popover", async () => {
   vi.mocked(invoke).mockImplementation((command) =>
     command === "github_pr_checks"
       ? new Promise((resolve) => pending.push(resolve))
-      : Promise.resolve({ 1: { ...status, isDraft: false, ci: "failing" } })
+      : Promise.resolve({ "org/repo#1": { ...status, isDraft: false, ci: "failing" } })
   );
   render(<PullRequestLinks prs={[pr]} />);
   await act(() => refreshGithubPrs([pr]));
@@ -324,7 +333,7 @@ it("ignores checks from a previous opening of the popover", async () => {
 it("shows each pull request's labels next to it, but not in the numbers-only view", async () => {
   saveTaskTagSettings({ ...DEFAULT_TASK_TAG_SETTINGS, github: { mode: "all", pattern: "" } });
   vi.mocked(invoke).mockResolvedValue({
-    1: { ...status, labels: [{ name: "risk:low", color: "#0e8a16" }] },
+    "org/repo#1": { ...status, labels: [{ name: "risk:low", color: "#0e8a16" }] },
   });
   const { rerender } = render(<PullRequestLinks prs={[pr]} />);
   await act(() => refreshGithubPrs([pr]));
