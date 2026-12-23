@@ -25,6 +25,7 @@ pub mod keychain;
 pub mod login_shell;
 pub mod notes;
 pub mod process;
+pub mod redact;
 pub mod resources;
 pub mod scripts;
 pub mod shell_env;

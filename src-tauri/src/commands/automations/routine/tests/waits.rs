@@ -11,6 +11,7 @@ use crate::commands::automations::wait::{
     signal, Signal, SignaledStep, Watch, WatchVerdict, Watcher, Watchers,
 };
 use crate::commands::automations::watchers::{registry, WatchForge};
+use crate::commands::github::GithubError;
 
 const ITEMS_AB: &str = r#"{"items":[{"id":"a","version":"1"},{"id":"b","version":"1"}]}"#;
 
@@ -784,13 +785,13 @@ fn an_event_wait_parks_until_its_watcher_decides_and_its_evidence_reaches_the_ne
 struct Unreachable;
 
 impl WatchForge for Unreachable {
-    fn graphql(&self, _: &str, _: Value) -> Result<Value, String> {
+    fn graphql(&self, _: &str, _: Value) -> Result<Value, GithubError> {
         unreachable!("a Test run asked GitHub")
     }
-    fn branch_pull_request(&self, _: &Path, _: &str) -> Result<Option<String>, String> {
+    fn branch_pull_request(&self, _: &Path, _: &str) -> Result<Option<String>, GithubError> {
         unreachable!("a Test run asked GitHub")
     }
-    fn comment(&self, _: &str, _: &str) -> Result<(), String> {
+    fn comment(&self, _: &str, _: &str) -> Result<(), GithubError> {
         unreachable!("a Test run asked GitHub")
     }
     fn integrated(&self, _: &Path, _: u64, _: &str, _: &str) -> Result<bool, String> {
@@ -960,7 +961,7 @@ fn a_test_run_stages_a_script_watcher_without_running_it() {
 struct ClosedPullRequest;
 
 impl WatchForge for ClosedPullRequest {
-    fn graphql(&self, _: &str, _: Value) -> Result<Value, String> {
+    fn graphql(&self, _: &str, _: Value) -> Result<Value, GithubError> {
         let pr = json!({
             "url": "https://github.com/o/r/pull/7", "number": 7, "state": "CLOSED",
             "mergedAt": null, "headRefOid": "abc", "baseRefName": "main", "mergeable": "MERGEABLE",
@@ -969,10 +970,10 @@ impl WatchForge for ClosedPullRequest {
         });
         Ok(json!({ "data": { "repository": { "pullRequest": pr } } }))
     }
-    fn branch_pull_request(&self, _: &Path, _: &str) -> Result<Option<String>, String> {
+    fn branch_pull_request(&self, _: &Path, _: &str) -> Result<Option<String>, GithubError> {
         Ok(Some("https://github.com/o/r/pull/7".into()))
     }
-    fn comment(&self, _: &str, _: &str) -> Result<(), String> {
+    fn comment(&self, _: &str, _: &str) -> Result<(), GithubError> {
         unreachable!("no review is requested")
     }
     fn integrated(&self, _: &Path, _: u64, _: &str, _: &str) -> Result<bool, String> {

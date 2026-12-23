@@ -12,7 +12,7 @@ use super::*;
 use crate::commands::agents::Agents;
 use crate::commands::automations::definition::AutomationEntry;
 use crate::commands::automations::store::AutomationState;
-use crate::commands::github::repo_alias;
+use crate::commands::github::{repo_alias, GithubError};
 
 const T0: &str = "2026-11-10T12:00:00.000Z";
 
@@ -162,7 +162,7 @@ impl FakeGithub {
         std::mem::take(&mut self.asked_runs.lock().unwrap())
     }
 
-    fn snapshots(&self, variables: &Value) -> Result<Value, String> {
+    fn snapshots(&self, variables: &Value) -> Result<Value, GithubError> {
         let slugs: Vec<String> = (0..variables.as_object().unwrap().len() / 2)
             .map(|index| {
                 let part = |name: &str| variables[format!("{name}{index}")].as_str().unwrap();
@@ -213,7 +213,7 @@ impl GithubActivity for FakeGithub {
         }
     }
 
-    fn graphql(&self, query: &str, variables: Value) -> Result<Value, String> {
+    fn graphql(&self, query: &str, variables: Value) -> Result<Value, GithubError> {
         assert!(query.contains("rateLimit"));
         if query.contains("AutomationTriggerSnapshots") {
             return self.snapshots(&variables);
@@ -234,7 +234,7 @@ impl GithubActivity for FakeGithub {
         Ok(answer)
     }
 
-    fn rest(&self, path: &str) -> Result<Value, String> {
+    fn rest(&self, path: &str) -> Result<Value, GithubError> {
         let slug = path
             .strip_prefix("repos/")
             .and_then(|rest| rest.strip_suffix("/actions/runs?status=failure&per_page=30"))
@@ -1321,16 +1321,22 @@ fn the_cli_keeps_the_repositories_found_when_gh_fails_for_another() {
 }
 
 #[test]
-fn cli_failures_never_carry_what_gh_printed() {
+fn cli_failures_never_carry_credentials_gh_printed() {
     let dir = TempDir::new();
     let failing = CliGithub::with(&script(
         &dir.0,
         "echo 'token ghp_secret123'; echo 'token ghp_secret123' >&2; exit 1",
     ));
-    let error = failing.rest("repos/acme/api/actions/runs").unwrap_err();
+    let error = failing
+        .rest("repos/acme/api/actions/runs")
+        .unwrap_err()
+        .to_string();
     assert!(!error.contains("ghp_"), "{error}");
     let garbled = CliGithub::with(&script(&dir.0, "echo 'not json'"));
-    assert_eq!(garbled.rest("x").unwrap_err(), "Invalid GitHub response");
+    assert_eq!(
+        garbled.rest("x").unwrap_err().to_string(),
+        "Invalid GitHub response"
+    );
 }
 
 #[test]

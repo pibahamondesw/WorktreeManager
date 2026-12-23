@@ -7,6 +7,7 @@ use serde_json::{json, Map, Value};
 use super::*;
 use crate::commands::automations::definition::{TargetRepo, TaskMode};
 use crate::commands::automations::selector::RunContext;
+use crate::commands::github::GithubError;
 
 struct FakeGithub {
     answer: Result<Value, String>,
@@ -18,14 +19,14 @@ impl GithubActivity for FakeGithub {
         Err(format!("{checkout} is not read by selectors"))
     }
 
-    fn graphql(&self, query: &str, variables: Value) -> Result<Value, String> {
+    fn graphql(&self, query: &str, variables: Value) -> Result<Value, GithubError> {
         assert!(query.contains("search(query: $search"));
         self.asked.lock().unwrap().push(variables);
-        self.answer.clone()
+        self.answer.clone().map_err(GithubError::from)
     }
 
-    fn rest(&self, path: &str) -> Result<Value, String> {
-        Err(format!("{path} is not read by selectors"))
+    fn rest(&self, path: &str) -> Result<Value, GithubError> {
+        Err(format!("{path} is not read by selectors").into())
     }
 }
 

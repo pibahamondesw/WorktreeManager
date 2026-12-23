@@ -10,6 +10,7 @@ use super::script::ScriptSelector;
 use super::*;
 use crate::commands::automations::store::events::RunTrigger;
 use crate::commands::automations::store::{AutomationState, Claim};
+use crate::commands::github::GithubError;
 
 const NAME: &str = "campaign";
 
@@ -87,9 +88,9 @@ impl FakePullRequests {
 }
 
 impl OpenPullRequests for FakePullRequests {
-    fn open(&self, urls: &[String]) -> Result<Vec<OpenPullRequest>, String> {
+    fn open(&self, urls: &[String]) -> Result<Vec<OpenPullRequest>, GithubError> {
         *self.asked.lock().unwrap() = urls.to_vec();
-        self.open.clone()
+        self.open.clone().map_err(GithubError::from)
     }
 }
 

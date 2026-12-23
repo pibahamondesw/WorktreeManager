@@ -9,6 +9,7 @@ use crate::commands::automations::definition::TargetRepo;
 use crate::commands::automations::routine::ResolvedTask;
 use crate::commands::automations::store::events::LoggedEvent;
 use crate::commands::git::git_command;
+use crate::commands::github::GithubError;
 
 mod command;
 mod forge;
@@ -52,25 +53,29 @@ impl FakeForge {
 }
 
 impl WatchForge for FakeForge {
-    fn graphql(&self, query: &str, variables: Value) -> Result<Value, String> {
+    fn graphql(&self, query: &str, variables: Value) -> Result<Value, GithubError> {
         assert!(query.contains("rateLimit"));
         self.queries.lock().unwrap().push(variables);
         if let Some(failure) = self.failure.lock().unwrap().clone() {
-            return Err(failure);
+            return Err(failure.into());
         }
         let pr = self.pr.lock().unwrap().clone();
         Ok(json!({ "data": { "repository": { "pullRequest": pr },
             "rateLimit": { "remaining": 4_000, "resetAt": "2026-11-05T13:00:00Z" } } }))
     }
 
-    fn branch_pull_request(&self, worktree: &Path, branch: &str) -> Result<Option<String>, String> {
+    fn branch_pull_request(
+        &self,
+        worktree: &Path,
+        branch: &str,
+    ) -> Result<Option<String>, GithubError> {
         assert_eq!((worktree, branch), (Path::new("/w/app"), "wtm/unit"));
         Ok(self.branch_pr.clone())
     }
 
-    fn comment(&self, url: &str, body: &str) -> Result<(), String> {
+    fn comment(&self, url: &str, body: &str) -> Result<(), GithubError> {
         if let Some(failure) = self.comment_failure.lock().unwrap().clone() {
-            return Err(failure);
+            return Err(failure.into());
         }
         self.comments
             .lock()
@@ -950,13 +955,13 @@ fn a_fetch_under_way_is_not_started_again_and_old_polls_are_forgotten() {
 fn a_nearly_spent_rate_limit_pauses_github_until_it_resets() {
     struct Limited(Mutex<Vec<Value>>);
     impl WatchForge for Limited {
-        fn graphql(&self, _: &str, _: Value) -> Result<Value, String> {
+        fn graphql(&self, _: &str, _: Value) -> Result<Value, GithubError> {
             Ok(self.0.lock().unwrap().remove(0))
         }
-        fn branch_pull_request(&self, _: &Path, _: &str) -> Result<Option<String>, String> {
+        fn branch_pull_request(&self, _: &Path, _: &str) -> Result<Option<String>, GithubError> {
             unreachable!()
         }
-        fn comment(&self, _: &str, _: &str) -> Result<(), String> {
+        fn comment(&self, _: &str, _: &str) -> Result<(), GithubError> {
             unreachable!()
         }
         fn integrated(&self, _: &Path, _: u64, _: &str, _: &str) -> Result<bool, String> {

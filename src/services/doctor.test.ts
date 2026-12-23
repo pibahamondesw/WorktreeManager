@@ -471,6 +471,16 @@ it.each([true, false])(
   }
 );
 
+it("does not ask to sign in to GitHub when the session could not be checked", async () => {
+  const github_error = "GitHub could not be reached or is failing. Try again later";
+  const report = await run(config(), healthyProbe({ github_authenticated: false, github_error }));
+  expect(check(report, "github-auth")).toMatchObject({
+    status: "unknown",
+    severity: "warning",
+    detail: github_error,
+  });
+});
+
 it("does not add an authentication check when gh is missing", async () => {
   const report = await run(config(), healthyProbe({ clis: [found("git"), absent("gh")] }));
   expect(check(report, "github-auth")).toBeUndefined();

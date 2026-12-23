@@ -6700,6 +6700,7 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "portable-pty",
+ "regex",
  "reqwest",
  "rustls",
  "rustls-platform-verifier",

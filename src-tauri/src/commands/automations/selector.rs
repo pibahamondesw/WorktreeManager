@@ -18,6 +18,7 @@ use super::store::events::{
     RunSource, RunState, RunStatus, SkipReason,
 };
 use super::store::{Actor, PauseReason, RunStore, Toggle};
+use crate::commands::github::GithubError;
 
 const MAX_ITEM_ID_CHARS: usize = 200;
 const MAX_ITEM_DATA_BYTES: usize = 64 * 1024;
@@ -81,7 +82,7 @@ pub struct OpenPullRequest {
 /// GitHub, asked which of the automation's PRs are still open.
 pub trait OpenPullRequests: Send + Sync {
     /// The PRs among `urls` that are open, with the files each touches.
-    fn open(&self, urls: &[String]) -> Result<Vec<OpenPullRequest>, String>;
+    fn open(&self, urls: &[String]) -> Result<Vec<OpenPullRequest>, GithubError>;
 }
 
 pub struct SelectionPolicy {
@@ -129,6 +130,7 @@ pub fn select(
     let mut free = free_slots(&runs, pass.policy.active_pool);
     let output = pull_requests
         .open(&created_pull_requests(&runs))
+        .map_err(String::from)
         .and_then(|open| {
             free = free.min(pass.policy.open_prs.saturating_sub(open.len() as u64));
             let mut busy_files: Vec<String> = open.into_iter().flat_map(|pr| pr.files).collect();

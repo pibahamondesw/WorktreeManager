@@ -9,13 +9,13 @@ use serde_json::Value;
 use super::super::selector::{OpenPullRequest, OpenPullRequests};
 use super::{Forge, NewPullRequest, PullRequest};
 use crate::commands::git::git_command;
+use crate::commands::github::GithubError;
 use crate::commands::login_shell::LoginShell;
+use crate::commands::process::tail;
 use crate::commands::terminal::run_headless;
 
 const HEADLESS_SESSION: &str = "automation-publish";
 const PR_FIELDS: &str = "number,url,title,body,isDraft";
-/// The end of a failed command's output kept as the cause.
-const OUTPUT_TAIL: usize = 4 * 1024;
 
 pub struct CliForge {
     gh: String,
@@ -43,19 +43,15 @@ impl CliForge {
             .envs(self.env.iter().cloned())
     }
 
-    fn gh(&self, worktree: &Path, args: &[&str]) -> Result<String, String> {
+    fn gh(&self, worktree: &Path, args: &[&str]) -> Result<String, GithubError> {
         let output = self
             .login(&self.gh, args, worktree)
             .output()
             .map_err(|e| format!("gh {}: {e}", args[0]))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!(
-                "gh {} {}: {}",
-                args[0],
-                args[1],
-                tail(stderr.trim())
-            ));
+            let command = format!("gh {} {}", args[0], args[1]);
+            return Err(GithubError::from_exit(output.status.code(), &stderr).during(&command));
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
@@ -152,24 +148,21 @@ impl Forge for CliForge {
         &self,
         worktree: &Path,
         branch: &str,
-    ) -> Result<Option<PullRequest>, String> {
+    ) -> Result<Option<PullRequest>, GithubError> {
         let args = [
             "pr", "list", "--head", branch, "--state", "open", "--limit", "1", "--json", PR_FIELDS,
         ];
         let listed: Value = serde_json::from_str(&self.gh(worktree, &args)?)
             .map_err(|e| format!("gh pr list: {e}"))?;
-        listed
-            .as_array()
-            .and_then(|prs| prs.first())
-            .map(pull_request)
-            .transpose()
+        let newest = listed.as_array().and_then(|prs| prs.first());
+        Ok(newest.map(pull_request).transpose()?)
     }
 
     fn create_pull_request(
         &self,
         worktree: &Path,
         new: &NewPullRequest,
-    ) -> Result<PullRequest, String> {
+    ) -> Result<PullRequest, GithubError> {
         let mut args = vec![
             "pr",
             "create",
@@ -187,7 +180,7 @@ impl Forge for CliForge {
         }
         self.gh(worktree, &args)?;
         self.open_pull_request(worktree, &new.branch)?
-            .ok_or_else(|| format!("gh pr create: no open PR for {} afterwards", new.branch))
+            .ok_or_else(|| format!("gh pr create: no open PR for {} afterwards", new.branch).into())
     }
 
     fn edit_pull_request(
@@ -196,7 +189,7 @@ impl Forge for CliForge {
         number: u64,
         title: Option<&str>,
         body: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> Result<(), GithubError> {
         let number = number.to_string();
         let mut args = vec!["pr", "edit", number.as_str()];
         if let Some(title) = title {
@@ -208,7 +201,7 @@ impl Forge for CliForge {
         self.gh(worktree, &args).map(|_| ())
     }
 
-    fn set_draft(&self, worktree: &Path, number: u64, draft: bool) -> Result<(), String> {
+    fn set_draft(&self, worktree: &Path, number: u64, draft: bool) -> Result<(), GithubError> {
         let number = number.to_string();
         let mut args = vec!["pr", "ready", number.as_str()];
         if draft {
@@ -217,7 +210,7 @@ impl Forge for CliForge {
         self.gh(worktree, &args).map(|_| ())
     }
 
-    fn has_comment(&self, worktree: &Path, number: u64, marker: &str) -> Result<bool, String> {
+    fn has_comment(&self, worktree: &Path, number: u64, marker: &str) -> Result<bool, GithubError> {
         let number = number.to_string();
         let args = ["pr", "view", number.as_str(), "--json", "comments"];
         let viewed: Value = serde_json::from_str(&self.gh(worktree, &args)?)
@@ -228,7 +221,7 @@ impl Forge for CliForge {
             .any(|body| body.contains(marker)))
     }
 
-    fn comment(&self, worktree: &Path, number: u64, body: &str) -> Result<(), String> {
+    fn comment(&self, worktree: &Path, number: u64, body: &str) -> Result<(), GithubError> {
         let number = number.to_string();
         let args = ["pr", "comment", number.as_str(), "--body", body];
         self.gh(worktree, &args).map(|_| ())
@@ -236,7 +229,7 @@ impl Forge for CliForge {
 }
 
 impl OpenPullRequests for CliForge {
-    fn open(&self, urls: &[String]) -> Result<Vec<OpenPullRequest>, String> {
+    fn open(&self, urls: &[String]) -> Result<Vec<OpenPullRequest>, GithubError> {
         let mut open = Vec::new();
         for url in urls {
             let args = ["pr", "view", url.as_str(), "--json", "state,files"];
@@ -273,12 +266,4 @@ fn pull_request(value: &Value) -> Result<PullRequest, String> {
         body: value["body"].as_str().unwrap_or_default().to_string(),
         draft: value["isDraft"] == true,
     })
-}
-
-pub(super) fn tail(output: &str) -> &str {
-    let mut start = output.len().saturating_sub(OUTPUT_TAIL);
-    while !output.is_char_boundary(start) {
-        start += 1;
-    }
-    &output[start..]
 }

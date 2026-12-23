@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use crate::commands::detected_setup::detect_package_manager;
 use crate::commands::doppler::repo_uses_doppler;
 use crate::commands::editor::gui_app_exists;
+use crate::commands::github::{authentication, run_gh, GithubError, GithubFailure};
 use crate::commands::login_shell::{remember_availability, LoginShell};
 
 #[derive(serde::Serialize)]
@@ -52,6 +53,8 @@ pub struct DoctorReport {
     pub apps: Vec<AppProbe>,
     pub usage: RepoUsage,
     pub github_authenticated: bool,
+    /// Why the GitHub session could not be checked, when signing in would not fix it.
+    pub github_error: Option<String>,
 }
 
 /// Probe the given CLIs and macOS apps, and report what the given repo clones need. Async so the
@@ -63,14 +66,26 @@ pub async fn doctor_probe(
     apps: Vec<String>,
     repo_paths: Vec<String>,
 ) -> Result<DoctorReport, String> {
-    tauri::async_runtime::spawn_blocking(move || DoctorReport {
-        clis: probe_clis(&clis),
-        apps: probe_apps(&apps),
-        usage: scan_repos(&repo_paths),
-        github_authenticated: super::github::authenticated(),
+    tauri::async_runtime::spawn_blocking(move || {
+        let clis = probe_clis(&clis);
+        let has_gh = clis
+            .iter()
+            .any(|cli| cli.name == "gh" && cli.path.is_some());
+        let session = has_gh.then(|| authentication(run_gh));
+        DoctorReport {
+            clis,
+            apps: probe_apps(&apps),
+            usage: scan_repos(&repo_paths),
+            github_authenticated: matches!(session, Some(Ok(()))),
+            github_error: session.and_then(Result::err).and_then(unverified_session),
+        }
     })
     .await
     .map_err(|e| format!("Doctor probe task failed: {e}"))
+}
+
+fn unverified_session(error: GithubError) -> Option<String> {
+    (error.failure != GithubFailure::Unauthenticated).then(|| error.into())
 }
 
 /// Emits `name<TAB>path<TAB>version` per binary. Tabs are stripped from the version line so the
@@ -224,6 +239,26 @@ mod tests {
         assert!(!crate::commands::login_shell::cli_available(
             "wtm-doctor-uninstalled"
         ));
+    }
+
+    #[test]
+    fn the_github_session_is_only_checked_when_gh_is_installed() {
+        let probe = doctor_probe(Vec::new(), Vec::new(), Vec::new());
+        let report = tauri::async_runtime::block_on(probe).unwrap();
+        assert!(!report.github_authenticated);
+        assert_eq!(report.github_error, None);
+    }
+
+    #[test]
+    fn only_a_rejected_session_asks_to_sign_in() {
+        assert_eq!(
+            unverified_session(GithubError::from_exit(Some(4), "")),
+            None
+        );
+        assert_eq!(
+            unverified_session(GithubError::timed_out()).as_deref(),
+            Some("GitHub command timed out")
+        );
     }
 
     #[test]

@@ -1,13 +1,14 @@
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Mutex;
 
-use super::forge::tail;
 use super::*;
 use crate::commands::automations::definition::{
     Capacity, Step, StepKind, TaskCreateEffect, Transition,
 };
 use crate::commands::automations::store::events::{reduce, LoggedEvent, StepEffect, StepStatus};
 use crate::commands::git::git_command;
+use crate::commands::github::{GithubError, GithubFailure};
+use crate::commands::process::tail;
 
 mod task_create;
 
@@ -123,12 +124,20 @@ impl Forge for FakeForge {
         Ok(self.dirty.clone())
     }
 
-    fn open_pull_request(&self, _: &Path, branch: &str) -> Result<Option<PullRequest>, String> {
+    fn open_pull_request(
+        &self,
+        _: &Path,
+        branch: &str,
+    ) -> Result<Option<PullRequest>, GithubError> {
         self.call(format!("open {branch}"));
         Ok(self.pr.lock().unwrap().clone())
     }
 
-    fn create_pull_request(&self, _: &Path, new: &NewPullRequest) -> Result<PullRequest, String> {
+    fn create_pull_request(
+        &self,
+        _: &Path,
+        new: &NewPullRequest,
+    ) -> Result<PullRequest, GithubError> {
         self.call(format!("create {new:?}"));
         Ok(pull_request(new.draft))
     }
@@ -139,24 +148,24 @@ impl Forge for FakeForge {
         number: u64,
         title: Option<&str>,
         body: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> Result<(), GithubError> {
         self.call(format!("edit {number} {title:?} {body:?}"));
         Ok(())
     }
 
-    fn set_draft(&self, _: &Path, number: u64, draft: bool) -> Result<(), String> {
+    fn set_draft(&self, _: &Path, number: u64, draft: bool) -> Result<(), GithubError> {
         self.call(format!("draft {number} {draft}"));
         Ok(())
     }
 
-    fn has_comment(&self, _: &Path, _: u64, marker: &str) -> Result<bool, String> {
+    fn has_comment(&self, _: &Path, _: u64, marker: &str) -> Result<bool, GithubError> {
         Ok(self
             .commented
             .iter()
             .any(|comment| comment.contains(marker)))
     }
 
-    fn comment(&self, _: &Path, number: u64, body: &str) -> Result<(), String> {
+    fn comment(&self, _: &Path, number: u64, body: &str) -> Result<(), GithubError> {
         self.call(format!("comment {number} {body}"));
         Ok(())
     }
@@ -1767,6 +1776,7 @@ fn cli_forge_reads_pr_comments_for_a_marker() {
         .forge
         .has_comment(&gh.dir.0, 7, "m")
         .unwrap_err()
+        .to_string()
         .starts_with("gh pr view"));
 }
 
@@ -1777,7 +1787,11 @@ fn cli_forge_reports_gh_failures_and_unreadable_answers() {
         .forge
         .open_pull_request(&failing.dir.0, "wtm/x")
         .unwrap_err();
-    assert_eq!(error, "gh pr list: gh: not logged in");
+    assert_eq!(error.failure, GithubFailure::Unauthenticated);
+    assert_eq!(
+        error.to_string(),
+        "gh pr list: GitHub CLI is not signed in. Run gh auth login --hostname github.com: not logged in"
+    );
 
     let gh = FakeGh::new(false);
     let worktree = &gh.dir.0;
@@ -1785,12 +1799,18 @@ fn cli_forge_reports_gh_failures_and_unreadable_answers() {
     assert!(gh.forge.open_pull_request(worktree, "b").is_err());
     gh.write("list.json", r#"[{"url":"u","title":"t"}]"#);
     assert_eq!(
-        gh.forge.open_pull_request(worktree, "b").unwrap_err(),
+        gh.forge
+            .open_pull_request(worktree, "b")
+            .unwrap_err()
+            .to_string(),
         "gh answered a PR without number"
     );
     gh.write("list.json", r#"[{"number":1,"title":"t"}]"#);
     assert_eq!(
-        gh.forge.open_pull_request(worktree, "b").unwrap_err(),
+        gh.forge
+            .open_pull_request(worktree, "b")
+            .unwrap_err()
+            .to_string(),
         "gh answered a PR without url"
     );
     gh.write("list.json", "[]");
@@ -1803,7 +1823,10 @@ fn cli_forge_reports_gh_failures_and_unreadable_answers() {
         assignee: "@me".into(),
     };
     assert_eq!(
-        gh.forge.create_pull_request(worktree, &new).unwrap_err(),
+        gh.forge
+            .create_pull_request(worktree, &new)
+            .unwrap_err()
+            .to_string(),
         "gh pr create: no open PR for b afterwards"
     );
 }
@@ -1835,7 +1858,12 @@ fn cli_forge_tells_which_pull_requests_are_still_open() {
     gh.write("view.json", r#"{"state":"MERGED","files":[]}"#);
     assert_eq!(gh.forge.open(&urls), Ok(Vec::new()));
     gh.write("view.json", "not json");
-    assert!(gh.forge.open(&urls).unwrap_err().starts_with("gh pr view"));
+    assert!(gh
+        .forge
+        .open(&urls)
+        .unwrap_err()
+        .to_string()
+        .starts_with("gh pr view"));
     assert_eq!(
         gh.calls()[0],
         "pr view https://github.com/o/r/pull/1 --json state,files"
@@ -1843,7 +1871,7 @@ fn cli_forge_tells_which_pull_requests_are_still_open() {
 
     let failing = FakeGh::new(true);
     let error = failing.forge.open(&urls).unwrap_err();
-    assert!(error.contains("not logged in"), "{error}");
+    assert_eq!(error.failure, GithubFailure::Unauthenticated);
 }
 
 fn recorded(item: &str, effect: &str, status: EffectStatus, reference: Option<&str>) -> RunEvent {
