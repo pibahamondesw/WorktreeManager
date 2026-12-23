@@ -2,6 +2,7 @@
 //! that are new work and fit, and records them as queued items of the run. The caller starts the
 //! items, then completes or fails the run; the cursor is stored only when the run completes.
 pub mod agent;
+pub mod github;
 pub mod script;
 pub mod sources;
 #[cfg(test)]
@@ -18,7 +19,7 @@ use super::store::events::{
     RunSource, RunState, RunStatus, SkipReason,
 };
 use super::store::{Actor, PauseReason, RunStore, Toggle};
-use crate::commands::github::GithubError;
+use crate::commands::github::{GithubError, GithubFailure};
 
 const MAX_ITEM_ID_CHARS: usize = 200;
 const MAX_ITEM_DATA_BYTES: usize = 64 * 1024;
@@ -128,31 +129,30 @@ pub fn select(
     let run = pass.store.run(pass.automation, pass.run_id)?;
     let cursor = pass.store.state(pass.automation)?.cursor;
     let mut free = free_slots(&runs, pass.policy.active_pool);
-    let output = pull_requests
-        .open(&created_pull_requests(&runs))
-        .map_err(String::from)
-        .and_then(|open| {
-            free = free.min(pass.policy.open_prs.saturating_sub(open.len() as u64));
-            let mut busy_files: Vec<String> = open.into_iter().flat_map(|pr| pr.files).collect();
-            busy_files.sort_unstable();
-            busy_files.dedup();
-            let input = SelectorInput {
-                free,
-                active: active_items(&runs)
-                    .map(|item| ActiveItem {
-                        id: item.id.clone(),
-                        version: item.version.clone(),
-                        status: item.status,
-                        phase: item.phase.clone(),
-                        data: item.data.clone(),
-                    })
-                    .collect(),
-                busy_files,
-                cursor,
-                run: run_context(&run),
-            };
-            selector.select(&input)
-        });
+    let open = pull_requests.open(&created_pull_requests(&runs));
+    let counts_as_failure = !open.as_ref().is_err_and(is_temporary);
+    let output = open.map_err(String::from).and_then(|open| {
+        free = free.min(pass.policy.open_prs.saturating_sub(open.len() as u64));
+        let mut busy_files: Vec<String> = open.into_iter().flat_map(|pr| pr.files).collect();
+        busy_files.sort_unstable();
+        busy_files.dedup();
+        let input = SelectorInput {
+            free,
+            active: active_items(&runs)
+                .map(|item| ActiveItem {
+                    id: item.id.clone(),
+                    version: item.version.clone(),
+                    status: item.status,
+                    phase: item.phase.clone(),
+                    data: item.data.clone(),
+                })
+                .collect(),
+            busy_files,
+            cursor,
+            run: run_context(&run),
+        };
+        selector.select(&input)
+    });
     if !is_active(pass.store.run(pass.automation, pass.run_id)?.status) {
         return Ok(Selection::Completed);
     }
@@ -165,7 +165,11 @@ pub fn select(
             pass.store
                 .writer(pass.automation)?
                 .append(pass.run_id, &failed)?;
-            fail(pass, FailureReason::SelectorFailed)?;
+            if counts_as_failure {
+                fail(pass, FailureReason::SelectorFailed)?;
+            } else {
+                end_failed(pass, FailureReason::SelectorFailed)?;
+            }
             return Ok(Selection::Failed(error));
         }
         Ok(SelectorOutput::Nothing { .. }) => (Vec::new(), None),
@@ -214,14 +218,28 @@ pub fn complete(pass: &SelectionPass, dispatch: Dispatch) -> Result<(), String> 
 
 /// Fails the run and leaves the cursor as it was; the run's items become selectable again.
 pub fn fail(pass: &SelectionPass, reason: FailureReason) -> Result<(), String> {
-    let writer = pass.store.writer(pass.automation)?;
-    writer.append(pass.run_id, &RunEvent::Failed { reason })?;
+    end_failed(pass, reason)?;
     if is_test(pass)? {
         return Ok(());
     }
     let mut state = pass.store.state(pass.automation)?;
     record_failure(&mut state);
-    writer.save_state(&state)
+    pass.store.writer(pass.automation)?.save_state(&state)
+}
+
+/// Fails the run without counting towards the automatic pause.
+fn end_failed(pass: &SelectionPass, reason: FailureReason) -> Result<(), String> {
+    let writer = pass.store.writer(pass.automation)?;
+    writer.append(pass.run_id, &RunEvent::Failed { reason })
+}
+
+/// A GitHub failure that may pass by itself: the next selection asks again, and the automation
+/// does not pause over it.
+fn is_temporary(error: &GithubError) -> bool {
+    matches!(
+        error.failure,
+        GithubFailure::Transient | GithubFailure::RateLimited
+    )
 }
 
 fn record_selection(

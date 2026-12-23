@@ -101,14 +101,14 @@ impl WatchParams {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct PullRequestRef {
-    owner: String,
-    name: String,
-    number: u64,
+pub(super) struct PullRequestRef {
+    pub(super) owner: String,
+    pub(super) name: String,
+    pub(super) number: u64,
 }
 
 impl PullRequestRef {
-    fn parse(url: &str) -> Option<Self> {
+    pub(super) fn parse(url: &str) -> Option<Self> {
         let path = url.strip_prefix("https://github.com/")?;
         let parts: Vec<&str> = path.trim_end_matches('/').split('/').collect();
         let [owner, name, "pull", number] = parts.as_slice() else {

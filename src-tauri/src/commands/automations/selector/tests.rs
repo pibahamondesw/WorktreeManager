@@ -74,12 +74,12 @@ impl Selector for FakeSelector {
 }
 
 struct FakePullRequests {
-    open: Result<Vec<OpenPullRequest>, String>,
+    open: Result<Vec<OpenPullRequest>, GithubError>,
     asked: Mutex<Vec<String>>,
 }
 
 impl FakePullRequests {
-    fn answering(open: Result<Vec<OpenPullRequest>, String>) -> Self {
+    fn answering(open: Result<Vec<OpenPullRequest>, GithubError>) -> Self {
         Self {
             open,
             asked: Mutex::default(),
@@ -90,7 +90,7 @@ impl FakePullRequests {
 impl OpenPullRequests for FakePullRequests {
     fn open(&self, urls: &[String]) -> Result<Vec<OpenPullRequest>, GithubError> {
         *self.asked.lock().unwrap() = urls.to_vec();
-        self.open.clone().map_err(GithubError::from)
+        self.open.clone()
     }
 }
 
@@ -482,6 +482,32 @@ fn a_selector_or_busy_files_error_fails_the_run_and_keeps_the_cursor() {
 
     state.consecutive_failures = 2;
     assert_eq!(store.state(NAME).unwrap(), state);
+}
+
+#[test]
+fn a_github_failure_that_may_pass_fails_the_run_without_counting_towards_the_pause() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let policy = policy();
+    for stderr in ["gh: HTTP 503", "gh: API rate limit exceeded (HTTP 403)"] {
+        let run_id = claim(&store, false);
+        let selector = FakeSelector::items(vec![candidate("a", "1")]);
+        let failing = FakePullRequests::answering(Err(GithubError::from_exit(Some(1), stderr)));
+
+        let selection = select(&pass(&store, &run_id, &policy), &selector, &failing).unwrap();
+
+        assert!(matches!(selection, Selection::Failed(_)), "{selection:?}");
+        assert!(selector.input.borrow().is_none());
+        let run = store.run(NAME, &run_id).unwrap();
+        assert_eq!(run.status, RunStatus::Failed);
+        assert_eq!(run.failure_reason, Some(FailureReason::SelectorFailed));
+        let shown = run.selector_error.unwrap();
+        assert!(
+            shown.ends_with(stderr.trim_start_matches("gh: ")),
+            "{shown}"
+        );
+    }
+    assert_eq!(store.state(NAME).unwrap().consecutive_failures, 0);
 }
 
 fn record_pr_effect(store: &RunStore, run_id: &str, item: &str, url: &str, status: EffectStatus) {
