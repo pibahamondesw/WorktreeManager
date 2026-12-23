@@ -30,6 +30,7 @@ uuid = { version = "1", features = ["v4"] }
 keyring = "4"
 serde = { version = "1", features = ["derive"] }
 log = "0.4"
+regex = "1"
 tauri = { version = "2", features = ["unstable"] }
 tauri-plugin-log = "2"
 tauri-plugin-store = "2"

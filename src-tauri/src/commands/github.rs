@@ -1,12 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
 use super::login_shell::LoginShell;
 use super::process::OwnedProcess;
+
+mod error;
+
+pub use error::{GithubError, GithubFailure};
 
 #[derive(serde::Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -61,59 +66,65 @@ pub(super) fn run_process(
     input: &[u8],
     timeout: Duration,
     allow_partial: bool,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, GithubError> {
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     let mut process = OwnedProcess::spawn(command)?;
-    let mut stdout = process.child_mut().stdout.take().unwrap();
-    let reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes).map(|_| bytes)
-    });
+    let stdout = read_all(process.child_mut().stdout.take().unwrap());
+    let stderr = read_all(process.child_mut().stderr.take().unwrap());
     let mut stdin = process.child_mut().stdin.take().unwrap();
     let payload = input.to_vec();
     let writer = std::thread::spawn(move || stdin.write_all(&payload));
     let deadline = Instant::now() + timeout;
-    let mut completed = false;
-    let result = loop {
-        match process.poll() {
-            Ok(Some(Some(0))) => {
-                completed = true;
-                break Ok(());
-            }
-            Ok(Some(_)) => {
-                completed = true;
-                break Err(
-                    "GitHub command failed. Check authentication and repository access.".into(),
-                );
-            }
-            Err(error) => break Err(error),
-            Ok(None) if Instant::now() >= deadline => break Err("GitHub command timed out".into()),
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+    let exit = loop {
+        match process.poll()? {
+            Some(code) => break Ok(code),
+            None if Instant::now() >= deadline => break Err(GithubError::timed_out()),
+            None => std::thread::sleep(Duration::from_millis(20)),
         }
     };
     process.terminate();
     let _ = writer.join();
-    let output = reader
+    let output = stdout
         .join()
         .map_err(|_| "Could not read GitHub response")?
         .map_err(|_| "Could not read GitHub response")?;
-    if completed && allow_partial && has_partial_data(&output) {
-        return Ok(output);
+    let printed = stderr.join().ok().and_then(Result::ok).unwrap_or_default();
+    match exit? {
+        Some(0) => Ok(output),
+        _ if allow_partial && has_partial_data(&output) => Ok(output),
+        code => Err(GithubError::from_exit(
+            code,
+            &String::from_utf8_lossy(&printed),
+        )),
     }
-    result.map(|_| output)
 }
 
-fn run_gh(args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
+fn read_all(mut stream: impl Read + Send + 'static) -> JoinHandle<std::io::Result<Vec<u8>>> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).map(|_| bytes)
+    })
+}
+
+pub(super) fn run_gh(args: &[&str], input: &[u8]) -> Result<Vec<u8>, GithubError> {
+    run_logged("gh", args, input)
+}
+
+fn run_logged(program: &str, args: &[&str], input: &[u8]) -> Result<Vec<u8>, GithubError> {
     let allow_partial = args.first() == Some(&"api");
     run_process(
-        &mut LoginShell::program("gh", args).command(),
+        &mut LoginShell::program(program, args).command(),
         input,
         Duration::from_secs(30),
         allow_partial,
     )
+    .inspect_err(|error| {
+        let failed = format!("gh {} failed: {error}", args[..2.min(args.len())].join(" "));
+        log::warn!("{failed}");
+    })
 }
 
 #[derive(serde::Deserialize, Clone)]
@@ -437,7 +448,7 @@ fn parse_checks(bytes: &[u8]) -> Result<Vec<GithubPrCheck>, String> {
     Ok(checks)
 }
 
-type GhRunner = fn(&[&str], &[u8]) -> Result<Vec<u8>, String>;
+pub(super) type GhRunner = fn(&[&str], &[u8]) -> Result<Vec<u8>, GithubError>;
 
 fn query_checks(
     repo_slug: &str,
@@ -462,40 +473,63 @@ pub async fn github_pr_checks(
         .map_err(|_| "GitHub task failed".to_string())?
 }
 
-#[tauri::command]
-pub async fn github_pr_ready(repo_slug: String, pr_number: u32) -> Result<(), String> {
-    validate_repo(&repo_slug)?;
+fn mark_ready(repo_slug: &str, pr_number: u32, gh: GhRunner) -> Result<(), String> {
+    validate_repo(repo_slug)?;
     if pr_number == 0 {
         return Err("Invalid pull request number".into());
     }
-    tauri::async_runtime::spawn_blocking(move || {
-        run_gh(
-            &[
-                "pr",
-                "ready",
-                &pr_number.to_string(),
-                "--repo",
-                &format!("github.com/{repo_slug}"),
-            ],
-            &[],
-        )
-        .map(|_| ())
-    })
-    .await
-    .map_err(|_| "GitHub task failed".to_string())?
+    let number = pr_number.to_string();
+    let repo = format!("github.com/{repo_slug}");
+    gh(&["pr", "ready", &number, "--repo", &repo], &[])?;
+    Ok(())
 }
 
-pub(super) fn authenticated() -> bool {
-    run_gh(
-        &["auth", "status", "--active", "--hostname", "github.com"],
-        &[],
-    )
-    .is_ok()
+#[tauri::command]
+pub async fn github_pr_ready(repo_slug: String, pr_number: u32) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || mark_ready(&repo_slug, pr_number, run_gh))
+        .await
+        .map_err(|_| "GitHub task failed".to_string())?
+}
+
+pub(super) fn authentication(gh: GhRunner) -> Result<(), GithubError> {
+    let status = ["auth", "status", "--active", "--hostname", "github.com"];
+    gh(&status, &[]).map(|_| ())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_the_shell_does_not_find_is_not_installed() {
+        let error = run_logged("wtm-missing-gh", &["--version"], &[]).unwrap_err();
+        assert_eq!(error.failure, GithubFailure::NotInstalled);
+    }
+
+    #[test]
+    fn marks_a_pull_request_ready_through_gh() {
+        let ready = mark_ready("org/repo", 7, |args, _| {
+            assert_eq!(args, ["pr", "ready", "7", "--repo", "github.com/org/repo"]);
+            Ok(Vec::new())
+        });
+        assert_eq!(ready, Ok(()));
+        assert!(mark_ready("org/repo", 7, |_, _| Err("denied".into())).is_err());
+        assert!(mark_ready("org/repo", 0, |_, _| Ok(Vec::new())).is_err());
+        assert!(tauri::async_runtime::block_on(github_pr_ready("org/repo;bad".into(), 7)).is_err());
+    }
+
+    #[test]
+    fn authentication_is_what_gh_auth_status_says() {
+        assert_eq!(authentication(|_, _| Ok(Vec::new())), Ok(()));
+        let rejected = authentication(|args, _| {
+            assert_eq!(args[..2], ["auth", "status"]);
+            Err(GithubError::from_exit(Some(4), ""))
+        });
+        assert_eq!(
+            rejected.unwrap_err().failure,
+            GithubFailure::Unauthenticated
+        );
+    }
 
     #[test]
     fn gh_resolves_through_the_login_shell() {
@@ -589,11 +623,12 @@ mod tests {
         slow.args(["-c", "sleep 10"]);
         assert_eq!(
             run_process(&mut slow, &[], Duration::from_millis(30), false).unwrap_err(),
-            "GitHub command timed out"
+            GithubError::timed_out()
         );
         let mut failed = Command::new("/bin/sh");
-        failed.args(["-c", "exit 1"]);
-        assert!(run_process(&mut failed, &[], Duration::from_secs(1), false).is_err());
+        failed.args(["-c", "echo 'gh: HTTP 502' >&2; exit 1"]);
+        let error = run_process(&mut failed, &[], Duration::from_secs(5), false).unwrap_err();
+        assert_eq!(error.failure, GithubFailure::Transient);
     }
     #[test]
     fn process_preserves_graphql_data_on_nonzero_exit_and_passes_stdin() {

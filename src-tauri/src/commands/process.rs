@@ -5,6 +5,17 @@ use std::time::{Duration, Instant};
 
 use crate::platform;
 
+const OUTPUT_TAIL: usize = 4 * 1024;
+
+/// The end of a failed command's output, kept as the cause.
+pub fn tail(output: &str) -> &str {
+    let mut start = output.len().saturating_sub(OUTPUT_TAIL);
+    while !output.is_char_boundary(start) {
+        start += 1;
+    }
+    &output[start..]
+}
+
 /// Starts a fire-and-forget command and waits for it on its own thread so it leaves no zombie.
 pub fn spawn_and_reap(command: &mut Command) -> io::Result<JoinHandle<io::Result<ExitStatus>>> {
     let mut child = command.spawn()?;

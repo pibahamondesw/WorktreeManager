@@ -39,6 +39,7 @@ export interface ProbeReport {
   apps: AppProbe[];
   usage: RepoUsage;
   github_authenticated?: boolean;
+  github_error?: string | null;
 }
 
 // ---- Findings ----
@@ -330,19 +331,7 @@ export async function runDoctor(
     ...cliChecks(probe, requirements),
     ...appChecks(probe),
     ...(probe.clis.some((cli) => cli.name === "gh" && cli.path && cli.version)
-      ? [
-          {
-            id: "github-auth",
-            label: "GitHub session",
-            scope: "app" as const,
-            status: probe.github_authenticated ? ("ok" as const) : ("broken" as const),
-            severity: probe.github_authenticated ? ("ok" as const) : ("warning" as const),
-            reason: "Shows pull request status and marks drafts ready.",
-            detail: probe.github_authenticated
-              ? "Authenticated"
-              : "Run gh auth login --hostname github.com, then recheck.",
-          },
-        ]
+      ? [githubSessionCheck(probe)]
       : []),
     ...(linear ? [linear] : []),
     ...(embedded ? [embedded] : []),
@@ -354,6 +343,26 @@ export async function runDoctor(
     errors: checks.filter((c) => c.scope === "app" && c.severity === "error").length,
     warnings: checks.filter((c) => c.scope === "app" && c.severity === "warning").length,
   };
+}
+
+function githubSessionCheck(probe: ProbeReport): DependencyCheck {
+  const status = githubSessionStatus(probe);
+  return {
+    id: "github-auth",
+    label: "GitHub session",
+    scope: "app",
+    status,
+    severity: severityFor(status, false),
+    reason: "Shows pull request status and marks drafts ready.",
+    detail: probe.github_authenticated
+      ? "Authenticated"
+      : (probe.github_error ?? "Run gh auth login --hostname github.com, then recheck."),
+  };
+}
+
+function githubSessionStatus(probe: ProbeReport): CheckStatus {
+  if (probe.github_authenticated) return "ok";
+  return probe.github_error ? "unknown" : "broken";
 }
 
 async function checkVaultAgent(

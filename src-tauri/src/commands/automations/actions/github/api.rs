@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::commands::automations::watchers::RateLimit;
 use crate::commands::git::git_command;
-use crate::commands::github::{repo_alias, run_process};
+use crate::commands::github::{repo_alias, run_process, GithubError};
 use crate::commands::login_shell::LoginShell;
 
 const GH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -59,9 +59,9 @@ pub trait GithubActivity: Send + Sync {
     /// `owner/name` of the GitHub repository the `origin` of `checkout` points to.
     fn repository(&self, checkout: &str) -> Result<String, String>;
     /// GitHub's answer to a GraphQL query, partial data included.
-    fn graphql(&self, query: &str, variables: Value) -> Result<Value, String>;
+    fn graphql(&self, query: &str, variables: Value) -> Result<Value, GithubError>;
     /// GitHub's answer to a REST `GET` of `path`.
-    fn rest(&self, path: &str) -> Result<Value, String>;
+    fn rest(&self, path: &str) -> Result<Value, GithubError>;
 }
 
 /// What one poll read of a repository.
@@ -470,10 +470,10 @@ impl CliGithub {
         Self { gh: gh.to_string() }
     }
 
-    fn api(&self, args: &[&str], input: &[u8], partial: bool) -> Result<Value, String> {
+    fn api(&self, args: &[&str], input: &[u8], partial: bool) -> Result<Value, GithubError> {
         let mut command = LoginShell::program(&self.gh, args).command();
         let answer = run_process(&mut command, input, GH_TIMEOUT, partial)?;
-        serde_json::from_slice(&answer).map_err(|_| "Invalid GitHub response".to_string())
+        serde_json::from_slice(&answer).map_err(|_| "Invalid GitHub response".into())
     }
 }
 
@@ -487,13 +487,13 @@ impl GithubActivity for CliGithub {
         github_slug(&url).ok_or_else(|| format!("{checkout} has no GitHub origin"))
     }
 
-    fn graphql(&self, query: &str, variables: Value) -> Result<Value, String> {
+    fn graphql(&self, query: &str, variables: Value) -> Result<Value, GithubError> {
         let payload = json!({ "query": query, "variables": variables });
         let args = ["api", "graphql", "--hostname", "github.com", "--input", "-"];
         self.api(&args, payload.to_string().as_bytes(), true)
     }
 
-    fn rest(&self, path: &str) -> Result<Value, String> {
+    fn rest(&self, path: &str) -> Result<Value, GithubError> {
         self.api(&["api", "--hostname", "github.com", path], &[], false)
     }
 }

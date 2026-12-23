@@ -24,6 +24,7 @@ use super::definition::{
 use super::pipeline::{StepReport, StepRequest};
 use super::routine::{render, OperationsBridge, ResolvedTask};
 use super::store::events::{EffectStatus, LoggedEvent, ProcessEnd, RunEvent, StepOutcome, Verdict};
+use crate::commands::github::GithubError;
 
 const DEFAULT_CAP: u64 = 20;
 const DEFAULT_ASSIGNEE: &str = "@me";
@@ -84,22 +85,22 @@ pub trait Forge: Send + Sync {
         &self,
         worktree: &Path,
         branch: &str,
-    ) -> Result<Option<PullRequest>, String>;
+    ) -> Result<Option<PullRequest>, GithubError>;
     fn create_pull_request(
         &self,
         worktree: &Path,
         new: &NewPullRequest,
-    ) -> Result<PullRequest, String>;
+    ) -> Result<PullRequest, GithubError>;
     fn edit_pull_request(
         &self,
         worktree: &Path,
         number: u64,
         title: Option<&str>,
         body: Option<&str>,
-    ) -> Result<(), String>;
-    fn set_draft(&self, worktree: &Path, number: u64, draft: bool) -> Result<(), String>;
-    fn has_comment(&self, worktree: &Path, number: u64, marker: &str) -> Result<bool, String>;
-    fn comment(&self, worktree: &Path, number: u64, body: &str) -> Result<(), String>;
+    ) -> Result<(), GithubError>;
+    fn set_draft(&self, worktree: &Path, number: u64, draft: bool) -> Result<(), GithubError>;
+    fn has_comment(&self, worktree: &Path, number: u64, marker: &str) -> Result<bool, GithubError>;
+    fn comment(&self, worktree: &Path, number: u64, body: &str) -> Result<(), GithubError>;
 }
 
 /// What a publish attempt acts on.

@@ -62,7 +62,7 @@ fn cli_forge_reports_gh_failures_and_unreadable_answers() {
     let forge = CliWatchForge::with(&fake_gh(&dir.0, "not json"));
 
     assert_eq!(
-        forge.graphql("q", json!({})).unwrap_err(),
+        forge.graphql("q", json!({})).unwrap_err().to_string(),
         "Invalid GitHub response"
     );
     let failing = CliWatchForge::with("false");
@@ -72,7 +72,10 @@ fn cli_forge_reports_gh_failures_and_unreadable_answers() {
     executable(&lister, "#!/bin/sh\necho nope\n");
     let forge = CliWatchForge::with(&lister.to_string_lossy());
     assert_eq!(
-        forge.branch_pull_request(&listing.0, "b").unwrap_err(),
+        forge
+            .branch_pull_request(&listing.0, "b")
+            .unwrap_err()
+            .to_string(),
         "Invalid GitHub response"
     );
 }
