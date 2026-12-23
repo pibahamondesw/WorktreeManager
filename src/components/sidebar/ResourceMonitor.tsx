@@ -4,6 +4,7 @@ import { useResourceSnapshot } from "../../hooks/useResourceSnapshot";
 import { busyTasks, formatMemory, ResourceSnapshot } from "../../services/resources";
 import { Task, Workspace } from "../../types";
 import { CloseIcon, ResourcesIcon } from "../ui/Icons";
+import { Popover } from "../ui/Popover";
 
 interface ResourceMonitorProps {
   tasks: Task[];
@@ -62,10 +63,11 @@ export function ResourceMonitor({ tasks, workspaces, onOpenTask }: ResourceMonit
         Resources
       </button>
       {open && (
-        <div
+        <Popover
+          size="panel"
           role="dialog"
           aria-label="Resources"
-          className="absolute left-0 bottom-full mb-2 z-50 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-bg-secondary shadow-2xl p-4"
+          className="absolute left-0 bottom-full origin-bottom-left mb-2 w-80 max-w-[calc(100vw-2rem)] p-4"
         >
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-medium text-text-primary">Resources</h2>
@@ -77,7 +79,7 @@ export function ResourceMonitor({ tasks, workspaces, onOpenTask }: ResourceMonit
                 setOpen(false);
                 triggerRef.current?.focus();
               }}
-              className="text-text-muted hover:text-text-primary cursor-pointer focus-visible:outline focus-visible:outline-accent"
+              className="text-text-muted hover:text-text-primary cursor-pointer"
             >
               <CloseIcon size={14} />
             </button>
@@ -96,7 +98,7 @@ export function ResourceMonitor({ tasks, workspaces, onOpenTask }: ResourceMonit
           ) : (
             <p className="text-sm text-text-muted">Measuring…</p>
           )}
-        </div>
+        </Popover>
       )}
     </div>
   );
@@ -130,7 +132,7 @@ function ResourceTable({
               <button
                 type="button"
                 onClick={() => onOpenTask(task)}
-                className="w-full min-w-0 flex items-center gap-3 px-2 py-1.5 rounded-lg text-left hover:bg-bg-hover cursor-pointer focus-visible:outline focus-visible:outline-accent"
+                className="w-full min-w-0 flex items-center gap-3 px-2 py-1.5 rounded-lg text-left hover:bg-bg-hover cursor-pointer"
               >
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-xs text-text-primary">

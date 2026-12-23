@@ -1,6 +1,13 @@
-import { KeyboardEvent as ReactKeyboardEvent, ReactNode, useEffect, useRef } from "react";
+import {
+  KeyboardEvent as ReactKeyboardEvent,
+  ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+} from "react";
 import { CloseIcon } from "./Icons";
 import { useEditorOcclusion } from "../../hooks/useEditorOcclusion";
+import { leaveOverlay } from "../../motion";
 
 /** Cycles Tab and Shift+Tab through the dialog's visible controls. */
 function keepTabFocusInside(event: ReactKeyboardEvent<HTMLDivElement>) {
@@ -37,6 +44,14 @@ interface ModalProps {
 export function Modal({ open, onClose, title, children, wide, size, trapFocus }: ModalProps) {
   useEditorOcclusion(open);
   const overlayRef = useRef<HTMLDivElement>(null);
+  const attachOverlay = useCallback((overlay: HTMLDivElement) => {
+    overlayRef.current = overlay;
+    const leave = leaveOverlay(overlay);
+    return () => {
+      overlayRef.current = null;
+      leave();
+    };
+  }, []);
 
   useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => {
@@ -55,7 +70,7 @@ export function Modal({ open, onClose, title, children, wide, size, trapFocus }:
 
   return (
     <div
-      ref={overlayRef}
+      ref={attachOverlay}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm motion-fade"
       onClick={(e) => {
         if (e.target === overlayRef.current) onClose();

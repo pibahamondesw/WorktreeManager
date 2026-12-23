@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useEditorOcclusion } from "../../hooks/useEditorOcclusion";
 import { PlanUsage, UsageWindow, usageTone, UsageTone } from "../../services/usage";
 import { CloseIcon } from "../ui/Icons";
+import { Popover } from "../ui/Popover";
 import { PlanUsageContent } from "./PlanUsageContent";
 
 const TONE: Record<UsageTone, string> = {
@@ -106,7 +107,7 @@ export function UsageIndicator({
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
-        className={`flex items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-bg-hover cursor-pointer focus-visible:outline focus-visible:outline-accent ${TONE[tone]}`}
+        className={`flex items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-bg-hover cursor-pointer ${TONE[tone]}`}
       >
         <span>{label}</span>
         {primaryWindows.length ? (
@@ -125,11 +126,12 @@ export function UsageIndicator({
         )}
       </button>
       {open && (
-        <div
+        <Popover
           ref={dialogRef}
+          size="panel"
           role="dialog"
           aria-label={`${agentLabel} usage`}
-          className="absolute right-0 top-full mt-2 z-50 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-bg-secondary shadow-2xl p-4"
+          className="absolute right-0 top-full origin-top-right mt-2 w-80 max-w-[calc(100vw-2rem)] p-4"
         >
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-sm font-medium text-text-primary">{agentLabel} usage</h2>
@@ -141,7 +143,7 @@ export function UsageIndicator({
                 setOpen(false);
                 triggerRef.current?.focus();
               }}
-              className="text-text-muted hover:text-text-primary cursor-pointer focus-visible:outline focus-visible:outline-accent"
+              className="text-text-muted hover:text-text-primary cursor-pointer"
             >
               <CloseIcon size={14} />
             </button>
@@ -156,7 +158,7 @@ export function UsageIndicator({
               Last updated {new Date(updatedAt).toLocaleString()}
             </p>
           )}
-        </div>
+        </Popover>
       )}
     </div>
   );

@@ -21,6 +21,8 @@ import {
 } from "../../services/agentActivity";
 import { TaskIndicatorDot } from "../ui/TaskIndicatorDot";
 import { EmptyState } from "../ui/EmptyState";
+import { ListMotion } from "../ui/ListMotion";
+import { tooltip } from "../ui/tooltip";
 import { isTaskActive } from "../../utils";
 import { useNow } from "../../hooks/useNow";
 import { usePreparingTasks } from "../../hooks/usePreparingTasks";
@@ -187,6 +189,7 @@ export function WorkspaceList({
       <div
         className="flex items-center justify-between px-4 h-12 border-b border-border flex-shrink-0"
         data-drag-region
+        data-tooltip-bounds
       >
         <div className="flex items-center gap-1.5">
           <span className="text-xs font-semibold uppercase tracking-wider text-text-muted">
@@ -195,7 +198,7 @@ export function WorkspaceList({
           <button
             onClick={onCollapse}
             className="w-6 h-6 flex items-center justify-center rounded-md text-text-muted hover:text-text-primary hover:bg-bg-hover transition-colors cursor-pointer"
-            title={`Collapse sidebar (${shortcutLabel("app.sidebar")})`}
+            {...tooltip("Collapse sidebar", shortcutLabel("app.sidebar"))}
           >
             <SidebarIcon size={14} />
           </button>
@@ -203,7 +206,7 @@ export function WorkspaceList({
         <button
           onClick={() => setShowAdd(true)}
           className="w-6 h-6 flex items-center justify-center rounded-md text-text-muted hover:text-text-primary hover:bg-bg-hover transition-colors cursor-pointer"
-          title={`Add workspace (${shortcutLabel("app.workspace.add")})`}
+          {...tooltip("Add workspace", shortcutLabel("app.workspace.add"))}
         >
           <PlusIcon size={14} />
         </button>
@@ -226,75 +229,83 @@ export function WorkspaceList({
           />
         )}
 
-        {workspaces.map((workspace, index) => {
-          const activeTaskCount = taskCountByWorkspaceId.get(workspace.id) ?? 0;
-          const isSelected = selectedWorkspaceId === workspace.id;
-          const isDragging = draggingId === workspace.id;
-          const showDropIndicator =
-            draggingId !== null && reorder.over === workspace.id && !isDragging;
-          const dropAbove = showDropIndicator && draggingIndex > index;
-          const dropBelow = showDropIndicator && draggingIndex < index;
-          return (
-            <div
-              key={workspace.id}
-              {...reorder.itemProps(workspace.id)}
-              onClick={() => onSelect(workspace.id)}
-              onContextMenu={(event) => {
-                event.preventDefault();
-                setMenu({ workspace, position: { left: event.clientX, top: event.clientY } });
-              }}
-              className={`group relative flex items-center gap-2 pl-5 pr-3 py-2 cursor-pointer transition-colors ${
-                isDragging ? "opacity-50" : ""
-              } ${
-                dropAbove
-                  ? "before:absolute before:inset-x-0 before:-top-px before:h-0.5 before:bg-accent before:content-['']"
-                  : ""
-              } ${
-                dropBelow
-                  ? "after:absolute after:inset-x-0 after:-bottom-px after:h-0.5 after:bg-accent after:content-['']"
-                  : ""
-              } ${
-                isSelected
-                  ? "bg-bg-active text-text-primary"
-                  : "text-text-secondary hover:bg-bg-hover hover:text-text-primary"
-              }`}
-            >
-              <span
-                className="absolute left-1 top-1/2 -translate-y-1/2 flex items-center justify-center text-text-muted opacity-0 group-hover:opacity-60 transition-opacity pointer-events-none"
-                aria-hidden="true"
+        <ListMotion rows={workspaces.map((workspace) => workspace.id)}>
+          {workspaces.map((workspace, index) => {
+            const activeTaskCount = taskCountByWorkspaceId.get(workspace.id) ?? 0;
+            const isSelected = selectedWorkspaceId === workspace.id;
+            const isDragging = draggingId === workspace.id;
+            const showDropIndicator =
+              draggingId !== null && reorder.over === workspace.id && !isDragging;
+            const dropAbove = showDropIndicator && draggingIndex > index;
+            const dropBelow = showDropIndicator && draggingIndex < index;
+            return (
+              <div
+                key={workspace.id}
+                data-motion-row={workspace.id}
+                {...reorder.itemProps(workspace.id)}
+                onClick={() => onSelect(workspace.id)}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setMenu({ workspace, position: { left: event.clientX, top: event.clientY } });
+                }}
+                className={`group relative flex items-center gap-2 pl-5 pr-3 py-2 cursor-pointer transition-colors ${
+                  isDragging ? "opacity-50" : ""
+                } ${
+                  dropAbove
+                    ? "before:absolute before:inset-x-0 before:-top-px before:h-0.5 before:bg-accent before:content-['']"
+                    : ""
+                } ${
+                  dropBelow
+                    ? "after:absolute after:inset-x-0 after:-bottom-px after:h-0.5 after:bg-accent after:content-['']"
+                    : ""
+                } ${
+                  isSelected
+                    ? "bg-bg-active text-text-primary"
+                    : "text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+                }`}
               >
-                <GripIcon size={12} />
-              </span>
-              {isSelected && (
-                <span className="absolute left-0 inset-y-0 w-[3px] bg-accent" aria-hidden="true" />
-              )}
-              <div className="flex flex-col min-w-0 flex-1">
-                <p className="text-sm font-medium truncate">{workspace.name}</p>
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <p className="text-[0.625rem] text-text-muted flex-shrink-0">
-                    {activeTaskCount} task{activeTaskCount !== 1 ? "s" : ""}
-                  </p>
-                  <div className="flex items-center gap-1 min-w-0 overflow-hidden">
-                    {(taskDotsByWorkspaceId.get(workspace.id) ?? []).map(
-                      ({ taskId, indicator }) => (
-                        <TaskIndicatorDot key={taskId} indicator={indicator} />
-                      )
-                    )}
+                <span
+                  className="absolute left-1 top-1/2 -translate-y-1/2 flex items-center justify-center text-text-muted opacity-0 group-hover:opacity-60 transition-opacity pointer-events-none"
+                  aria-hidden="true"
+                >
+                  <GripIcon size={12} />
+                </span>
+                {isSelected && (
+                  <span
+                    className="absolute left-0 inset-y-0 w-[3px] bg-accent"
+                    aria-hidden="true"
+                  />
+                )}
+                <div className="flex flex-col min-w-0 flex-1">
+                  <p className="text-sm font-medium truncate">{workspace.name}</p>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <p
+                      className={`text-[0.625rem] flex-shrink-0 ${isSelected ? "text-text-secondary" : "text-text-muted"}`}
+                    >
+                      {activeTaskCount} task{activeTaskCount !== 1 ? "s" : ""}
+                    </p>
+                    <div className="flex items-center gap-1 min-w-0 overflow-x-clip">
+                      {(taskDotsByWorkspaceId.get(workspace.id) ?? []).map(
+                        ({ taskId, indicator }) => (
+                          <TaskIndicatorDot key={taskId} indicator={indicator} />
+                        )
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              {index <= 9 && (
-                <span
-                  className="text-[0.625rem] font-mono text-text-muted/50 flex-shrink-0"
-                  title={`Switch with ${shortcutLabel(`workspace.${index}`)}`}
-                >
-                  {shortcutLabel(`workspace.${index}`)}
-                </span>
-              )}
-            </div>
-          );
-        })}
+                {index <= 9 && (
+                  <span
+                    className="text-[0.625rem] font-mono text-text-muted/50 flex-shrink-0"
+                    title={`Switch with ${shortcutLabel(`workspace.${index}`)}`}
+                  >
+                    {shortcutLabel(`workspace.${index}`)}
+                  </span>
+                )}
+              </div>
+            );
+          })}
+        </ListMotion>
       </div>
 
       {/* Footer: automations, resources and global settings */}

@@ -1,4 +1,5 @@
-import { KeyboardEvent, useState } from "react";
+import { KeyboardEvent, useRef, useState } from "react";
+import { useSlidingIndicator } from "../../hooks/useSlidingIndicator";
 import {
   AUTOMATION_STATUS_LABELS,
   AutomationSummary,
@@ -43,6 +44,8 @@ export function AutomationDetail({
   const campaign = isCampaign(summary.entry.definition);
   const tabs = campaign ? [ITEMS_TAB, ...TABS] : TABS;
   const [tab, setTab] = useState<Tab>(initialTab(summary, runId));
+  const tabsRef = useRef<HTMLDivElement>(null);
+  useSlidingIndicator(tabsRef, tab);
   const [revision, setRevision] = useState(0);
   const { entry } = summary;
   const status = automationStatus(summary);
@@ -79,6 +82,7 @@ export function AutomationDetail({
       <AutomationFacts summary={summary} />
 
       <div
+        ref={tabsRef}
         role="tablist"
         aria-label="Automation"
         className="flex gap-1 px-4 border-b border-border flex-shrink-0"
@@ -94,13 +98,18 @@ export function AutomationDetail({
             tabIndex={tab === id ? 0 : -1}
             onClick={() => setTab(id)}
             onKeyDown={switchTabWithArrows}
-            className={`px-3 py-2 -mb-px border-b-2 text-xs font-medium cursor-pointer transition-colors outline-none focus-visible:text-text-primary ${
-              tab === id
-                ? "border-accent text-text-primary"
-                : "border-transparent text-text-muted hover:text-text-primary"
+            className={`relative px-3 py-2 text-xs font-medium cursor-pointer transition-colors focus-visible:-outline-offset-2 ${
+              tab === id ? "text-text-primary" : "text-text-muted hover:text-text-primary"
             }`}
           >
             {label}
+            {tab === id && (
+              <span
+                data-active-indicator
+                aria-hidden="true"
+                className="absolute inset-x-0 -bottom-px h-0.5 bg-accent"
+              />
+            )}
           </button>
         ))}
       </div>

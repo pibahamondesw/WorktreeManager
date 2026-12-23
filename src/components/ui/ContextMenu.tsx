@@ -1,5 +1,6 @@
 import { KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { Popover } from "./Popover";
 
 const VIEWPORT_MARGIN = 8;
 
@@ -32,10 +33,10 @@ export function ContextMenu<Action extends { label: string }>({
   const [placed, setPlaced] = useState(position);
 
   useLayoutEffect(() => {
-    const rect = menuRef.current!.getBoundingClientRect();
+    const { offsetWidth, offsetHeight } = menuRef.current!;
     setPlaced({
-      left: withinViewport(position.left, rect.width, window.innerWidth),
-      top: withinViewport(position.top, rect.height, window.innerHeight),
+      left: withinViewport(position.left, offsetWidth, window.innerWidth),
+      top: withinViewport(position.top, offsetHeight, window.innerHeight),
     });
   }, [position]);
 
@@ -74,7 +75,7 @@ export function ContextMenu<Action extends { label: string }>({
   };
 
   return createPortal(
-    <div
+    <Popover
       ref={menuRef}
       id={id}
       role="menu"
@@ -82,7 +83,7 @@ export function ContextMenu<Action extends { label: string }>({
       aria-label={label}
       onKeyDown={navigate}
       style={placed}
-      className="fixed z-50 rounded-lg border border-border bg-bg-secondary p-1 shadow-xl"
+      className="fixed origin-top-left p-1"
     >
       {actions.map((action, index) => (
         <button
@@ -96,7 +97,7 @@ export function ContextMenu<Action extends { label: string }>({
           {action.label}
         </button>
       ))}
-    </div>,
+    </Popover>,
     document.body
   );
 }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button } from "../ui/Button";
+import { Switch } from "../ui/Switch";
 import { AgentId } from "../../types";
 import { agentPresentation, alertHookAgents } from "../../services/agents";
 import { useAgentCatalog } from "../../hooks/useAgentCatalog";
@@ -191,10 +192,9 @@ export function AgentAlertSettingsPanel({
               ))}
             </select>
             <label className="flex items-center gap-1.5 text-xs text-text-secondary cursor-pointer">
-              <input
-                type="checkbox"
+              <Switch
                 checked={alerts.notifications[category.id]}
-                onChange={(e) => setNotification(category.id, e.target.checked)}
+                onChange={(notify) => setNotification(category.id, notify)}
               />
               Notify
             </label>

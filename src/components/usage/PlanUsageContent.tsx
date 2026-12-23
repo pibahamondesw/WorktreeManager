@@ -48,7 +48,7 @@ export function PlanUsageContent({ usage, error, planUrl }: PlanUsageContentProp
                   href={planUrl}
                   aria-label="More information about plans"
                   title="More information about plans"
-                  className="inline-flex align-middle ml-1 text-text-muted hover:text-text-primary focus-visible:outline focus-visible:outline-accent"
+                  className="inline-flex align-middle ml-1 text-text-muted hover:text-text-primary"
                   onClick={(event) => {
                     event.preventDefault();
                     setLinkError(null);
@@ -101,7 +101,7 @@ function UsageBar({ window }: { window: UsageWindow }) {
         className="h-1.5 rounded-full bg-bg-hover overflow-hidden"
       >
         <div
-          className={`h-full rounded-full ${BAR_TONE[usageTone(percent)]}`}
+          className={`h-full rounded-full transition-[width,background-color] duration-300 ease-enter motion-reduce:transition-none ${BAR_TONE[usageTone(percent)]}`}
           style={{ width: `${percent}%` }}
         />
       </div>
