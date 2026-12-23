@@ -136,7 +136,7 @@ Builds default to `~/.cache/worktreemanager-target`; the app bundle is under `re
 
 ### Rust lint policy
 
-The Linux and macOS CI jobs run Clippy with `--locked --all-targets -- -D warnings` and retain rustfmt checks. They pin Rust, Clippy and rustfmt to 1.93.1, matching the coverage toolchain, so new stable lints cannot unexpectedly block unrelated PRs. No blanket pedantic or restriction groups are enabled. Reproduce the gate with:
+The Linux and macOS CI jobs run Clippy with `--locked --all-targets -- -D warnings`. The Linux job also checks rustfmt. They pin Rust, Clippy and rustfmt to 1.93.1, matching the coverage toolchain, so new stable lints cannot unexpectedly block unrelated PRs. No blanket pedantic or restriction groups are enabled. Reproduce the gate with:
 
 ```bash
 rustup toolchain install 1.93.1 --profile minimal --component clippy,rustfmt
@@ -144,24 +144,34 @@ cargo +1.93.1 clippy --locked --all-targets --manifest-path src-tauri/Cargo.toml
 cargo +1.93.1 fmt --all --manifest-path src-tauri/Cargo.toml -- --check
 ```
 
-Review toolchain updates on each stable Rust release in a dedicated PR: update both lint jobs and the coverage pin together, review new warnings, apply focused fixes and run affected tests plus rustfmt on Linux and macOS. Release builds keep their existing stable policy.
+Review toolchain updates on each stable Rust release in a dedicated PR: update both lint jobs and the coverage pin together, review new warnings, apply focused fixes and run affected tests on Linux and macOS plus rustfmt. Release builds keep their existing stable policy.
 
-Both jobs report Clippy wall/user/system seconds in the run summary, including failures. Before requiring the gates, verify a deliberate warning fails and its correction passes on both hosted runners, and compare cold and warm timings. Roll back enforcement by removing `-- -D warnings` from both Clippy commands; application data is unaffected.
+The Linux job reports Clippy wall/user/system seconds in the run summary, including failures. Before requiring the gates, verify a deliberate warning fails and its correction passes on both hosted runners, and compare cold and warm timings. Roll back enforcement by removing `-- -D warnings` from both Clippy commands; application data is unaffected.
 
-### macOS Rust PR check
+### What CI runs
 
-**Rust (macOS, clippy, native tests)** in the [CI workflow](.github/workflows/ci.yml) runs on standard `macos-15` runners for PRs and pushes to main when Rust sources/configuration, vault-kit files or the CI workflow change. Frontend-only and documentation-only changes skip it. It uses read-only permissions, no release credentials, no signing or publishing, and a separate `macos-pr` dependency cache saved on main.
+[ci-changes.py](scripts/ci-changes.py) picks the jobs of the [CI workflow](.github/workflows/ci.yml) from the changed files:
 
-Clippy compiles all macOS targets, including conditional native code; formatting is checked too. The focused unit selection covers login-shell launches, notification delegates, embedded session state and menu bindings. The separate native menu executable exercises WebKit key routing, editor focus and embedded lifecycle cleanup. Reproduce the tests on macOS with:
+| Job                    | Runs on                                                                                                   |
+| ---------------------- | --------------------------------------------------------------------------------------------------------- |
+| Frontend               | Any change except documentation, Rust and assets outside `src`. Unknown files run it.                     |
+| Rust                   | `src-tauri`, `vault-kit`, the automations spec, or the scripts and workflow these jobs use.               |
+| Rust dependency policy | The same changes as Rust. Security advisories are checked only on release PRs.                            |
+| macOS                  | PRs with macOS code, as [macos-changes.py](scripts/macos-changes.py) detects it, and every night on main. |
+| Windows                | PRs that touch `src-tauri` or [platform code](src/platform.ts), and every push to main.                   |
+
+A release PR, one that changes the version in [tauri.conf.json](src-tauri/tauri.conf.json), runs every job. Its push to main skips them when the content is identical to the PR's. The [release cache](.github/workflows/release-cache.yml) ignores changes that only bump the version.
+
+### macOS check
+
+**Rust (macOS, clippy, coverage)** runs Clippy on every macOS target, the instrumented unit tests and the native menu test, which exercises WebKit key routing, editor focus and embedded lifecycle cleanup. Only main saves its cache, so the nightly run also keeps it alive. Reproduce the native tests on macOS with:
 
 ```bash
 CARGO_TARGET_DIR="$HOME/.cache/worktreemanager-target" cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- commands::login_shell::tests:: commands::agent_notifications::tests:: commands::embedded:: menu::tests::
 CARGO_TARGET_DIR="$HOME/.cache/worktreemanager-target" cargo test --locked --manifest-path src-tauri/Cargo.toml --test menu
 ```
 
-The run summary records wall/user/system seconds for Clippy, unit tests and the native regression, including failed phases. GitHub's job duration also includes runner setup and cache restore. Compare cold and warm runs before changing the 30-minute timeout. Before making this check required, confirm hosted path activation/skips and a deliberate macOS-only compilation failure followed by a corrected run.
-
-Manual macOS smoke checks remain necessary for title-bar dragging and subsequent clicks, actual keyboard/focus behavior across task switches, interactive embedded editor/terminal sessions, external GUI editor launches and real notification permission/click flows. The automated WebKit regression does not cover the complete app UI. Roll back by removing only the `rust-macos` job; no application data changes are involved.
+Manual macOS smoke checks remain necessary for title-bar dragging and subsequent clicks, actual keyboard/focus behavior across task switches, interactive embedded editor/terminal sessions, external GUI editor launches and real notification permission/click flows. The automated WebKit regression does not cover the complete app UI.
 
 ### Rust coverage pilot
 
@@ -180,7 +190,7 @@ Requires 100% coverage of new or modified Rust lines recorded in LCOV, using dif
 
 The gate uses a combined diff from the base to the current working tree, including new source files, so local edits do not shift committed line numbers incorrectly. Raw LLVM reports remain available. The gate's LCOV copy excludes zero-count, single-character compiler regions mapped to standalone Tauri command attributes; executable command bodies remain subject to the 100% requirement.
 
-CI publishes the `rust-coverage-macos` artifact for seven days and fails when the requirement is not met. Disable it by removing the `rust-coverage` job from the [CI workflow](.github/workflows/ci.yml).
+CI publishes the `rust-coverage-macos` artifact for seven days and fails when the requirement is not met. Disable it by removing the coverage step of the `rust-macos` job from the [CI workflow](.github/workflows/ci.yml).
 
 ## Releasing
 

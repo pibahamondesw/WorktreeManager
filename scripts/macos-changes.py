@@ -3,9 +3,10 @@ import fnmatch
 import os
 import posixpath
 import re
-import subprocess
 import sys
 from pathlib import Path
+
+from change_files import base_content, changed_paths, current_content, git, only_app_version_changed
 
 LIBRARY_ROOT = "src-tauri/src"
 MODULE_ROOT_FILES = {"lib.rs", "main.rs", "mod.rs"}
@@ -35,31 +36,6 @@ BUILD_INPUTS = (
     "scripts/rust-coverage.sh",
     "scripts/rust-coverage-report.py",
 )
-
-
-def git(*args):
-    return subprocess.run(["git", *args], stdout=subprocess.PIPE, check=True).stdout
-
-
-def changed_paths(ancestor):
-    tracked = git("diff", "--no-renames", "--name-only", "-z", ancestor)
-    untracked = git("ls-files", "--others", "--exclude-standard", "-z")
-    return sorted({name for name in (tracked + untracked).decode().split("\0") if name})
-
-
-def base_content(ancestor, path):
-    result = subprocess.run(
-        ["git", "show", f"{ancestor}:{path}"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    return result.stdout.decode(errors="replace") if result.returncode == 0 else ""
-
-
-def current_content(path):
-    file = Path(path)
-    return file.read_text(errors="replace") if file.is_file() else ""
 
 
 def module_file(declaring_file, name, path_attribute):
@@ -112,7 +88,7 @@ def within_macos_module(path, modules):
 
 def reason(ancestor, path, modules):
     if any(fnmatch.fnmatchcase(path, pattern) for pattern in BUILD_INPUTS):
-        return "build input"
+        return None if only_app_version_changed(ancestor, path) else "build input"
     if not path.endswith(".rs"):
         return None
     if in_native_area(path):
