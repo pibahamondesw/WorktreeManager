@@ -33,7 +33,6 @@ function lackedRunner(job) {
 function isNewest(run) {
   const { workflow_runs: runs } = get(`actions/workflows/${run.workflow_id}/runs`, {
     branch: run.head_branch,
-    event: run.event,
     per_page: 1,
   });
   return runs[0]?.id === run.id;

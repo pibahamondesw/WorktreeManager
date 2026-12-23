@@ -57,6 +57,7 @@ function retry({
     `#!${process.execPath}
 const [, , method, path] = process.argv.slice(2);
 if (method === "POST") require("node:fs").appendFileSync(${JSON.stringify(reruns)}, path + "\\n");
+else if (process.argv.some((arg) => arg.startsWith("event="))) process.stdout.write(${JSON.stringify(JSON.stringify({ workflow_runs: [{ id: run.id }] }))});
 else process.stdout.write(JSON.stringify(${JSON.stringify(responses)}[path]));
 `,
     { mode: 0o700 }
@@ -93,7 +94,7 @@ it.each<[string, GitHub, string]>([
   ],
   ["a run a new push canceled", { run: { conclusion: "cancelled" } }, "it ended as cancelled"],
   ["a run out of attempts", { run: { run_attempt: 3 } }, "it already ran 3 times"],
-  ["a run a newer one replaced", { newestRun: 8 }, "a newer run replaced it"],
+  ["a run a newer one of any event replaced", { newestRun: 8 }, "a newer run replaced it"],
   ["a run without failed jobs", { jobs: [passed] }, "none of its jobs failed"],
 ])("leaves %s alone", (_, github, reason) => {
   const { output, rerun } = retry(github);
