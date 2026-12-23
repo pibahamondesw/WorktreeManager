@@ -72,6 +72,11 @@ fn default_terminal_dir() -> String {
     }
 }
 
+/// Tests never source the profiles of the machine they run on, which are slow and change results.
+pub(crate) fn test_home() -> [Option<(&'static str, &'static str)>; 2] {
+    ["HOME", "ZDOTDIR"].map(|variable| cfg!(test).then_some((variable, "/nonexistent")))
+}
+
 /// The profiles the launcher sources run in the script's own scope, where they may reset its
 /// positional arguments or change directory.
 const SAVE_LAUNCH_STATE: &str = r#"wtm_launch_arguments=("$@") wtm_launch_dir=$PWD"#;
@@ -169,6 +174,7 @@ impl LoginShell {
             .arg(SCRIPT_NAME)
             .args(&self.arguments)
             .envs(crate::platform::fresh_path().map(|path| ("PATH", path)))
+            .envs(test_home().into_iter().flatten())
             .envs(self.env.iter().map(|(key, value)| (key, value)));
         if let Some(cwd) = &self.cwd {
             command.current_dir(cwd);

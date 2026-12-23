@@ -18,7 +18,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use super::agent_alerts;
 use super::agents::{self, LaunchContext, LaunchSpec};
 use super::doppler;
-use super::login_shell::{LoginShell, SHIM_DIR_ENV};
+use super::login_shell::{test_home, LoginShell, SHIM_DIR_ENV};
 
 const SCROLLBACK_CAP: usize = 2 * 1024 * 1024;
 const READ_BUF: usize = 32 * 1024;
@@ -218,6 +218,9 @@ impl TerminalSession {
         cmd.env("COLORTERM", "truecolor");
         if std::env::var_os("LANG").is_none() {
             cmd.env("LANG", "en_US.UTF-8");
+        }
+        for (k, v) in test_home().into_iter().flatten() {
+            cmd.env(k, v);
         }
         for (k, v) in &spec.env {
             cmd.env(k, v);
