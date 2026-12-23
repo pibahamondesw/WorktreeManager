@@ -182,10 +182,14 @@ pub struct AutomationState {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GithubCursor {
-    /// GitHub's newest instant seen: pull requests, reviews, comments and runs after it are new.
+    /// GitHub's newest instant seen: pull requests, reviews and comments after it are new.
     pub since: String,
     /// The head commit of each open pull request seen, by number.
     pub heads: BTreeMap<u64, String>,
+    /// The same for failed runs, or the last poll while no trigger is for them; `since` when
+    /// missing.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub runs_since: Option<String>,
 }
 
 /// What Slack event triggers have seen.

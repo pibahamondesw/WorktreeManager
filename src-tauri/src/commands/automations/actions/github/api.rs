@@ -1,9 +1,10 @@
 //! What GitHub event triggers read of a repository: its open pull requests, most recently
 //! updated first, with their latest reviews, comments, review requests, assignments and labels
-//! added, and its failed workflow runs. `gh`
-//! runs through the login shell as the watchers' does, so its own authentication applies, and
+//! added, and its failed workflow runs; and of many repositories at once, only what tells
+//! whether their open pull requests changed. `gh` runs through the login shell as the watchers' does, so its own authentication applies, and
 //! GraphQL pauses with GitHub's rate limit as theirs does.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::commands::automations::watchers::RateLimit;
 use crate::commands::git::git_command;
-use crate::commands::github::run_process;
+use crate::commands::github::{repo_alias, run_process};
 use crate::commands::login_shell::LoginShell;
 
 const GH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -48,6 +49,11 @@ fragment Requestee on RequestedReviewer {
   ... on Team { combinedSlug }
 }"#;
 
+/// Together with [`QUERY`], the same pull requests in the same order.
+const SNAPSHOT_FIELDS: &str = "pullRequests(states: OPEN, first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number updatedAt headRefOid } }";
+/// Repositories asked for in one snapshot query.
+const SNAPSHOT_BATCH: usize = 50;
+
 /// GitHub and Git as GitHub event triggers reach them.
 pub trait GithubActivity: Send + Sync {
     /// `owner/name` of the GitHub repository the `origin` of `checkout` points to.
@@ -65,6 +71,44 @@ pub struct Activity {
     pub viewer: String,
     pub pull_requests: Vec<PullRequest>,
     pub failed_runs: Vec<WorkflowRun>,
+}
+
+impl Activity {
+    pub fn snapshot(&self) -> Snapshot {
+        let pull_requests = self.pull_requests.iter().map(|pr| PullRequestSnapshot {
+            number: pr.number,
+            updated_at: pr.updated_at.clone(),
+            head_ref_oid: pr.head_ref_oid.clone(),
+        });
+        Snapshot::of(&self.viewer, pull_requests)
+    }
+}
+
+/// What changes whenever the activity of a repository's open pull requests does.
+#[derive(Debug, PartialEq)]
+pub struct Snapshot {
+    viewer: String,
+    /// When each pull request was updated and its head commit, by number.
+    pull_requests: BTreeMap<u64, (String, String)>,
+}
+
+impl Snapshot {
+    fn of(viewer: &str, pull_requests: impl Iterator<Item = PullRequestSnapshot>) -> Self {
+        Self {
+            viewer: viewer.to_string(),
+            pull_requests: pull_requests
+                .map(|pr| (pr.number, (pr.updated_at, pr.head_ref_oid)))
+                .collect(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PullRequestSnapshot {
+    number: u64,
+    updated_at: String,
+    head_ref_oid: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -264,7 +308,7 @@ fn numbers<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u64>, D::Er
 #[derive(Deserialize)]
 struct Data {
     viewer: Viewer,
-    repository: Option<Repository>,
+    repository: Option<Repository<PullRequest>>,
 }
 
 #[derive(Deserialize)]
@@ -274,9 +318,9 @@ struct Viewer {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Repository {
-    #[serde(deserialize_with = "nodes")]
-    pull_requests: Vec<PullRequest>,
+struct Repository<T> {
+    #[serde(deserialize_with = "nodes", bound(deserialize = "T: Deserialize<'de>"))]
+    pull_requests: Vec<T>,
 }
 
 #[derive(Deserialize)]
@@ -302,7 +346,40 @@ impl ActivityReader {
         self.github.repository(checkout)
     }
 
-    /// The activity of `slug` (`owner/name`) GitHub reports now.
+    /// The snapshot of each of `slugs`, in order, or why it has none.
+    pub fn snapshots(&self, slugs: &[&str], now_ms: u64) -> Vec<Result<Snapshot, String>> {
+        slugs
+            .chunks(SNAPSHOT_BATCH)
+            .flat_map(|batch| {
+                self.snapshot_batch(batch, now_ms)
+                    .unwrap_or_else(|error| batch.iter().map(|_| Err(error.clone())).collect())
+            })
+            .collect()
+    }
+
+    fn snapshot_batch(
+        &self,
+        slugs: &[&str],
+        now_ms: u64,
+    ) -> Result<Vec<Result<Snapshot, String>>, String> {
+        self.rate_limit.check(now_ms)?;
+        let (query, variables) = snapshot_query(slugs);
+        let answer = self.github.graphql(&query, variables)?;
+        self.rate_limit.observe(&answer, now_ms);
+        let data = &answer["data"];
+        let viewer = Viewer::deserialize(&data["viewer"]).map_err(unexpected)?;
+        let snapshot = |(index, slug): (usize, &&str)| {
+            let repository = &data[repo_alias(index)];
+            Option::<Repository<PullRequestSnapshot>>::deserialize(repository)
+                .map_err(unexpected)?
+                .map(|found| Snapshot::of(&viewer.login, found.pull_requests.into_iter()))
+                .ok_or_else(|| no_repository(slug))
+        };
+        Ok(slugs.iter().enumerate().map(snapshot).collect())
+    }
+
+    /// The pull request activity of `slug` (`owner/name`) GitHub reports now, without its failed
+    /// runs.
     pub fn activity(&self, slug: &str, now_ms: u64) -> Result<Activity, String> {
         let (owner, name) = slug
             .split_once('/')
@@ -313,19 +390,49 @@ impl ActivityReader {
             .graphql(QUERY, json!({ "owner": owner, "name": name }))?;
         self.rate_limit.observe(&answer, now_ms);
         let data = Data::deserialize(&answer["data"]).map_err(unexpected)?;
-        let repository = data
-            .repository
-            .ok_or_else(|| format!("GitHub has no repository {slug}"))?;
+        let repository = data.repository.ok_or_else(|| no_repository(slug))?;
+        Ok(Activity {
+            viewer: data.viewer.login,
+            pull_requests: repository.pull_requests,
+            failed_runs: Vec::new(),
+        })
+    }
+
+    /// The latest failed workflow runs of `slug` (`owner/name`).
+    pub fn failed_runs(&self, slug: &str, now_ms: u64) -> Result<Vec<WorkflowRun>, String> {
+        self.rate_limit.check(now_ms)?;
         let runs = self.github.rest(&format!(
             "repos/{slug}/actions/runs?status=failure&per_page=30"
         ))?;
         let runs = Runs::deserialize(&runs).map_err(unexpected)?;
-        Ok(Activity {
-            viewer: data.viewer.login,
-            pull_requests: repository.pull_requests,
-            failed_runs: runs.workflow_runs,
-        })
+        Ok(runs.workflow_runs)
     }
+}
+
+/// Asks for each of `slugs` under its [`repo_alias`].
+fn snapshot_query(slugs: &[&str]) -> (String, Value) {
+    let mut parameters = Vec::new();
+    let mut fields = String::new();
+    let mut variables = serde_json::Map::new();
+    for (index, slug) in slugs.iter().enumerate() {
+        let (owner, name) = slug.split_once('/').unwrap_or((slug, ""));
+        parameters.push(format!("$owner{index}: String!, $name{index}: String!"));
+        fields += &format!(
+            " {}: repository(owner: $owner{index}, name: $name{index}) {{ {SNAPSHOT_FIELDS} }}",
+            repo_alias(index)
+        );
+        variables.insert(format!("owner{index}"), json!(owner));
+        variables.insert(format!("name{index}"), json!(name));
+    }
+    let parameters = parameters.join(", ");
+    let query = format!(
+        "query AutomationTriggerSnapshots({parameters}) {{ rateLimit {{ remaining resetAt }} viewer {{ login }}{fields} }}"
+    );
+    (query, Value::Object(variables))
+}
+
+fn no_repository(slug: &str) -> String {
+    format!("GitHub has no repository {slug}")
 }
 
 fn unexpected(error: serde_json::Error) -> String {
