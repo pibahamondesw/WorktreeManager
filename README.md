@@ -53,6 +53,10 @@ Agents can answer in the chat with a page instead of text: ask for a chart, rich
 
 Use `↑` / `↓` or `j` / `k` to select tasks, `Enter` to open one, and `⌘[` to return. `⌘K` opens the command palette; `⌘F` searches the current workspace from the task list and the open conversation in a chat. In the embedded editor, use `⌘⌥P` for search. `L` opens the selected issue and `O` its notes.
 
+## Logs
+
+The app writes `WorktreeManager.log` to `~/Library/Logs/com.worktreemanager.dev` on macOS and to `%LOCALAPPDATA%\com.worktreemanager.dev\logs` on Windows. A file rotates at 2 MB and the last four are kept beside it with their date, about 10 MB in total. Tokens and other credentials are redacted. Isolated development builds use the same folder with their own identifier, such as `com.worktreemanager.dev.local`.
+
 ## Development
 
 Requires Rust, Node.js 22+, the pnpm version pinned in [package.json](package.json), and Xcode Command Line Tools (`xcode-select --install`).

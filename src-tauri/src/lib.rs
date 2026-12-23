@@ -10,6 +10,7 @@ mod commands;
 mod html_preview;
 mod lease;
 mod lifecycle;
+mod logging;
 mod menu;
 #[doc(hidden)]
 pub mod native_tests;
@@ -37,13 +38,10 @@ pub fn run() {
         .manage(lifecycle::Background::default())
         .manage(commands::git_watch::GitWatchRegistry::default())
         .setup(|app| {
-            if cfg!(debug_assertions) {
-                app.handle().plugin(
-                    tauri_plugin_log::Builder::default()
-                        .level(log::LevelFilter::Info)
-                        .build(),
-                )?;
-            }
+            logging::start(
+                app.handle(),
+                tauri_plugin_log::TargetKind::LogDir { file_name: None },
+            );
             if let Ok(app_data) = app.path().app_data_dir() {
                 commands::chat::sent_images::set_root(&app_data);
             }
