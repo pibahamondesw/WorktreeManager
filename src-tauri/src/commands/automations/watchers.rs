@@ -6,6 +6,7 @@
 
 mod command;
 mod forge;
+mod grouped;
 mod pr_checks;
 mod pr_integrated;
 mod script;
@@ -13,16 +14,20 @@ mod script;
 mod tests;
 
 use std::collections::{BTreeSet, HashMap};
+use std::fmt;
+use std::mem;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use command::CommandWatcher;
 pub use forge::{CliWatchForge, WatchForge};
+pub(super) use grouped::GroupedQuery;
 use pr_checks::{BotLgtm, PrChecks};
 use pr_integrated::PrIntegrated;
 use script::ShellScripts;
@@ -120,9 +125,11 @@ impl PullRequestRef {
             number: number.parse().ok().filter(|number| *number > 0)?,
         })
     }
+}
 
-    fn variables(&self) -> Value {
-        serde_json::json!({ "owner": self.owner, "name": self.name, "number": self.number })
+impl fmt::Display for PullRequestRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}#{}", self.owner, self.name, self.number)
     }
 }
 
@@ -150,7 +157,7 @@ impl Target {
 
     fn key(&self) -> String {
         match self {
-            Self::Published(pr) => format!("{}/{}#{}", pr.owner, pr.name, pr.number),
+            Self::Published(pr) => pr.to_string(),
             Self::Branch { worktree, branch } => format!("{}@{branch}", worktree.display()),
         }
     }
@@ -335,19 +342,86 @@ impl Github {
         Ok(answer)
     }
 
-    fn pull_request<T: for<'de> Deserialize<'de>>(
+    /// Each PR's node with `fields`, asked in grouped queries of up to `batch` PRs.
+    fn pull_requests(
         &self,
-        query: &str,
-        pr: &PullRequestRef,
+        fields: &str,
+        prs: &[PullRequestRef],
+        batch: usize,
         now_ms: u64,
-    ) -> Result<T, String> {
-        let answer = self.query(query, pr.variables(), now_ms)?;
-        let node = answer
-            .pointer("/data/repository/pullRequest")
-            .filter(|node| node.is_object())
-            .ok_or_else(|| format!("GitHub has no PR {}/{}#{}", pr.owner, pr.name, pr.number))?;
-        T::deserialize(node).map_err(|error| format!("Unexpected GitHub answer: {error}"))
+    ) -> Vec<Result<Value, String>> {
+        prs.chunks(batch)
+            .flat_map(|chunk| self.grouped(fields, chunk, now_ms))
+            .collect()
     }
+
+    fn grouped(
+        &self,
+        fields: &str,
+        prs: &[PullRequestRef],
+        now_ms: u64,
+    ) -> Vec<Result<Value, String>> {
+        let query = GroupedQuery::of(prs);
+        let text = query.text(fields, "rateLimit { remaining resetAt }");
+        let answer = match self.query(&text, query.variables(), now_ms) {
+            Ok(answer) => answer,
+            Err(error) => return prs.iter().map(|_| Err(error.clone())).collect(),
+        };
+        prs.iter()
+            .map(|pr| match query.node(&answer, pr) {
+                Ok(Some(node)) => Ok(node),
+                Ok(None) => Err(format!("GitHub has no PR {pr}")),
+                Err(error) => Err(error.into()),
+            })
+            .collect()
+    }
+
+    /// Finds each job's PR, reads them with `fields` in grouped queries of up to `batch` PRs and
+    /// `read`s each answer, delivering each job's result by its index as soon as it is ready: a
+    /// slow or failing job leaves the others alone.
+    fn read_all<T: Send>(
+        &self,
+        fields: &str,
+        batch: usize,
+        jobs: Vec<PrJob>,
+        now_ms: u64,
+        read: impl Fn(&Value, PrJob) -> Result<T, String> + Sync,
+        deliver: &Deliver<'_, T>,
+    ) {
+        let forge = self.forge.as_ref();
+        let found: Vec<Result<PullRequestRef, String>> = thread::scope(|scope| {
+            let finding: Vec<_> = jobs
+                .iter()
+                .map(|job| scope.spawn(|| job.target.resolve(forge)))
+                .collect();
+            finding
+                .into_iter()
+                .map(|found| found.join().unwrap())
+                .collect()
+        });
+        let prs: Vec<PullRequestRef> = found.iter().filter_map(|pr| pr.clone().ok()).collect();
+        let mut nodes = self.pull_requests(fields, &prs, batch, now_ms).into_iter();
+        let read = &read;
+        thread::scope(|scope| {
+            for (index, (pr, job)) in found.into_iter().zip(jobs).enumerate() {
+                let node = pr.and_then(|_| nodes.next().expect("a node per PR found"));
+                scope.spawn(move || deliver(index, node.and_then(|node| read(&node, job))));
+            }
+        });
+    }
+}
+
+/// Records the result of the job at an index.
+type Deliver<'a, T> = dyn Fn(usize, Result<T, String>) + Sync + 'a;
+
+/// A PR a watcher fetches: where to find it, and where to check its base branch once closed.
+struct PrJob {
+    target: Target,
+    checkout: Option<PathBuf>,
+}
+
+fn deserialize<T: DeserializeOwned>(node: &Value) -> Result<T, String> {
+    T::deserialize(node).map_err(|error| format!("Unexpected GitHub answer: {error}"))
 }
 
 /// What was last fetched under each key, refreshed in the background once due.
@@ -379,6 +453,10 @@ struct Poll<T> {
 }
 
 impl<T> Poll<T> {
+    fn fresh(&self, since_ms: u64) -> bool {
+        self.latest.as_ref().is_some_and(|(at, _)| *at >= since_ms)
+    }
+
     fn new() -> Self {
         Self {
             latest: None,
@@ -423,20 +501,7 @@ impl<T: Send + Sync + 'static> Polls<T> {
         interval_ms: u64,
         fetch: impl FnOnce() -> Result<T, String> + Send + 'static,
     ) -> Option<Arc<T>> {
-        let fresh = |poll: &Poll<T>| poll.latest.as_ref().is_some_and(|(at, _)| *at >= since_ms);
-        let due = {
-            let mut entries = self.entries.lock().unwrap();
-            entries.retain(|_, poll| {
-                poll.fetching || now_ms.saturating_sub(poll.asked_at_ms) < FORGET_AFTER_MS
-            });
-            let poll = entries.entry(key.to_string()).or_insert_with(Poll::new);
-            poll.asked_at_ms = now_ms;
-            let stale = poll.streak.failures == 0 && poll.latest.is_some() && !fresh(poll);
-            let due = !poll.fetching && (now_ms >= poll.due_at_ms || stale);
-            poll.fetching |= due;
-            due
-        };
-        if due {
+        if self.claim(key, now_ms, since_ms) {
             let polls = Arc::clone(self);
             let key = key.to_string();
             (self.spawn)(Box::new(move || {
@@ -444,8 +509,27 @@ impl<T: Send + Sync + 'static> Polls<T> {
                 polls.fetched(&key, fetched, now_ms, interval_ms);
             }));
         }
+        self.fresh(key, since_ms)
+    }
+
+    /// Whether a fetch under `key` is due now, marking it under way when it is.
+    fn claim(&self, key: &str, now_ms: u64, since_ms: u64) -> bool {
+        let mut entries = self.entries.lock().unwrap();
+        entries.retain(|_, poll| {
+            poll.fetching || now_ms.saturating_sub(poll.asked_at_ms) < FORGET_AFTER_MS
+        });
+        let poll = entries.entry(key.to_string()).or_insert_with(Poll::new);
+        poll.asked_at_ms = now_ms;
+        let stale = poll.streak.failures == 0 && poll.latest.is_some() && !poll.fresh(since_ms);
+        let due = !poll.fetching && (now_ms >= poll.due_at_ms || stale);
+        poll.fetching |= due;
+        due
+    }
+
+    /// The latest fetch under `key`, if it started at or after `since_ms`.
+    fn fresh(&self, key: &str, since_ms: u64) -> Option<Arc<T>> {
         let entries = self.entries.lock().unwrap();
-        let poll = entries.get(key).filter(|poll| fresh(poll))?;
+        let poll = entries.get(key).filter(|poll| poll.fresh(since_ms))?;
         poll.latest.as_ref().map(|(_, latest)| latest.clone())
     }
 
@@ -476,6 +560,81 @@ impl<T: Send + Sync + 'static> Polls<T> {
         if let Ok(latest) = fetched {
             poll.latest = Some((started_ms, Arc::new(latest)));
         }
+    }
+}
+
+/// Polls whose due fetches wait for the scheduler's tick to end, to be made together.
+struct Batched<T, J> {
+    polls: Arc<Polls<T>>,
+    due: Mutex<Vec<Due<J>>>,
+}
+
+struct Due<J> {
+    key: String,
+    started_ms: u64,
+    interval_ms: u64,
+    job: J,
+}
+
+impl<T: Send + Sync + 'static, J: Send + 'static> Batched<T, J> {
+    fn new(spawn: Spawn) -> Self {
+        Self {
+            polls: Polls::new(spawn),
+            due: Mutex::default(),
+        }
+    }
+
+    /// As [`Polls::latest`], except that a due fetch waits for [`Batched::flush`].
+    fn latest(
+        &self,
+        key: &str,
+        now_ms: u64,
+        since_ms: u64,
+        interval_ms: u64,
+        job: J,
+    ) -> Option<Arc<T>> {
+        if self.polls.claim(key, now_ms, since_ms) {
+            self.due.lock().unwrap().push(Due {
+                key: key.to_string(),
+                started_ms: now_ms,
+                interval_ms,
+                job,
+            });
+        }
+        self.polls.fresh(key, since_ms)
+    }
+
+    /// Makes the due fetches off the caller's thread: `fetch` delivers every job's result by its
+    /// index, given the latest moment one was due.
+    fn flush(&self, fetch: impl FnOnce(Vec<J>, u64, &Deliver<'_, T>) + Send + 'static) {
+        let due = mem::take(&mut *self.due.lock().unwrap());
+        if due.is_empty() {
+            return;
+        }
+        let polls = self.polls.clone();
+        (self.polls.spawn)(Box::new(move || {
+            let now_ms = due
+                .iter()
+                .map(|due| due.started_ms)
+                .max()
+                .unwrap_or_default();
+            let mut jobs = Vec::new();
+            let mut keys = Vec::new();
+            for Due {
+                key,
+                started_ms,
+                interval_ms,
+                job,
+            } in due
+            {
+                jobs.push(job);
+                keys.push((key, started_ms, interval_ms));
+            }
+            fetch(jobs, now_ms, &|index, fetched| {
+                let (key, started_ms, interval_ms) = &keys[index];
+                polls.fetched(key, fetched, *started_ms, *interval_ms);
+            });
+        }));
     }
 }
 

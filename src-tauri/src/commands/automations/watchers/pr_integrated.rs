@@ -8,21 +8,19 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::{
-    base_checkout, closed, conflict, staged, unchecked, Github, Mergeability, Polls, Spawn, Target,
-    WatchParams, NO_CHECKOUT, PR_INTEGRATED,
+    base_checkout, closed, conflict, deserialize, staged, unchecked, Batched, Github, Mergeability,
+    PrJob, Spawn, Target, WatchForge, WatchParams, NO_CHECKOUT, PR_INTEGRATED,
 };
 use crate::commands::automations::wait::{Watch, WatchVerdict, Watcher};
 
-const QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) { url number state mergedAt headRefOid baseRefName mergeable }
-  }
-  rateLimit { remaining resetAt }
-}";
+/// What `pr_integrated` reads of a PR; `pr_checks` reads it too.
+pub(super) const FIELDS: &str = "url number state mergedAt headRefOid baseRefName mergeable";
+/// PRs per query: their state costs GitHub 1 point for up to 100.
+const BATCH: usize = 100;
 
 pub(super) struct PrIntegrated {
     github: Arc<Github>,
-    polls: Arc<Polls<Integration>>,
+    polls: Batched<Integration, PrJob>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -48,21 +46,22 @@ impl PrIntegrated {
     pub(super) fn new(github: Arc<Github>, spawn: Spawn) -> Self {
         Self {
             github,
-            polls: Polls::new(spawn),
+            polls: Batched::new(spawn),
         }
     }
 
     fn watch(&self, params: &WatchParams, watch: &Watch) -> Result<WatchVerdict, WatchVerdict> {
         let target = Target::of(watch, params)?;
-        let (github, now_ms) = (self.github.clone(), watch.now_ms);
-        let (fetch_target, checkout) =
-            (target.clone(), base_checkout(watch, params.repo.as_deref()));
+        let job = PrJob {
+            target: target.clone(),
+            checkout: base_checkout(watch, params.repo.as_deref()),
+        };
         let latest = self.polls.latest(
             &target.key(),
-            now_ms,
+            watch.now_ms,
             watch.armed_at_ms,
             params.interval_ms(),
-            move || integration(&github, &fetch_target, checkout, now_ms),
+            job,
         );
         Ok(latest.map_or(WatchVerdict::Pending, |latest| latest.verdict()))
     }
@@ -77,19 +76,26 @@ impl Watcher for PrIntegrated {
             .and_then(|params| self.watch(&params, watch))
             .unwrap_or_else(|verdict| verdict)
     }
+
+    fn flush(&self) {
+        let github = self.github.clone();
+        self.polls.flush(move |jobs, now_ms, deliver| {
+            let read =
+                |node: &Value, job: PrJob| integration(github.forge.as_ref(), node, job.checkout);
+            github.read_all(FIELDS, BATCH, jobs, now_ms, read, deliver);
+        });
+    }
 }
 
+/// The PR in `node`, with whether its changes are on the base branch once closed without merging.
 pub(super) fn integration(
-    github: &Github,
-    target: &Target,
+    forge: &dyn WatchForge,
+    node: &Value,
     checkout: Option<PathBuf>,
-    now_ms: u64,
 ) -> Result<Integration, String> {
-    let pr: PullRequest =
-        github.pull_request(QUERY, &target.resolve(github.forge.as_ref())?, now_ms)?;
+    let pr: PullRequest = deserialize(node)?;
     let on_base = match (pr.state.as_str(), &pr.merged_at, checkout) {
         ("CLOSED", None, Some(checkout)) => {
-            let forge = github.forge.as_ref();
             Some(forge.integrated(&checkout, pr.number, &pr.head_ref_oid, &pr.base_ref_name)?)
         }
         _ => None,

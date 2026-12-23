@@ -41,6 +41,7 @@ impl RoutineExecutor {
                 }
             }
         }
+        self.watchers.flush();
     }
 
     /// A changed definition wakes the item too: driving it reports why it cannot go on.
@@ -251,7 +252,9 @@ impl ItemSteps<'_> {
             wait_per_head_secs: self.definition.budgets.wait_per_head_secs,
             scripts: Some(self.scripts(request)?),
         };
-        let Some(ended) = wait::resolve(request.step, &log, now, self.watchers, &watch) else {
+        let ended = wait::resolve(request.step, &log, now, self.watchers, &watch);
+        self.watchers.flush();
+        let Some(ended) = ended else {
             self.parked = true;
             return Ok(Execution::Parked);
         };

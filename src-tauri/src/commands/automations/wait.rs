@@ -71,6 +71,9 @@ pub struct WatchScripts<'a> {
 /// answer without blocking for long.
 pub trait Watcher: Send + Sync {
     fn check(&self, params: &Map<String, Value>, watch: &Watch) -> WatchVerdict;
+
+    /// Starts together the fetches the checks since the last flush found due.
+    fn flush(&self) {}
 }
 
 /// Watchers by the name `event.watcher` gives.
@@ -92,6 +95,12 @@ impl Watchers {
         match self.0.get(name) {
             Some(watcher) => watcher.check(params, watch),
             None => WatchVerdict::Failed(format!("unknown_watcher:{name}"), None),
+        }
+    }
+
+    pub(super) fn flush(&self) {
+        for watcher in self.0.values() {
+            watcher.flush();
         }
     }
 }

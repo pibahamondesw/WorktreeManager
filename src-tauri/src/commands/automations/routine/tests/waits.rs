@@ -968,7 +968,7 @@ impl WatchForge for ClosedPullRequest {
             "commits": { "nodes": [] }, "reviews": { "nodes": [] },
             "reviewThreads": { "nodes": [] }, "comments": { "nodes": [] },
         });
-        Ok(json!({ "data": { "repository": { "pullRequest": pr } } }))
+        Ok(json!({ "data": { "repo0": { "pr7": pr } } }))
     }
     fn branch_pull_request(&self, _: &Path, _: &str) -> Result<Option<String>, GithubError> {
         Ok(Some("https://github.com/o/r/pull/7".into()))
