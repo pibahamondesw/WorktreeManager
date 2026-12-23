@@ -63,9 +63,10 @@ if (args.includes("--version")) {
   for (const [name, kind, test] of [
     ["app_lib", ["rlib", "cdylib", "staticlib"], false],
     ["app_lib", ["rlib", "cdylib", "staticlib"], true],
+    ["worktree-manager", ["bin"], false],
     ["menu", ["test"], false],
   ]) {
-    if (process.env.MISSING_MENU && name === "menu") continue;
+    if (process.env.MISSING_UNIT && name === "app_lib") continue;
     console.log(JSON.stringify({
       reason: "compiler-artifact", target: { name, kind }, profile: { test },
       executable: path.join(process.cwd(), "bin", test ? "unit tests" : name),
@@ -87,7 +88,6 @@ const args = process.argv.slice(2);
 fs.appendFileSync(process.env.COVERAGE_LOG, JSON.stringify({
   tool, args, cwd: process.cwd(), profile: process.env.LLVM_PROFILE_FILE,
 }) + "\\n");
-if (tool === "unit tests" && args.length === 0) process.exit(99);
 process.exit(Number(process.env[tool === "menu" ? "MENU_EXIT" : "UNIT_EXIT"] || "0"));
 `
     );
@@ -138,7 +138,7 @@ function calls(): RecordedCommand[] {
 
 describe("Rust coverage pipeline", () => {
   it.each([{ FRESH: "0" }, { FRESH: "1" }])(
-    "builds once and runs the selected compiled tests, including cached artifacts (%j)",
+    "builds once and runs every compiled test, including cached artifacts (%j)",
     (env) => {
       const result = run(env);
       expect(result.status).toBe(0);
@@ -153,62 +153,11 @@ describe("Rust coverage pipeline", () => {
         "--locked",
         "--manifest-path",
         "src-tauri/Cargo.toml",
-        "--lib",
-        "--test",
-        "menu",
+        "--tests",
         "--no-run",
         "--message-format=json-render-diagnostics",
       ]);
-      expect(commands.find((call) => call.tool === "unit tests")?.args).toEqual([
-        "cli::tests::",
-        "cli_bridge::tests::",
-        "commands::claude_config::tests::",
-        "commands::git::tests::",
-        "commands::checkout_cache::tests::",
-        "commands::git_index::tests::",
-        "commands::git_watch::tests::",
-        "commands::validation::tests::",
-        "commands::worktree_cleanup::tests::",
-        "commands::export::tests::",
-        "commands::github::tests::",
-        "commands::code_server::view::tests::",
-        "commands::code_server::profile::tests::",
-        "commands::code_server::tests::",
-        "commands::code_server::session::tests::",
-        "commands::code_server::theme::tests::",
-        "commands::embedded::",
-        "commands::editor::tests::",
-        "commands::opencode::",
-        "commands::chat::",
-        "commands::agents::",
-        "commands::automations::",
-        "commands::agent_alerts::tests::",
-        "commands::agent_notifications::tests::",
-        "commands::agent_usage::tests::",
-        "commands::claude_usage::tests::",
-        "commands::codex_usage::tests::",
-        "commands::login_shell::tests::",
-        "commands::process::tests::",
-        "commands::resources::tests::",
-        "commands::doctor::tests::",
-        "commands::tool_updates::tests::",
-        "commands::doppler::tests::",
-        "commands::detected_setup::tests::",
-        "commands::vault_agents::tests::",
-        "commands::user_file::tests::",
-        "commands::notes::tests::",
-        "commands::vault::tests::",
-        "commands::workspace::tests::",
-        "commands::code_server::trust::tests::",
-        "commands::terminal::tests::",
-        "commands::scripts::tests::",
-        "lifecycle::",
-        "menu::",
-        "lease::",
-        "platform::tests::",
-        "commands::code_server::orphan::tests::",
-        "html_preview::tests::",
-      ]);
+      expect(commands.find((call) => call.tool === "unit tests")?.args).toEqual([]);
       expect(commands.find((call) => call.tool === "menu")?.args).toEqual([]);
       const tests = commands.filter((call) => call.tool === "unit tests" || call.tool === "menu");
       expect(tests).toHaveLength(2);
@@ -242,7 +191,7 @@ describe("Rust coverage pipeline", () => {
   );
 
   it("cleans only the instrumented workspace and preserves configured compiler flags", () => {
-    const flags = "-C debuginfo=line-tables-only --remap-path-prefix=tests/../src=src";
+    const flags = "-C debuginfo=line-tables-only";
     const target = join(directory, "custom coverage target");
     expect(run({ RUSTFLAGS: flags, CARGO_LLVM_COV_TARGET_DIR: target }).status).toBe(0);
     const commands = calls().filter((call) => call.tool === "rustup");
@@ -276,12 +225,10 @@ describe("Rust coverage pipeline", () => {
     );
   });
 
-  it("rejects missing compiled targets before running partial coverage", () => {
-    const result = run({ MISSING_MENU: "1" });
+  it("rejects a build without the unit tests before running partial coverage", () => {
+    const result = run({ MISSING_UNIT: "1" });
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain(
-      "Expected the app_lib unit tests and native menu test executable"
-    );
+    expect(result.stderr).toContain("Expected the app_lib unit test executable");
     expect(calls().some((call) => call.tool === "unit tests" || call.tool === "menu")).toBe(false);
   });
 
@@ -297,7 +244,7 @@ describe("Rust coverage pipeline", () => {
     expect(calls()).toHaveLength(1);
   });
 
-  it("measures the library tests on Linux and leaves macOS changes to the macOS gate", () => {
+  it("runs every test on Linux and leaves macOS changes to the macOS gate", () => {
     writeFileSync(
       join(directory, "scripts/macos-changes.py"),
       `import sys
@@ -306,7 +253,7 @@ print("src-tauri/src/menu.rs")
 print("src-tauri/src/commands/new module.rs")
 `
     );
-    const result = run({ TEST_PLATFORM: "Linux", MISSING_MENU: "1" });
+    const result = run({ TEST_PLATFORM: "Linux" });
     expect(result.status).toBe(0);
     const commands = calls();
     expect(
@@ -319,12 +266,12 @@ print("src-tauri/src/commands/new module.rs")
       "--locked",
       "--manifest-path",
       "src-tauri/Cargo.toml",
-      "--lib",
+      "--tests",
       "--no-run",
       "--message-format=json-render-diagnostics",
     ]);
-    expect(commands.filter((call) => call.tool === "menu")).toHaveLength(0);
-    expect(commands.find((call) => call.tool === "unit tests")?.args).toContain("lease::");
+    expect(commands.find((call) => call.tool === "unit tests")?.args).toEqual([]);
+    expect(commands.filter((call) => call.tool === "menu")).toHaveLength(1);
     const diffCover = commands.at(-1)?.args ?? [];
     const excluded = diffCover.slice(
       diffCover.indexOf("--exclude") + 1,
@@ -337,14 +284,6 @@ print("src-tauri/src/commands/new module.rs")
     ]);
     expect(diffCover).toContain("--diff-file=coverage/rust/linux/changes.diff");
     expect(readFileSync(join(directory, "coverage/rust/linux/lcov.info"), "utf8")).toBe("report");
-  });
-
-  it("rejects a macOS menu target in the Linux build", () => {
-    writeFileSync(join(directory, "scripts/macos-changes.py"), "");
-    const result = run({ TEST_PLATFORM: "Linux" });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("Expected the app_lib unit test executable");
-    expect(calls().some((call) => call.tool === "unit tests" || call.tool === "menu")).toBe(false);
   });
 
   it("requires macOS or Linux", () => {

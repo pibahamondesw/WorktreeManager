@@ -21,6 +21,7 @@ const passed = { id: 1, name: "Lint", conclusion: "success" };
 const skipped = { id: 2, name: "Docs", conclusion: "skipped" };
 const noRunner = { id: 3, name: "macOS", conclusion: "cancelled" };
 const broken = { id: 4, name: "Tests", conclusion: "failure" };
+const requiredCheck = { id: 5, name: "Rust (clippy, fmt, test)", conclusion: "failure" };
 
 let directory: string;
 beforeEach(() => {
@@ -81,6 +82,10 @@ it("reruns the failed jobs when they only lacked a runner", () => {
   expect(retry({}).rerun).toBe("repos/example/app/actions/runs/7/rerun-failed-jobs\n");
 });
 
+it("reruns them when the required check failed only because of them", () => {
+  expect(retry({ jobs: [noRunner, requiredCheck] }).rerun).not.toBe("");
+});
+
 it("reruns a CI run on main even when a newer commit has its own", () => {
   expect(retry({ run: { event: "push" }, newestRun: 8 }).rerun).not.toBe("");
 });
@@ -90,6 +95,11 @@ it.each<[string, GitHub, string]>([
   [
     "a real failure next to a job without a runner",
     { jobs: [broken, noRunner] },
+    '"Tests" did not fail for lack of a runner',
+  ],
+  [
+    "a real failure the required check repeats",
+    { jobs: [broken, noRunner, requiredCheck] },
     '"Tests" did not fail for lack of a runner',
   ],
   [

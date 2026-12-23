@@ -239,8 +239,7 @@ pub fn vscode_list(surfaces: State<'_, EditorRegistry>) -> Vec<SessionInfo> {
     surfaces.editor.list()
 }
 
-#[cfg(all(test, target_os = "macos"))]
-#[allow(dead_code)]
+#[cfg(all(debug_assertions, target_os = "macos"))]
 pub fn native_test_view(app: &AppHandle, label: &str) -> view::EditorView {
     let root = std::env::temp_dir().join(runtime::random_id().unwrap());
     let info = SessionInfo {
@@ -266,8 +265,7 @@ pub fn native_test_view(app: &AppHandle, label: &str) -> view::EditorView {
     editor
 }
 
-#[cfg(all(test, target_os = "macos"))]
-#[allow(dead_code)]
+#[cfg(all(debug_assertions, target_os = "macos"))]
 pub fn native_test_failed_view_cleanup(view: &tauri::Webview) {
     assert_eq!(
         super::embedded::close_on_error::<()>(view, Err("shortcut setup failed".into())),
@@ -290,7 +288,7 @@ pub(crate) fn test_request(
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(any(test, debug_assertions), target_os = "macos"))]
 pub(crate) mod native {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;

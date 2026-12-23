@@ -173,7 +173,7 @@ CARGO_TARGET_DIR="$HOME/.cache/worktreemanager-target" cargo test --locked --man
 
 Manual macOS smoke checks remain necessary for title-bar dragging and subsequent clicks, actual keyboard/focus behavior across task switches, interactive embedded editor/terminal sessions, external GUI editor launches and real notification permission/click flows. The automated WebKit regression does not cover the complete app UI.
 
-### Rust coverage pilot
+### Rust tests and coverage
 
 ```bash
 rustup toolchain install 1.93.1 --profile minimal --component llvm-tools-preview
@@ -182,13 +182,15 @@ python3 -m pip install -r scripts/coverage-requirements.txt
 pnpm run test:coverage:rust
 ```
 
-Runs focused Claude config cleanup, GitHub, editor view, agent chat and menu tests, including the native WebKit menu regression on macOS, and exports LCOV, JSON and timings under `coverage/rust/macos/`. Includes inline test code; excludes dependencies, generated code and build scripts. Branch coverage is not measured.
+Runs every Rust test, including the native WebKit menu regression on macOS, and exports LCOV, JSON and timings under `coverage/rust/macos/` or `coverage/rust/linux/`. Includes inline test code; excludes dependencies, generated code and build scripts. Branch coverage is not measured.
 
 Builds the instrumented test executables once and runs them directly, without a separate uninstrumented baseline. CI caches only the instrumented dependencies, keyed by the compiler flags and pinned coverage tool version.
 
-Requires 100% coverage of new or modified Rust lines recorded in LCOV, using diff-cover against `origin/main` locally or the PR base in CI. Override `COVERAGE_BASE` for another base. Extend the focused test selection when changing other Rust modules. No changed executable lines means the check does not apply.
+Requires 100% coverage of new or modified Rust lines recorded in LCOV, using diff-cover against `origin/main` locally or the PR base in CI. Override `COVERAGE_BASE` for another base. No changed executable lines means the check does not apply.
 
 The gate uses a combined diff from the base to the current working tree, including new source files, so local edits do not shift committed line numbers incorrectly. Raw LLVM reports remain available. The gate's LCOV copy excludes zero-count, single-character compiler regions mapped to standalone Tauri command attributes; executable command bodies remain subject to the 100% requirement.
+
+On Linux this is the only CI job that runs the Rust tests. The required check **Rust (clippy, fmt, test)** passes only when it and **Rust lint (clippy, fmt)** pass.
 
 CI publishes the `rust-coverage-macos` artifact for seven days and fails when the requirement is not met. Disable it by removing the coverage step of the `rust-macos` job from the [CI workflow](.github/workflows/ci.yml).
 

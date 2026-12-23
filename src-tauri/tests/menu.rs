@@ -1,18 +1,5 @@
 #[cfg(target_os = "macos")]
-#[path = "../src/menu.rs"]
-#[allow(dead_code, unused_imports)]
-mod menu;
-
-#[cfg(target_os = "macos")]
-#[path = "../src/commands/mod.rs"]
-#[allow(dead_code, unused_imports)]
-mod commands;
-
-#[cfg(target_os = "macos")]
-#[path = "../src/platform.rs"]
-#[allow(dead_code, unused_imports)]
-mod platform;
-
+use app_lib::native_tests;
 #[cfg(target_os = "macos")]
 use tauri::{
     menu::{Menu, MenuItemKind, PredefinedMenuItem},
@@ -151,7 +138,7 @@ fn assert_non_text_events_have_no_priority(view: &tauri::Webview) {
                 isARepeat: false,
                 keyCode: 55u16
             ];
-            menu::editor::native_test_nontext_event(event);
+            native_tests::native_test_nontext_event(event);
             let mut class = objc2::runtime::ClassBuilder::new(
                 c"WTMNonTextEvent",
                 AnyClass::get(c"NSObject").unwrap(),
@@ -171,7 +158,7 @@ fn assert_non_text_events_have_no_priority(view: &tauri::Webview) {
                     as unsafe extern "C-unwind" fn(*mut AnyObject, objc2::runtime::Sel) -> usize,
             );
             let event: *mut AnyObject = msg_send![class.register(), new];
-            menu::editor::native_test_nontext_event(event);
+            native_tests::native_test_nontext_event(event);
             let _: () = msg_send![event, release];
         });
     })
@@ -236,15 +223,15 @@ fn assert_menu_items_navigate_the_main_view(app: &tauri::App, main: tauri::Webvi
     app.listen_any("editor-navigate", move |event| {
         sink.lock().unwrap().push(event.payload().to_string())
     });
-    menu::forward_menu_action(app.handle(), "shortcut:history-recent:app.history.recent.0");
-    menu::forward_menu_action(app.handle(), "shortcut:unknown:item");
+    native_tests::forward_menu_action(app.handle(), "shortcut:history-recent:app.history.recent.0");
+    native_tests::forward_menu_action(app.handle(), "shortcut:unknown:item");
     assert_eq!(*received.lock().unwrap(), ["\"history-recent\""]);
     main.close().unwrap();
 }
 
 #[cfg(target_os = "macos")]
 fn main() {
-    let mut context = tauri::generate_context!();
+    let mut context = native_tests::context();
     let app_data = std::env::temp_dir().join(format!("wtm-menu-{}", std::process::id()));
     context.config_mut().identifier = app_data.to_string_lossy().into_owned();
     let app = tauri::Builder::default().build(context).unwrap();
@@ -257,7 +244,7 @@ fn main() {
     assert!(expected.contains(&close_text));
     expected.retain(|text| text != &close_text);
 
-    menu::setup(&app).unwrap();
+    native_tests::setup(&app).unwrap();
 
     let menu = app.menu().unwrap();
     assert_eq!(predefined_items(menu.items().unwrap()), expected);
@@ -275,9 +262,9 @@ fn main() {
         {"id": "app.history.back.0", "action": "history-back", "key": "ArrowLeft", "modifiers": ["meta"], "contexts": ["list", "task"], "inText": false},
         {"id": "app.history.forward.0", "action": "history-forward", "key": "ArrowRight", "modifiers": ["meta"], "contexts": ["list", "task"], "inText": false}
     ])).unwrap();
-    menu::set_shortcut_menu(app.handle().clone(), bindings, app.state()).unwrap();
+    native_tests::set_shortcut_menu(app.handle().clone(), bindings, app.state()).unwrap();
     for capturing in [false, true, false] {
-        menu::set_shortcut_capture(app.handle().clone(), capturing, app.state()).unwrap();
+        native_tests::set_shortcut_capture(app.handle().clone(), capturing, app.state()).unwrap();
         let menu = app.menu().unwrap();
         let items = menu.items().unwrap();
         let tasks = items.last().unwrap().as_submenu().unwrap();
@@ -302,7 +289,8 @@ fn main() {
             assert_eq!(predefined_items(items), expected);
         }
     }
-    menu::set_shortcut_context(app.handle().clone(), "list".into(), true, app.state()).unwrap();
+    native_tests::set_shortcut_context(app.handle().clone(), "list".into(), true, app.state())
+        .unwrap();
     let menu = app.menu().unwrap();
     let items = menu.items().unwrap();
     let tasks = items.last().unwrap().as_submenu().unwrap();
@@ -331,7 +319,7 @@ fn main() {
             .unwrap()
     };
     let main = create_view("shortcut-main");
-    let created_editor = commands::code_server::native_test_view(app.handle(), "shortcut-editor");
+    let created_editor = native_tests::native_test_view(app.handle(), "shortcut-editor");
     let editor = created_editor.view.webview.clone();
     editor.show().unwrap();
     editor.set_focus().unwrap();
@@ -350,7 +338,8 @@ fn main() {
     wait_title(&editor, "ready");
     editor.eval("document.addEventListener('keydown', (event) => { event.preventDefault(); document.title = 'key:' + event.key; }); document.title = 'listening';").unwrap();
     wait_title(&editor, "listening");
-    menu::set_shortcut_context(app.handle().clone(), "task".into(), false, app.state()).unwrap();
+    native_tests::set_shortcut_context(app.handle().clone(), "task".into(), false, app.state())
+        .unwrap();
     assert_key_routing(&main, "z", 1 << 20, 6, false);
     assert_key_routing(&editor, "k", 1 << 20, 40, false);
     for (key, key_code) in [("c", 8), ("v", 9), ("x", 7)] {
@@ -371,16 +360,16 @@ fn main() {
     let rebound = serde_json::from_value(serde_json::json!([
         {"id": "app.search.0", "action": "search", "key": "y", "modifiers": ["meta"], "contexts": ["task"], "inText": true}
     ])).unwrap();
-    menu::set_shortcut_menu(app.handle().clone(), rebound, app.state()).unwrap();
+    native_tests::set_shortcut_menu(app.handle().clone(), rebound, app.state()).unwrap();
     assert_key_routing(&editor, "y", 1 << 20, 16, false);
     assert_key_routing(&editor, "k", 1 << 20, 40, true);
     wait_title(&editor, "key:k");
-    menu::set_shortcut_capture(app.handle().clone(), true, app.state()).unwrap();
+    native_tests::set_shortcut_capture(app.handle().clone(), true, app.state()).unwrap();
     assert_key_routing(&editor, "y", 1 << 20, 16, true);
     wait_title(&editor, "key:y");
-    menu::set_shortcut_capture(app.handle().clone(), false, app.state()).unwrap();
+    native_tests::set_shortcut_capture(app.handle().clone(), false, app.state()).unwrap();
     assert_key_routing(&editor, "y", 1 << 20, 16, false);
-    menu::set_shortcut_menu(app.handle().clone(), vec![], app.state()).unwrap();
+    native_tests::set_shortcut_menu(app.handle().clone(), vec![], app.state()).unwrap();
     assert_key_routing(&editor, "y", 1 << 20, 16, true);
     main.set_focus().unwrap();
     assert_key_routing(&editor, "z", 1 << 20, 6, false);
@@ -393,8 +382,8 @@ fn main() {
     assert_detached_editor_does_not_handle_keys(&editor);
     drop(created_editor);
     assert_key_routing(&editor, "z", 1 << 20, 6, false);
-    commands::code_server::native_test_failed_view_cleanup(&editor);
-    commands::embedded::native_test_lifecycle(app.handle());
+    native_tests::native_test_failed_view_cleanup(&editor);
+    native_tests::native_test_lifecycle(app.handle());
     assert_menu_items_navigate_the_main_view(&app, create_view("main"));
     main.close().unwrap();
     window.close().unwrap();
