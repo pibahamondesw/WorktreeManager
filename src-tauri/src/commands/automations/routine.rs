@@ -44,10 +44,10 @@ use super::pipeline::{
     drive, Execution, ItemMachine, Pipeline, RunLog, StepExecutor, StepReport, StepRequest,
 };
 use super::publish::{
-    opened_chats, published_values, pushed_commits, upserted_marker, CliForge, Forge, PublishScope,
-    Publisher,
+    opened_chats, published_values, pushed_commits, upserted_marker, Forge, PublishScope, Publisher,
 };
 use super::scheduler::{is_active, record_failure, Executor, RunRequest};
+use super::selector::github::GithubPullRequests;
 use super::selector::sources::ItemSources;
 use super::selector::OpenPullRequests;
 use super::store::events::{
@@ -329,7 +329,7 @@ impl RoutineExecutor {
             sessions,
             forge,
             bridge,
-            pull_requests: Arc::new(CliForge::default()),
+            pull_requests: Arc::new(GithubPullRequests::new(Arc::new(CliWatchForge::default()))),
             item_sources: ItemSources::default(),
             lease_pools: Arc::new(NoLeasePools),
             quotas: Arc::default(),
