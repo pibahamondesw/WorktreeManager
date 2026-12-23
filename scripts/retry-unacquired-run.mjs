@@ -9,6 +9,8 @@ import { execFileSync } from "node:child_process";
 
 const MAX_ATTEMPTS = 3;
 const PASSING = new Set(["success", "skipped", "neutral"]);
+// It fails whenever a job it waits for does, so those jobs tell why.
+const REQUIRED_CHECK = "Rust (clippy, fmt, test)";
 const NOT_ACQUIRED = /^The job was not acquired by Runner/;
 
 const { GITHUB_REPOSITORY: repository, RUN_ID: runId } = process.env;
@@ -46,7 +48,9 @@ function reasonNotToRetry(run) {
   if (run.conclusion !== "failure") return `it ended as ${run.conclusion}`;
   if (run.run_attempt >= MAX_ATTEMPTS) return `it already ran ${run.run_attempt} times`;
   const { jobs } = get(`actions/runs/${run.id}/jobs`, { per_page: 100 });
-  const unsuccessful = jobs.filter((job) => !PASSING.has(job.conclusion));
+  const unsuccessful = jobs.filter(
+    (job) => !PASSING.has(job.conclusion) && job.name !== REQUIRED_CHECK
+  );
   const failed = unsuccessful.find((job) => !lackedRunner(job));
   if (failed) return `"${failed.name}" did not fail for lack of a runner`;
   if (unsuccessful.length === 0) return "none of its jobs failed";
