@@ -61,8 +61,8 @@ if (args.includes("--version")) {
   if (process.env.BUILD_EXIT) process.exit(Number(process.env.BUILD_EXIT));
   console.log("non-JSON compiler output");
   for (const [name, kind, test] of [
-    ["app_lib", ["rlib", "cdylib", "staticlib"], false],
-    ["app_lib", ["rlib", "cdylib", "staticlib"], true],
+    ["app_lib", ["rlib"], false],
+    ["app_lib", ["rlib"], true],
     ["worktree-manager", ["bin"], false],
     ["menu", ["test"], false],
   ]) {
