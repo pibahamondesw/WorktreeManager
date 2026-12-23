@@ -1,0 +1,16 @@
+name: Label probe
+on:
+  pull_request:
+    types: [opened]
+permissions: {}
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: gh api --method POST "repos/$REPO/issues/$PR/labels" -f "labels[]=run-ci"
