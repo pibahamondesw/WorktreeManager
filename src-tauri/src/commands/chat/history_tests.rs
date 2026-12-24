@@ -1,3 +1,4 @@
+use crate::test_support::write_executable;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
@@ -127,8 +128,7 @@ impl Fixture {
             .map(|folder| canonical(folder))
             .collect();
         let agent = repositories.dir.join("agent with spaces.py");
-        fs::write(&agent, AGENT).unwrap();
-        fs::set_permissions(&agent, fs::Permissions::from_mode(0o700)).unwrap();
+        write_executable(&agent, AGENT);
         fs::write(repositories.dir.join("control.json"), "{}").unwrap();
         let home = repositories.dir.join("agent-state");
         let transcripts = home.join(".claude/projects/fixture");
@@ -1538,12 +1538,10 @@ fn agents_that_sign_in_from_their_own_cli_refuse_to_sign_in() {
 fn signing_in_sends_the_page_where_the_user_finishes() {
     let fixture = Fixture::new();
     let grok = fixture.repositories.dir.join("grok");
-    fs::write(
+    write_executable(
         &grok,
         "#!/bin/sh\necho '  https://example.test/login' >&2\n",
-    )
-    .unwrap();
-    fs::set_permissions(&grok, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     assert_eq!(
         fixture.sign_in("grok"),
         (Ok(()), vec!["https://example.test/login".to_string()])
@@ -3043,8 +3041,7 @@ fn opencode_after_a_live_message() -> OpenCodeRewind {
         "#!/bin/sh\nexec /usr/bin/python3 -u '{}' \"$@\"\n",
         dir.join("fake_opencode.py").display()
     );
-    fs::write(dir.join("opencode"), script).unwrap();
-    fs::set_permissions(dir.join("opencode"), fs::Permissions::from_mode(0o700)).unwrap();
+    write_executable(&dir.join("opencode"), &script);
     fs::write(
         dir.join("agent.jsonl"),
         jsonl(&[

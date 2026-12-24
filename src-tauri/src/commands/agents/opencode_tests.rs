@@ -1,6 +1,6 @@
+use crate::test_support::write_executable;
 use std::collections::HashMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::mpsc::Receiver;
@@ -36,7 +36,7 @@ impl Fake {
             "#!/bin/sh\nexec /usr/bin/python3 -u '{}' \"$@\"\n",
             dir.join("fake_opencode.py").display()
         );
-        executable(&dir.join("opencode"), &script);
+        write_executable(&dir.join("opencode"), &script);
         Self { dir }
     }
 
@@ -65,11 +65,6 @@ impl Drop for Fake {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
     }
-}
-
-fn executable(path: &Path, contents: &str) {
-    fs::write(path, contents).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 fn chat_request(cwd: &str, extra_dirs: Vec<String>) -> ChatRequest {
@@ -281,7 +276,7 @@ fn sessions_fail_when_the_server_cannot_answer() {
 #[test]
 fn sessions_fail_when_the_server_does_not_start() {
     let fake = Fake::new("sessions-down", "1.18.31");
-    executable(
+    write_executable(
         &fake.dir.join("opencode"),
         "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.18.31; else exit 1; fi\n",
     );

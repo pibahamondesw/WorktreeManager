@@ -1,4 +1,4 @@
-use std::os::unix::fs::PermissionsExt;
+use crate::test_support::write_executable;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -32,8 +32,7 @@ impl Harness {
         let scripts = self.folder().join("scripts");
         fs::create_dir_all(&scripts).unwrap();
         let script = scripts.join("select.sh");
-        fs::write(&script, format!("#!/bin/sh\n{body}")).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&script, &format!("#!/bin/sh\n{body}"));
     }
 
     fn selector_input(&self) -> Value {
@@ -758,8 +757,7 @@ fn a_tracked_item_classifies_its_issue_with_its_data() {
 fn a_published_push_runs_with_the_lease_environment_the_item_keeps() {
     let (remote, worktree) = pushable();
     let hook = worktree.0.join(".git/hooks/pre-push");
-    fs::write(&hook, "#!/bin/sh\necho \"${SLOT:-none}\" > .git/hook-env\n").unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&hook, "#!/bin/sh\necho \"${SLOT:-none}\" > .git/hook-env\n");
     let steps = r#"pools: { test_slot: { values: [13, 14], hold: item } }
 authorization: { allow: [push] }
 steps:

@@ -211,8 +211,8 @@ impl ChatRegistry {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::write_executable;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::sync::Arc;
 
@@ -247,8 +247,7 @@ mod tests {
             fs::create_dir_all(dir.join("worktree")).unwrap();
             let dir = fs::canonicalize(&dir).unwrap();
             let program = dir.join("claude");
-            fs::write(&program, SILENT_CLAUDE).unwrap();
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            write_executable(&program, SILENT_CLAUDE);
             let program = program.to_string_lossy().into_owned();
             remember_availability(&program, true);
             let agents =

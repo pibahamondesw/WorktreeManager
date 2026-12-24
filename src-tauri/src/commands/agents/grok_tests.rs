@@ -1,5 +1,5 @@
+use crate::test_support::write_executable;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::*;
@@ -31,8 +31,7 @@ impl Fake {
             dir.join("fake_grok.py").display()
         );
         let program = dir.join("grok");
-        fs::write(&program, script).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&program, &script);
         Self { dir }
     }
 

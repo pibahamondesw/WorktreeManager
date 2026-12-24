@@ -15,6 +15,8 @@ mod menu;
 #[doc(hidden)]
 pub mod native_tests;
 mod platform;
+#[cfg(test)]
+mod test_support;
 
 fn context() -> tauri::Context {
     tauri::generate_context!()

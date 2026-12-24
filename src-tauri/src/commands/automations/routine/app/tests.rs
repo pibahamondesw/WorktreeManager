@@ -1,6 +1,6 @@
+use crate::test_support::write_executable;
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
@@ -44,8 +44,7 @@ impl Scratch {
 
     fn fake_claude(&self) -> String {
         let script = self.0.join("claude");
-        fs::write(&script, FAKE_CLAUDE).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&script, FAKE_CLAUDE);
         let program = script.to_string_lossy().into_owned();
         remember_availability(&program, true);
         program

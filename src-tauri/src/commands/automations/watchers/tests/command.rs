@@ -5,6 +5,7 @@ use super::super::command::{parse_report, CommandWatcher, Status};
 use super::super::script::{parse_head, Head, Script, Scripts, ShellScripts};
 use super::*;
 use crate::commands::automations::wait::{WatchScripts, Watcher};
+use crate::test_support::write_executable;
 
 const MINUTE_MS: u64 = 60_000;
 
@@ -494,7 +495,7 @@ fn the_shell_runs_the_script_and_reads_the_worktree_head() {
     );
 
     let check = dir.0.join("check.sh");
-    executable(
+    write_executable(
         &check,
         "#!/bin/sh\necho \"checking $1\" >&2\nprintf '{\"status\":\"%s\",\"findings\":\"%s\"}' \"$1\" \"$WTM_HEAD\"\n[ \"$1\" = success ] || exit 3\n",
     );
@@ -516,7 +517,7 @@ fn the_shell_runs_the_script_and_reads_the_worktree_head() {
     );
 
     let killed = dir.0.join("killed.sh");
-    executable(&killed, "#!/bin/sh\nkill -9 $$\n");
+    write_executable(&killed, "#!/bin/sh\nkill -9 $$\n");
     assert_eq!(
         ShellScripts.run(&Script {
             argv: vec![killed.to_string_lossy().into_owned()],
@@ -526,7 +527,7 @@ fn the_shell_runs_the_script_and_reads_the_worktree_head() {
     );
 
     let slow = dir.0.join("slow.sh");
-    executable(&slow, "#!/bin/sh\nsleep 30\n");
+    write_executable(&slow, "#!/bin/sh\nsleep 30\n");
     let timed_out = ShellScripts.run(&Script {
         argv: vec![slow.to_string_lossy().into_owned()],
         timeout: Duration::from_secs(1),
