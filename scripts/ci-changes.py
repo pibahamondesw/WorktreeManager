@@ -24,7 +24,7 @@ RUST = (
     "deny.toml",
     # A Rust test validates the examples of the spec.
     "docs/automations.md",
-    ".github/actions/tauri-system-deps/*",
+    ".github/actions/rust-linux-setup/*",
     "scripts/apt-install.sh",
     "scripts/rust-coverage.sh",
     "scripts/rust-coverage-report.py",
