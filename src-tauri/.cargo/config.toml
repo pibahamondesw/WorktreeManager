@@ -1,2 +1,2 @@
 [target.'cfg(target_os = "macos")']
-runner = ["sh", "../scripts/run-dev.sh"]
+runner = ["../scripts/run-dev.sh"]

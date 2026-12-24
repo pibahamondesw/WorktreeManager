@@ -3,14 +3,14 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-pub(crate) struct UserFile<'a> {
+pub struct UserFile<'a> {
     path: &'a Path,
     unchanged_from: Option<&'a [u8]>,
     private: bool,
 }
 
 impl<'a> UserFile<'a> {
-    pub(crate) fn new(path: &'a Path) -> Self {
+    pub fn new(path: &'a Path) -> Self {
         Self {
             path,
             unchanged_from: None,
@@ -20,20 +20,20 @@ impl<'a> UserFile<'a> {
 
     /// Refuse to replace the file when it no longer matches what the caller read.
     /// A missing file reads as empty.
-    pub(crate) fn unchanged_from(mut self, original: &'a (impl AsRef<[u8]> + ?Sized)) -> Self {
+    pub fn unchanged_from(mut self, original: &'a (impl AsRef<[u8]> + ?Sized)) -> Self {
         self.unchanged_from = Some(original.as_ref());
         self
     }
 
     /// Create a missing file readable only by the user.
-    pub(crate) fn private(mut self) -> Self {
+    pub fn private(mut self) -> Self {
         self.private = true;
         self
     }
 
     /// Follows symlinks and keeps the existing permissions; a reader sees either the old or
     /// the new contents, never a partial write.
-    pub(crate) fn replace(self, contents: impl AsRef<[u8]>) -> Result<(), String> {
+    pub fn replace(self, contents: impl AsRef<[u8]>) -> Result<(), String> {
         let target = resolve_target(self.path)?;
         let temporary = temporary_sibling(&target)?;
         let mut file = crate::platform::create_mode(

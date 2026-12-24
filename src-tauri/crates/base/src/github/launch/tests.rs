@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::*;
-use crate::commands::profile_environment::{dump_launch, read_variables};
+use crate::profile_environment::{dump_launch, read_variables};
 
 const GH: &str = "wtm-fake-gh";
 
@@ -156,4 +156,12 @@ fn other_failures_are_not_retried_so_writes_never_repeat() {
     let error = call(&environments, &launch).unwrap_err();
     assert_eq!(error.failure, GithubFailure::Other);
     assert_eq!((home.count("reads"), home.count("calls")), (1, 1));
+}
+
+#[test]
+fn a_launch_runs_in_the_environment_read_once_for_the_process() {
+    let result = run_gh_launch(&LoginShell::program("/usr/bin/true", ["api"]), |command| {
+        Ok(command.status().unwrap().success())
+    });
+    assert!(matches!(result, Ok(true)));
 }

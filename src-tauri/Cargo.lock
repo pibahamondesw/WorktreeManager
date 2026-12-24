@@ -6699,8 +6699,6 @@ dependencies = [
  "md5",
  "objc2",
  "objc2-foundation",
- "portable-pty",
- "regex",
  "reqwest",
  "rustls",
  "rustls-platform-verifier",
@@ -6723,10 +6721,10 @@ dependencies = [
  "tokio",
  "toml 0.9.12+spec-1.1.0",
  "tungstenite",
- "uds_windows",
  "uuid",
  "windows",
  "windows-sys 0.61.2",
+ "wtm-base",
 ]
 
 [[package]]
@@ -6778,6 +6776,21 @@ dependencies = [
  "windows-core 0.61.2",
  "windows-version",
  "x11-dl",
+]
+
+[[package]]
+name = "wtm-base"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "log",
+ "portable-pty",
+ "regex",
+ "serde",
+ "serde_json",
+ "uds_windows",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -410,7 +410,7 @@ jobs:
         run: semgrep --test --metrics=off --config .semgrep/rules .semgrep/tests
 
       - name: Scan
-        run: semgrep scan --metrics=off --config .semgrep/rules --error src src-tauri/src
+        run: semgrep scan --metrics=off --config .semgrep/rules --error src src-tauri/src src-tauri/crates
 
   workflow-lint:
     name: actionlint

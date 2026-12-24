@@ -53,19 +53,26 @@ with open(sys.argv[1]) as messages:
         if message["profile"]["test"] or target["kind"] == ["test"]:
             executables[target["name"]] = message["executable"]
 
-if "app_lib" not in executables:
-    sys.exit("Expected the app_lib unit test executable")
+missing = {"app_lib", "wtm_base"} - executables.keys()
+if missing:
+    sys.exit(f"Expected the unit test executables of {', '.join(sorted(missing))}")
 
 statuses = [subprocess.run([executable], cwd="src-tauri").returncode for executable in executables.values()]
 sys.exit(next((status if status > 0 else 1 for status in statuses if status), 0))
 PY
 ) || test_status=$?
 
-rustup run "$toolchain" cargo llvm-cov report --manifest-path src-tauri/Cargo.toml \
+rustup run "$toolchain" cargo llvm-cov report --workspace --manifest-path src-tauri/Cargo.toml \
   --lcov --output-path "$report_dir/lcov.info"
-rustup run "$toolchain" cargo llvm-cov report --manifest-path src-tauri/Cargo.toml \
+for crate in src-tauri/crates/*/; do
+  if ! grep -q "^SF:.*$crate" "$report_dir/lcov.info"; then
+    echo "The coverage report does not include $crate" >&2
+    exit 1
+  fi
+done
+rustup run "$toolchain" cargo llvm-cov report --workspace --manifest-path src-tauri/Cargo.toml \
   --json --summary-only --output-path "$report_dir/summary.json"
-rustup run "$toolchain" cargo llvm-cov report --manifest-path src-tauri/Cargo.toml \
+rustup run "$toolchain" cargo llvm-cov report --workspace --manifest-path src-tauri/Cargo.toml \
   --json --output-path "$report_dir/raw.json"
 python3 scripts/rust-coverage-report.py "$report_dir" "${COVERAGE_BASE:-origin/main}"
 
@@ -84,7 +91,7 @@ fi
 coverage_status=0
 diff-cover "$report_dir/diff-lcov.info" --compare-branch="${COVERAGE_BASE:-origin/main}" \
   --diff-file="$report_dir/changes.diff" \
-  --include 'src-tauri/src/**' --exclude "$@" --fail-under=100 \
+  --include 'src-tauri/src/**' 'src-tauri/crates/**' --exclude "$@" --fail-under=100 \
   --format "json:$report_dir/diff-coverage.json" || coverage_status=$?
 
 if [ "$coverage_status" -ne 0 ] && [ "${GITHUB_ACTIONS:-}" = true ]; then

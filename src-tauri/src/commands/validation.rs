@@ -1,74 +1,10 @@
-use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub use wtm_base::validation::{is_valid_branch_name, resolve_file, resolve_markdown_file};
+
 use super::git::{git_command, git_worktree_list};
-
-fn file_candidates(
-    folders: &[String],
-    base: Option<&str>,
-    path: &str,
-    home: Option<&Path>,
-) -> Vec<PathBuf> {
-    if let Some(rest) = path.strip_prefix("~/") {
-        return home.map(|home| home.join(rest)).into_iter().collect();
-    }
-    let path = Path::new(path);
-    if path.is_absolute() {
-        return vec![path.to_path_buf()];
-    }
-    base.into_iter()
-        .chain(folders.iter().map(String::as_str))
-        .map(|folder| Path::new(folder).join(path))
-        .collect()
-}
-
-fn is_missing(error: &std::io::Error) -> bool {
-    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
-}
-
-/// Absolute and `~/` paths resolve anywhere; relative paths try the base, then each folder.
-pub(crate) fn resolve_file(
-    folders: &[String],
-    base: Option<&str>,
-    path: &str,
-    home: Option<&Path>,
-) -> Result<PathBuf, String> {
-    let mut failure = format!("File not found: {path}");
-    for candidate in file_candidates(folders, base, path, home) {
-        match candidate.canonicalize() {
-            Ok(real) if real.is_file() => return Ok(real),
-            Err(error) if !is_missing(&error) => failure = format!("Cannot read {path}: {error}"),
-            _ => {}
-        }
-    }
-    Err(failure)
-}
-
-pub(crate) fn is_markdown_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            ["md", "markdown", "mdx"].contains(&extension.to_ascii_lowercase().as_str())
-        })
-}
-
-pub(crate) fn resolve_markdown_file(
-    folders: &[String],
-    base: Option<&str>,
-    path: &str,
-    home: Option<&Path>,
-) -> Result<PathBuf, String> {
-    if !is_markdown_path(Path::new(path)) {
-        return Err(format!("Not a Markdown file: {path}"));
-    }
-    let found = resolve_file(folders, base, path, home)?;
-    if !is_markdown_path(&found) {
-        return Err(format!("Not a Markdown file: {path}"));
-    }
-    Ok(found)
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -190,18 +126,6 @@ fn validate_ownership(
         }
     }
     Ok(())
-}
-
-/// Whether git accepts `name` as a new branch, as `git check-ref-format --branch` does.
-pub(crate) fn is_valid_branch_name(name: &str) -> Result<bool, String> {
-    if name.starts_with('-') || name.starts_with('/') {
-        return Ok(false);
-    }
-    let output = git_command()
-        .args(["check-ref-format", "--branch", name])
-        .output()
-        .map_err(|_| "Cannot validate branch")?;
-    Ok(output.status.success())
 }
 
 fn validate_members(members: &[Member], base_paths: &[String]) -> Result<(), String> {

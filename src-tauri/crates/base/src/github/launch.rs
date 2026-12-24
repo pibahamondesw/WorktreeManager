@@ -4,12 +4,12 @@
 use std::process::Command;
 
 use super::{GithubError, GithubFailure};
-use crate::commands::login_shell::LoginShell;
-use crate::commands::profile_environment::{profile_environments, ProfileEnvironments};
+use crate::login_shell::LoginShell;
+use crate::profile_environment::{profile_environments, ProfileEnvironments};
 
 /// `run` starts the prepared command and reads its result. A `gh` that is missing or signed out
 /// may only need a newer environment, so the environment is read again and the call retried once.
-pub(crate) fn run_gh_launch<T>(
+pub fn run_gh_launch<T>(
     launch: &LoginShell,
     run: impl Fn(&mut Command) -> Result<T, GithubError>,
 ) -> Result<T, GithubError> {

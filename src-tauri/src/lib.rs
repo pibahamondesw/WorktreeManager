@@ -3,6 +3,9 @@ use tauri::Manager;
 use std::sync::Arc;
 
 use commands::automations::actions::{circleci, slack, tokens};
+use wtm_base::platform;
+#[cfg(test)]
+use wtm_base::test_support;
 
 pub mod cli;
 mod cli_bridge;
@@ -14,9 +17,6 @@ mod logging;
 mod menu;
 #[doc(hidden)]
 pub mod native_tests;
-mod platform;
-#[cfg(test)]
-mod test_support;
 
 fn context() -> tauri::Context {
     tauri::generate_context!()

@@ -1,6 +1,5 @@
 pub mod agent_alerts;
 pub mod agent_notifications;
-pub mod agent_session;
 pub mod agent_usage;
 pub mod agents;
 pub mod automation_chat;
@@ -24,20 +23,17 @@ mod git_index;
 pub mod git_watch;
 pub mod github;
 pub mod keychain;
-pub mod login_shell;
 pub mod notes;
-pub mod process;
-pub mod profile_environment;
-pub mod redact;
 pub mod resources;
 pub mod scripts;
 pub mod shell_env;
 pub mod terminal;
 pub mod tool_updates;
-pub mod user_file;
 pub mod vault;
 pub mod vault_agents;
 pub mod workspace;
 pub mod worktree_cleanup;
 
 pub mod validation;
+
+pub use wtm_base::{agent_session, login_shell, process, profile_environment, redact, user_file};

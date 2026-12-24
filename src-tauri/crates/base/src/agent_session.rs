@@ -6,7 +6,7 @@ use serde_json::Value;
 
 /// How a turn sent to a headless session ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum TurnEnd {
+pub enum TurnEnd {
     /// The agent finished its turn; `reply` is its last top-level message. A turn someone stopped
     /// counts as an `error`; one a steer cut is not finished, since the steer continues it.
     Completed {
@@ -24,7 +24,7 @@ pub(crate) enum TurnEnd {
 /// A tool request an unattended session settled without anyone: denied by its rules, or resolved
 /// with its default because no one answered in time.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct SettledRequest {
+pub struct SettledRequest {
     /// The agent's id for the request: its tool use, or the pending request.
     pub id: String,
     pub tool: String,
@@ -43,7 +43,7 @@ pub struct AutomationItem {
 }
 
 /// The first non-blank line of `text`, cut to `limit` characters.
-pub(crate) fn truncate_to(text: &str, limit: usize) -> String {
+pub fn truncate_to(text: &str, limit: usize) -> String {
     let line = text
         .lines()
         .find(|l| !l.trim().is_empty())
@@ -54,4 +54,16 @@ pub(crate) fn truncate_to(text: &str, limit: usize) -> String {
     }
     let cut: String = line.chars().take(limit).collect();
     format!("{cut}…")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::truncate_to;
+
+    #[test]
+    fn keeps_the_first_line_with_text_and_marks_what_it_cuts() {
+        assert_eq!(truncate_to("\n  short  \nnext", 5), "short");
+        assert_eq!(truncate_to("ñandú corre", 5), "ñandú…");
+        assert_eq!(truncate_to(" \n", 5), "");
+    }
 }

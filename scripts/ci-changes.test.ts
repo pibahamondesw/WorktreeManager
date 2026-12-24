@@ -87,6 +87,7 @@ describe("CI areas of a PR", () => {
     ["JavaScript dependencies", ["pnpm-lock.yaml"], ["frontend"]],
     ["an unknown configuration file", ["new.config.js"], ["frontend"]],
     ["cross-platform Rust", ["src-tauri/src/git.rs"], ["rust", "windows", "sast"]],
+    ["a workspace crate", ["src-tauri/crates/base/src/git.rs"], ["rust", "windows", "sast"]],
     [
       "Rust read by frontend tests",
       ["src-tauri/src/commands/code_server/trust.js"],

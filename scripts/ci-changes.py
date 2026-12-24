@@ -35,7 +35,7 @@ RUST = (
     CI_WORKFLOW,
 )
 WINDOWS = ("src-tauri/*", "src/platform.ts", "src/platform.test.ts", "src/*.windows.*", CI_WORKFLOW)
-SAST = ("src/*", "src-tauri/src/*", ".semgrep/*", CI_WORKFLOW)
+SAST = ("src/*", "src-tauri/src/*", "src-tauri/crates/*", ".semgrep/*", CI_WORKFLOW)
 WORKFLOW_SECURITY = (".github/workflows/*", ".github/actions/*", ".zizmor/*")
 WORKFLOW_LINT = (
     ".github/workflows/*",
@@ -46,6 +46,7 @@ WORKFLOW_LINT = (
 )
 RELEASE_BUILD = (
     "src-tauri/Cargo.toml",
+    "src-tauri/crates/*/Cargo.toml",
     "src-tauri/Cargo.lock",
     ".github/workflows/release.yml",
     ".github/workflows/release-cache.yml",

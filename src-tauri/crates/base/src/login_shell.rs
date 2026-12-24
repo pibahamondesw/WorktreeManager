@@ -11,12 +11,12 @@ use std::process::{Command, Output};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::git::GIT_ENV_SCRUB;
-use super::profile_environment::ProfileEnvironment;
+use crate::git::GIT_ENV_SCRUB;
+use crate::profile_environment::ProfileEnvironment;
 
 /// How long a missing program or a profile environment that let a call fail is trusted before
 /// it is looked up again. The Doctor refresh looks again right away.
-pub(crate) const RECHECK_AFTER: Duration = Duration::from_secs(120);
+pub const RECHECK_AFTER: Duration = Duration::from_secs(120);
 
 #[cfg(unix)]
 const SCRIPT_NAME: &str = "zsh";
@@ -79,8 +79,10 @@ fn default_terminal_dir() -> String {
 }
 
 /// Tests never source the profiles of the machine they run on, which are slow and change results.
-pub(crate) fn test_home() -> [Option<(&'static str, &'static str)>; 2] {
-    ["HOME", "ZDOTDIR"].map(|variable| cfg!(test).then_some((variable, "/nonexistent")))
+pub fn test_home() -> [Option<(&'static str, &'static str)>; 2] {
+    ["HOME", "ZDOTDIR"].map(|variable| {
+        cfg!(any(test, feature = "test-support")).then_some((variable, "/nonexistent"))
+    })
 }
 
 /// The profiles the launcher sources run in the script's own scope, where they may reset its
@@ -91,7 +93,7 @@ set -- "${wtm_launch_arguments[@]}"; unset wtm_launch_arguments wtm_launch_dir"#
 
 const RUN_PROGRAM: &str = r#"exec "$@""#;
 
-pub(crate) const SHIM_DIR_ENV: &str = "WTM_SHIM_DIR";
+pub const SHIM_DIR_ENV: &str = "WTM_SHIM_DIR";
 const PREFER_SHIMS: &str = r#"[ -z "$WTM_SHIM_DIR" ] || ! command -v doppler >/dev/null 2>&1 || PATH="$WTM_SHIM_DIR:$PATH""#;
 
 /// A launch for the embedded PTY.
@@ -104,7 +106,7 @@ pub struct LaunchSpec {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct LoginShell {
+pub struct LoginShell {
     script: String,
     arguments: Vec<String>,
     cwd: Option<PathBuf>,
@@ -307,7 +309,7 @@ fn remembered(program: &str) -> Option<Availability> {
         .copied()
 }
 
-pub(crate) fn remember_availability(program: &str, found: bool) {
+pub fn remember_availability(program: &str, found: bool) {
     let availability = if found {
         Availability::Found
     } else {
@@ -518,7 +520,7 @@ mod tests {
     }
 
     fn environment(variables: &str) -> std::sync::Arc<ProfileEnvironment> {
-        let environments = crate::commands::profile_environment::ProfileEnvironments::new(
+        let environments = crate::profile_environment::ProfileEnvironments::new(
             Box::new({
                 let variables = variables.to_string();
                 move || {
