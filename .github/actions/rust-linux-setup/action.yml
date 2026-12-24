@@ -1,0 +1,65 @@
+name: Set up Rust on Linux
+description: >-
+  Installs the packages Tauri needs and the pinned Rust toolchain, reusing the
+  files a previous install left when the runner image and both lists are the same.
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve packages and cache key
+      id: setup
+      shell: bash
+      run: |
+        packages="libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev libssl-dev python3-venv build-essential zsh"
+        {
+          echo "packages=$packages"
+          echo "key=rust-linux-${ImageOS:-unknown}-${ImageVersion:-unknown}-${RUNNER_ARCH}-${ACTION_HASH}"
+        } >> "$GITHUB_OUTPUT"
+      env:
+        ACTION_HASH: ${{ hashFiles('.github/actions/rust-linux-setup/action.yml') }}
+
+    - name: Restore installed files
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/rust-linux.tar.zst
+        key: ${{ steps.setup.outputs.key }}
+
+    - name: Extract installed files
+      if: steps.restore.outputs.cache-hit == 'true'
+      shell: bash
+      run: sudo tar -C / --zstd -xf "$RUNNER_TEMP/rust-linux.tar.zst"
+
+    - name: Install packages
+      if: steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        PACKAGES: ${{ steps.setup.outputs.packages }}
+      run: |
+        touch "$RUNNER_TEMP/before-install"
+        # shellcheck disable=SC2086
+        scripts/apt-install.sh $PACKAGES
+
+    # After a restore it finds the toolchain in place and only selects it.
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      with:
+        toolchain: 1.93.1
+        components: clippy, rustfmt, llvm-tools-preview
+
+    # PRs reuse main's cache instead of saving ~350 MB each.
+    - name: Archive installed files
+      if: steps.restore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      shell: bash
+      run: |
+        {
+          sudo find /etc /usr /var/lib/dpkg -xdev -cnewer "$RUNNER_TEMP/before-install" -print0
+          find "$(rustc --print sysroot)" "$HOME/.rustup/update-hashes" -print0
+        } | sudo tar -C / --null --no-recursion -T - --zstd -cf "$RUNNER_TEMP/rust-linux.tar.zst"
+
+    - name: Save installed files
+      if: steps.restore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/rust-linux.tar.zst
+        key: ${{ steps.setup.outputs.key }}
