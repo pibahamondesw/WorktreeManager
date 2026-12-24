@@ -53,7 +53,7 @@ with open(sys.argv[1]) as messages:
         if message["profile"]["test"] or target["kind"] == ["test"]:
             executables[target["name"]] = message["executable"]
 
-missing = {"app_lib", "wtm_base"} - executables.keys()
+missing = {"app_lib", "wtm_automations", "wtm_base"} - executables.keys()
 if missing:
     sys.exit(f"Expected the unit test executables of {', '.join(sorted(missing))}")
 

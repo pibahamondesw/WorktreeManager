@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import automationFields from "../../src-tauri/src/commands/automations/definition/fields.rs?raw";
+import automationFields from "../../src-tauri/crates/automations/src/definition/fields.rs?raw";
 import {
   AUTOMATION_VARIABLES,
   TASK_VARIABLES,

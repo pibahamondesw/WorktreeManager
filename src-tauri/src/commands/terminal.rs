@@ -10,7 +10,6 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
-pub use wtm_base::pty::{run_headless, HeadlessExit};
 use wtm_base::pty::{spawn_script, EventSink, TermEvent, TermStatus, TerminalSession};
 
 use super::agent_alerts;

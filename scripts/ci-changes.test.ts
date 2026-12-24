@@ -93,6 +93,11 @@ describe("CI areas of a PR", () => {
       ["src-tauri/src/commands/code_server/trust.js"],
       ["frontend", "rust", "windows", "sast"],
     ],
+    [
+      "a workspace crate read by frontend tests",
+      ["src-tauri/crates/automations/src/definition/fields.rs"],
+      ["frontend", "rust", "windows", "sast"],
+    ],
     ["platform code", ["src/platform.ts"], ["frontend", "windows", "sast"]],
     ["a file embedded in the app", ["vault-kit/README.md"], ["rust"]],
     ["the spec a Rust test validates", ["docs/automations.md"], ["rust"]],
