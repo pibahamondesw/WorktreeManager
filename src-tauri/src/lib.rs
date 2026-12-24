@@ -20,7 +20,6 @@ fn context() -> tauri::Context {
     tauri::generate_context!()
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::default().build())
@@ -67,7 +66,6 @@ pub fn run() {
                 log::warn!("Automations are off for this session: {error}");
             }
             menu::setup(app)?;
-            #[cfg(desktop)]
             app.handle()
                 .plugin(tauri_plugin_updater::Builder::new().build())?;
             Ok(())
