@@ -8,7 +8,7 @@ use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 use tauri::{App, Manager};
 
 use super::*;
-use crate::commands::agents::Agents;
+use crate::commands::automations::agent_catalog::{fixtures::missing_agents, AgentCatalog};
 use crate::commands::automations::definition::AppEventKind;
 use crate::commands::automations::instants::parse_rfc3339;
 use crate::commands::automations::store::events::{FailureReason, ItemStatus, RunOutcome};
@@ -56,7 +56,7 @@ impl Scratch {
         let mut context = mock_context(noop_assets());
         context.config_mut().identifier = self.0.to_string_lossy().into_owned();
         mock_builder()
-            .manage(Agents::missing())
+            .manage(AgentCatalog::new(missing_agents))
             .manage(AutomationEngine(executor))
             .build(context)
             .unwrap()

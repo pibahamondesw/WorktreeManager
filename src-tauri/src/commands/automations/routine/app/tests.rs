@@ -6,7 +6,7 @@ use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 use tauri::{App, Listener};
 
 use super::*;
-use crate::commands::agents::Agents;
+use crate::commands::automations::agent_catalog::{fixtures::missing_agents, AgentCatalog};
 use crate::commands::automations::routine::tests::FakeSessions;
 use crate::commands::automations::routine::{LinkedIssue, LiveTurns};
 
@@ -23,7 +23,7 @@ impl Scratch {
         let mut context = mock_context(noop_assets());
         context.config_mut().identifier = self.0.join("data").to_string_lossy().into_owned();
         mock_builder()
-            .manage(Agents::missing())
+            .manage(AgentCatalog::new(missing_agents))
             .build(context)
             .unwrap()
     }

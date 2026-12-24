@@ -29,7 +29,8 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager, Runtime};
 
 use crate::commands::agents::permission::{Grant, UnattendedPolicy};
-use crate::commands::agents::{AgentDescriptor, Agents};
+use crate::commands::agents::AgentDescriptor;
+use crate::commands::automations::agent_catalog::AgentCatalog;
 use crate::commands::automations::store::{Archived, RunStore};
 pub use circleci_trigger::{CircleciEventKind, CircleciEventTrigger, OWNER as CIRCLECI_OWNER};
 use fields::{is_automation_name, Report};
@@ -989,7 +990,7 @@ fn stored_workspaces(preferences: &Value) -> Vec<WorkspaceRef> {
 struct Sources {
     dir: PathBuf,
     workspaces: Vec<WorkspaceRef>,
-    agents: Agents,
+    agents: AgentCatalog,
 }
 
 impl Sources {
@@ -999,13 +1000,13 @@ impl Sources {
         Ok(Self {
             dir: automations_dir(&preferences, std::env::var_os("HOME").map(PathBuf::from))?,
             workspaces: stored_workspaces(&preferences),
-            agents: Agents::of(app),
+            agents: app.state::<AgentCatalog>().inner().clone(),
         })
     }
 
     fn environment(self) -> (PathBuf, Environment) {
         let env = Environment {
-            agents: self.agents.catalog(),
+            agents: self.agents.read(),
             workspaces: self.workspaces,
             now: Timestamp::now(),
         };

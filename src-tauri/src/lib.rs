@@ -2,7 +2,9 @@ use tauri::Manager;
 
 use std::sync::Arc;
 
+use commands::agents::Agents;
 use commands::automations::actions::{circleci, slack, tokens};
+use commands::automations::agent_catalog::AgentCatalog;
 use wtm_base::platform;
 #[cfg(test)]
 use wtm_base::test_support;
@@ -34,6 +36,7 @@ pub fn run() {
         })
         .manage(commands::terminal::TerminalRegistry::default())
         .manage(commands::chat::ChatRegistry::default())
+        .manage(AgentCatalog::new(|| Agents::default().catalog()))
         .manage(commands::code_server::EditorRegistry::default())
         .manage(commands::code_server::EditorTheme::default())
         .manage(lifecycle::Background::default())

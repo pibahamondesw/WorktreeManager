@@ -6,10 +6,10 @@ use serde_json::{json, Value};
 use super::fields::{duration_secs, is_step_id, string_list, template, Fields, Report};
 use super::*;
 use crate::commands::agents::{
-    opencode::OpenCode,
     permission::{PermissionMode, UnenforcedRules},
-    AgentAdapter, AgentCapabilities, AgentDescriptor,
+    AgentCapabilities, AgentDescriptor,
 };
+use crate::commands::automations::agent_catalog::fixtures::missing_agents;
 
 mod call;
 mod defined_item;
@@ -107,7 +107,10 @@ fn env() -> Environment {
             },
             AgentDescriptor {
                 label: "OpenCode",
-                capabilities: OpenCode::new("/missing-test-agent").capabilities(),
+                capabilities: AgentCapabilities {
+                    classifier_approval: false,
+                    ..capabilities(true)
+                },
                 ..descriptor("opencode", true, true)
             },
         ],
@@ -2326,7 +2329,7 @@ mod commands {
         let mut context = mock_context(noop_assets());
         context.config_mut().identifier = data_dir.to_string_lossy().into_owned();
         mock_builder()
-            .manage(Agents::missing())
+            .manage(AgentCatalog::new(missing_agents))
             .build(context)
             .unwrap()
     }

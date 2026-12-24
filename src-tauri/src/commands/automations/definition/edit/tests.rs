@@ -5,7 +5,7 @@ use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 use tauri::App;
 
 use super::*;
-use crate::commands::agents::Agents;
+use crate::commands::automations::agent_catalog::{fixtures::missing_agents, AgentCatalog};
 use crate::commands::automations::definition::{StepKind, Transition, PREFERENCES_FILE};
 
 const HEAD: &str = "\
@@ -27,7 +27,7 @@ fn temp_dir() -> PathBuf {
 
 fn env() -> Environment {
     Environment {
-        agents: Agents::missing().catalog(),
+        agents: missing_agents(),
         workspaces: serde_json::from_value(json!([
             { "id": "w1", "name": "Acme", "repos": [{ "id": "r1", "name": "app" }] }
         ]))
@@ -366,7 +366,7 @@ fn the_commands_read_and_save_the_configured_directory() {
     let mut context = mock_context(noop_assets());
     context.config_mut().identifier = data_dir.to_string_lossy().into_owned();
     let app: App<MockRuntime> = mock_builder()
-        .manage(Agents::missing())
+        .manage(AgentCatalog::new(missing_agents))
         .build(context)
         .unwrap();
 

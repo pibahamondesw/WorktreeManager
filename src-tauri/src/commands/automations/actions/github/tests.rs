@@ -9,7 +9,7 @@ use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 
 use super::api::github_slug;
 use super::*;
-use crate::commands::agents::Agents;
+use crate::commands::automations::agent_catalog::{fixtures::missing_agents, AgentCatalog};
 use crate::commands::automations::definition::AutomationEntry;
 use crate::commands::automations::store::AutomationState;
 use crate::commands::github::{repo_alias, GithubError};
@@ -53,7 +53,7 @@ impl Scratch {
         let mut context = mock_context(noop_assets());
         context.config_mut().identifier = self.0.to_string_lossy().into_owned();
         let app: tauri::App<MockRuntime> = mock_builder()
-            .manage(Agents::missing())
+            .manage(AgentCatalog::new(missing_agents))
             .build(context)
             .unwrap();
         let entries = definition::load_current(app.handle()).unwrap();

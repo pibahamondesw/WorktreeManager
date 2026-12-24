@@ -16,7 +16,7 @@ use super::super::circleci::SecretItem;
 use super::api::{BotProfile, ReactedItem, SlackError};
 use super::token::{slack_account, slack_token_remove, slack_token_save};
 use super::*;
-use crate::commands::agents::Agents;
+use crate::commands::automations::agent_catalog::{fixtures::missing_agents, AgentCatalog};
 use crate::commands::automations::definition::{self, AutomationEntry};
 use crate::commands::automations::instants::parse_rfc3339;
 use crate::commands::automations::store::AutomationState;
@@ -71,7 +71,7 @@ impl Scratch {
         let mut context = mock_context(noop_assets());
         context.config_mut().identifier = self.0.to_string_lossy().into_owned();
         let app: tauri::App<MockRuntime> = mock_builder()
-            .manage(Agents::missing())
+            .manage(AgentCatalog::new(missing_agents))
             .build(context)
             .unwrap();
         let entries = definition::load_current(app.handle()).unwrap();
