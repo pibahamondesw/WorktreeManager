@@ -48,7 +48,7 @@ jobs:
             tar -xzf "$archive" -C "$HOME/.cargo/bin" cargo-llvm-cov
       - restore_cache:
           keys:
-            - v1-rust-macos-llvm-cov-0.9.1-{{ checksum "src-tauri/Cargo.lock" }}
+            - v2-rust-macos-llvm-cov-0.9.1-{{ checksum "src-tauri/Cargo.lock" }}
       - run:
           name: Clippy
           no_output_timeout: 20m
@@ -63,8 +63,12 @@ jobs:
           command: |
             du -sh "$CARGO_TARGET_DIR" "$CARGO_LLVM_COV_TARGET_DIR" "$HOME/.cargo/registry" 2> /dev/null || true
             echo "Started at $(cat /tmp/started-at), finished at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      - run:
+          # A later job can't clean these files if the crate's targets change, and would report them as uncovered.
+          name: Keep only dependencies in the coverage cache
+          command: cargo llvm-cov clean --workspace --manifest-path src-tauri/Cargo.toml
       - save_cache:
-          key: v1-rust-macos-llvm-cov-0.9.1-{{ checksum "src-tauri/Cargo.lock" }}
+          key: v2-rust-macos-llvm-cov-0.9.1-{{ checksum "src-tauri/Cargo.lock" }}
           paths:
             - ~/.cargo/registry/index
             - ~/.cargo/registry/cache
