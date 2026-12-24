@@ -308,7 +308,10 @@ pub(crate) mod native {
             let mut warming_up = true;
             for mut stream in listener.incoming().map_while(Result::ok) {
                 let mut request = String::new();
-                BufReader::new(&stream).read_line(&mut request).unwrap();
+                if !matches!(BufReader::new(&stream).read_line(&mut request), Ok(read) if read > 0)
+                {
+                    continue;
+                }
                 let status = if request.starts_with("POST /login") {
                     login_status
                 } else if std::mem::take(&mut warming_up) {
@@ -481,6 +484,23 @@ mod tests {
                 .lease("a", "1", &request(&root, "workspace", "/a"))
                 .unwrap();
             (root, lease)
+        }
+
+        fn status_line(port: u16) -> String {
+            use std::io::{BufRead, BufReader, Write};
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream.write_all(b"GET /healthz HTTP/1.1\r\n\r\n").unwrap();
+            let mut line = String::new();
+            BufReader::new(stream).read_line(&mut line).unwrap();
+            line
+        }
+
+        #[test]
+        fn the_stub_keeps_serving_after_a_connection_closes_without_a_request() {
+            let port = stub_endpoints("302 Found");
+            drop(std::net::TcpStream::connect(("127.0.0.1", port)).unwrap());
+            assert!(status_line(port).contains("503"));
+            assert!(status_line(port).contains("200"));
         }
 
         #[test]
