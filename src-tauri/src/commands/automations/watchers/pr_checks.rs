@@ -3,25 +3,24 @@
 //! `wait_per_head` budget and its own review request.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use super::pr_integrated::integration;
+use super::pr_integrated::{self, integration};
 use super::{
-    base_checkout, closed, conflict, epoch_ms, pushed_head, staged, unchecked, Github,
-    Mergeability, Polls, PullRequestRef, Spawn, Target, WatchParams, PR_CHECKS,
+    base_checkout, closed, conflict, deserialize, epoch_ms, pushed_head, staged, unchecked,
+    Batched, Github, Mergeability, PrJob, Spawn, Target, WatchParams, PR_CHECKS,
 };
 use crate::commands::automations::wait::{Watch, WatchVerdict, Watcher};
 
 /// The longest review or thread text kept as evidence.
 const MAX_EVIDENCE_TEXT: usize = 2_000;
-const QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) {
-      url state headRefOid baseRefName mergeable
+/// PRs per query: 20 cost GitHub 21 points and answer in about 3 s.
+const BATCH: usize = 20;
+/// What `pr_checks` reads of a PR, after what `pr_integrated` reads.
+const FIELDS: &str = "
       commits(last: 1) { nodes { commit { committedDate statusCheckRollup { contexts(first: 100) { nodes {
         __typename
         ... on CheckRun { name status conclusion detailsUrl checkSuite { app { databaseId } } }
@@ -29,15 +28,11 @@ const QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) {
       } } } } } }
       reviews(last: 50) { nodes { author { __typename login } state body url commit { oid } } }
       reviewThreads(first: 100) { nodes { isResolved path line comments(first: 1) { nodes { author { login } body url } } } }
-      comments(last: 30) { nodes { body createdAt } }
-    }
-  }
-  rateLimit { remaining resetAt }
-}";
+      comments(last: 30) { nodes { body createdAt } }";
 
 pub(super) struct PrChecks {
     github: Arc<Github>,
-    polls: Arc<Polls<PullRequest>>,
+    polls: Batched<PullRequest, PrJob>,
     /// The HEAD whose review each PR's request comment asked for.
     requested: Arc<Mutex<HashMap<String, String>>>,
     spawn: Spawn,
@@ -47,7 +42,7 @@ impl PrChecks {
     pub(super) fn new(github: Arc<Github>, spawn: Spawn) -> Self {
         Self {
             github,
-            polls: Polls::new(spawn.clone()),
+            polls: Batched::new(spawn.clone()),
             requested: Arc::default(),
             spawn,
         }
@@ -55,20 +50,16 @@ impl PrChecks {
 
     fn watch(&self, params: &WatchParams, watch: &Watch) -> Result<WatchVerdict, WatchVerdict> {
         let target = Target::of(watch, params)?;
-        let (github, now_ms) = (self.github.clone(), watch.now_ms);
-        let (fetch_target, checkout) =
-            (target.clone(), base_checkout(watch, params.repo.as_deref()));
+        let job = PrJob {
+            target: target.clone(),
+            checkout: base_checkout(watch, params.repo.as_deref()),
+        };
         let latest = self.polls.latest(
             &target.key(),
-            now_ms,
+            watch.now_ms,
             watch.armed_at_ms,
             params.interval_ms(),
-            move || {
-                let pr_ref = fetch_target.resolve(github.forge.as_ref())?;
-                let mut pr: PullRequest = github.pull_request(QUERY, &pr_ref, now_ms)?;
-                pr.integrated = pr.integrated(&github, pr_ref, checkout, now_ms)?;
-                Ok(pr)
-            },
+            job,
         );
         let expected = pushed_head(watch);
         let pr = latest.as_deref().filter(|pr| {
@@ -124,6 +115,23 @@ impl Watcher for PrChecks {
         WatchParams::of(params)
             .and_then(|params| self.watch(&params, watch))
             .unwrap_or_else(|verdict| verdict)
+    }
+
+    fn flush(&self) {
+        let github = self.github.clone();
+        self.polls.flush(move |jobs, now_ms, deliver| {
+            let fields = format!("{} {FIELDS}", pr_integrated::FIELDS);
+            let read = |node: &Value, job: PrJob| {
+                let mut pr: PullRequest = deserialize(node)?;
+                pr.integrated = if pr.state == "OPEN" {
+                    Some(false)
+                } else {
+                    integration(github.forge.as_ref(), node, job.checkout)?.integrated()
+                };
+                Ok(pr)
+            };
+            github.read_all(&fields, BATCH, jobs, now_ms, read, deliver);
+        });
     }
 }
 
@@ -385,21 +393,6 @@ impl Context {
 }
 
 impl PullRequest {
-    /// The test `pr_integrated` applies, for a PR no longer open.
-    fn integrated(
-        &self,
-        github: &Github,
-        pr_ref: PullRequestRef,
-        checkout: Option<PathBuf>,
-        now_ms: u64,
-    ) -> Result<Option<bool>, String> {
-        if self.state == "OPEN" {
-            return Ok(Some(false));
-        }
-        let landed = integration(github, &Target::Published(pr_ref), checkout, now_ms)?;
-        Ok(landed.integrated())
-    }
-
     fn head_commit(&self) -> Option<&Commit> {
         self.commits.nodes.last().map(|node| &node.commit)
     }

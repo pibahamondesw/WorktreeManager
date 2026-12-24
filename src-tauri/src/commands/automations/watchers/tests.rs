@@ -11,6 +11,7 @@ use crate::commands::automations::store::events::LoggedEvent;
 use crate::commands::git::git_command;
 use crate::commands::github::GithubError;
 
+mod batched;
 mod command;
 mod forge;
 mod integrated;
@@ -60,7 +61,7 @@ impl WatchForge for FakeForge {
             return Err(failure.into());
         }
         let pr = self.pr.lock().unwrap().clone();
-        Ok(json!({ "data": { "repository": { "pullRequest": pr },
+        Ok(json!({ "data": { "repo0": { "pr7": pr },
             "rateLimit": { "remaining": 4_000, "resetAt": "2026-11-05T13:00:00Z" } } }))
     }
 
@@ -231,7 +232,20 @@ impl Waiting {
         }
     }
 
+    /// The verdict once what the check found due was fetched, as the next tick sees it.
     fn at(&self, watchers: &Watchers, name: &str, params: Value, now_ms: u64) -> WatchVerdict {
+        self.check_only(watchers, name, params.clone(), now_ms);
+        watchers.flush();
+        self.check_only(watchers, name, params, now_ms)
+    }
+
+    fn check_only(
+        &self,
+        watchers: &Watchers,
+        name: &str,
+        params: Value,
+        now_ms: u64,
+    ) -> WatchVerdict {
         let watch = Watch {
             item: "unit",
             armed_at_ms: self.armed_at_ms,
@@ -307,7 +321,7 @@ fn required_contexts_wait_for_pending_missing_and_late_ones() {
     assert_eq!(verdict(open_pr(HEAD, all)), green());
     assert_eq!(
         forge.queries.lock().unwrap()[0],
-        json!({ "owner": "o", "name": "r", "number": 7 })
+        json!({ "owner0": "o", "name0": "r" })
     );
 }
 
@@ -854,10 +868,7 @@ fn without_a_published_pr_the_task_branch_names_it() {
 #[test]
 fn pull_request_urls_parse_only_as_github_prs() {
     let parsed = PullRequestRef::parse("https://github.com/o/r/pull/7/").unwrap();
-    assert_eq!(
-        parsed.variables(),
-        json!({ "owner": "o", "name": "r", "number": 7 })
-    );
+    assert_eq!(parsed.to_string(), "o/r#7");
     for url in [
         "https://github.com/o/r/issues/7",
         "https://github.com/o/r/pull/0",
@@ -983,8 +994,13 @@ fn a_nearly_spent_rate_limit_pauses_github_until_it_resets() {
     assert!(github.query("q", json!({}), reset_ms).is_ok());
     assert!(github.query("q", json!({}), reset_ms + 1).is_ok());
     let pr = PullRequestRef::parse(PR_URL).unwrap();
-    let missing: Result<Value, String> = github.pull_request("q", &pr, reset_ms + 2);
-    assert!(missing.is_err());
+    let missing = github.pull_requests("url", &[pr], 1, reset_ms + 2);
+    assert_eq!(
+        missing,
+        [Err(
+            "PR o/r#7: GitHub command failed: GitHub did not answer".to_string()
+        )]
+    );
 }
 
 #[test]
