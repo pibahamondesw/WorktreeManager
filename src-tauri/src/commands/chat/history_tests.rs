@@ -372,8 +372,8 @@ fn fixture_agents(program: &str, home: &std::path::Path) -> Agents {
             Some(home.to_path_buf()),
             Some(home.join(".codex")),
         )),
-        std::sync::Arc::new(OpenCode::new(opencode.to_string_lossy())),
-        std::sync::Arc::new(Grok::new(grok.to_string_lossy())),
+        std::sync::Arc::new(OpenCode::new(opencode.to_string_lossy(), None)),
+        std::sync::Arc::new(Grok::new(grok.to_string_lossy(), None)),
     ])
 }
 

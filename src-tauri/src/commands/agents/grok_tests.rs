@@ -36,7 +36,7 @@ impl Fake {
     }
 
     fn adapter(&self) -> Grok {
-        Grok::new(self.program())
+        Grok::new(self.program(), None)
     }
 
     fn program(&self) -> String {
@@ -162,7 +162,7 @@ fn answered(id: u64, result: Value) -> Value {
 
 #[test]
 fn grok_chats_steers_rewinds_renames_and_runs_unattended_but_does_not_archive() {
-    let grok = Grok::new("/missing-test-agent");
+    let grok = Grok::new("/missing-test-agent", None);
     assert_eq!((grok.id(), grok.label()), ("grok", "Grok Build"));
     assert_eq!(
         grok.capabilities(),
@@ -196,7 +196,7 @@ fn grok_chats_steers_rewinds_renames_and_runs_unattended_but_does_not_archive() 
 
 #[test]
 fn a_missing_cli_is_not_installed_and_fails_every_launch() {
-    let grok = Grok::new("/missing-test-agent");
+    let grok = Grok::new("/missing-test-agent", None);
     assert!(!grok.installed());
     let missing = Some(MISSING_CLI.to_string());
     assert_eq!(grok.chat_launch(chat_request("/tmp")).err(), missing);

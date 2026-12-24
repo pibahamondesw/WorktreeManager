@@ -41,7 +41,7 @@ impl Fake {
     }
 
     fn adapter(&self) -> OpenCode {
-        OpenCode::new(self.dir.join("opencode").to_string_lossy())
+        OpenCode::new(self.dir.join("opencode").to_string_lossy(), None)
     }
 
     fn work(&self) -> String {
@@ -151,7 +151,7 @@ fn a_version_older_than_the_minimum_is_not_installed() {
 
 #[test]
 fn a_missing_cli_is_not_installed() {
-    assert!(!OpenCode::new("/missing-test-agent").installed());
+    assert!(!OpenCode::new("/missing-test-agent", None).installed());
 }
 
 #[test]
@@ -417,7 +417,7 @@ fn the_terminal_runs_the_tui_in_the_worktree_with_its_peers_allowed() {
     assert!(spec.args.ends_with(&[opencode_path(&fake), work.clone()]));
     assert_eq!(spec.env[0].0, CONFIG_ENV);
     assert!(spec.env[0].1.contains("/workspace/peer-repo/**"));
-    assert!(OpenCode::new("/missing-test-agent")
+    assert!(OpenCode::new("/missing-test-agent", None)
         .terminal_launch(&ctx)
         .is_err());
 }
@@ -428,7 +428,7 @@ fn opencode_path(fake: &Fake) -> String {
 
 #[test]
 fn opencode_chats_and_runs_unattended_and_renames_archives_rewinds_steers_and_compacts() {
-    let opencode = OpenCode::new("/missing-test-agent");
+    let opencode = OpenCode::new("/missing-test-agent", None);
     assert_eq!((opencode.id(), opencode.label()), ("opencode", "OpenCode"));
     assert_eq!(
         opencode.capabilities(),
@@ -736,7 +736,7 @@ fn a_message_opencode_has_no_id_for_is_not_forked() {
         "Cannot rewind the OpenCode conversation: OpenCode has no id for this message yet"
     );
     assert!(requests_of(&fake, "POST").is_empty());
-    assert!(OpenCode::new("/missing-test-agent")
+    assert!(OpenCode::new("/missing-test-agent", None)
         .fork_launch(fork_request(&work, "msg_u1", None))
         .is_err());
 }

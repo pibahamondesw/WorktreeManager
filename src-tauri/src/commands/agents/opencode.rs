@@ -35,6 +35,7 @@ use crate::commands::chat::{
 use crate::commands::code_server::runtime::random_id;
 use crate::commands::embedded::{loopback_client, poll_until_ready, ServerProcess};
 use crate::commands::login_shell::{cli_available, LoginShell};
+use crate::commands::token_usage::{opencode::OpenCodeTokenUsage, TokenUsageSource};
 
 #[path = "opencode_requests.rs"]
 mod requests;
@@ -59,12 +60,14 @@ static SUPPORTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 pub struct OpenCode {
     program: String,
+    data_home: Option<PathBuf>,
 }
 
 impl OpenCode {
-    pub(crate) fn new(program: impl Into<String>) -> Self {
+    pub(crate) fn new(program: impl Into<String>, data_home: Option<PathBuf>) -> Self {
         Self {
             program: program.into(),
+            data_home,
         }
     }
 
@@ -332,6 +335,10 @@ impl AgentAdapter for OpenCode {
 
     fn usage_source(&self) -> Box<dyn UsageSource> {
         Box::new(NoUsage)
+    }
+
+    fn token_usage_source(&self) -> Box<dyn TokenUsageSource> {
+        Box::new(OpenCodeTokenUsage::new(self.data_home.clone()))
     }
 }
 

@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
@@ -29,6 +30,7 @@ use crate::commands::chat::{
 };
 use crate::commands::login_shell::{cli_available, LoginShell};
 use crate::commands::process::OwnedProcess;
+use crate::commands::token_usage::{grok::GrokTokenUsage, TokenUsageSource};
 
 const SIGN_IN_PATIENCE: Duration = Duration::from_secs(600);
 const FOLDER_TRUST_ENV: &str = "GROK_FOLDER_TRUST";
@@ -40,13 +42,15 @@ const MISSING_CLI: &str = "grok CLI not found on PATH (see Doctor)";
 
 pub struct Grok {
     program: String,
+    grok_home: Option<PathBuf>,
     sign_in_patience: Duration,
 }
 
 impl Grok {
-    pub(crate) fn new(program: impl Into<String>) -> Self {
+    pub(crate) fn new(program: impl Into<String>, grok_home: Option<PathBuf>) -> Self {
         Self {
             program: program.into(),
+            grok_home,
             sign_in_patience: SIGN_IN_PATIENCE,
         }
     }
@@ -306,6 +310,10 @@ impl AgentAdapter for Grok {
 
     fn usage_source(&self) -> Box<dyn UsageSource> {
         Box::new(NoUsage)
+    }
+
+    fn token_usage_source(&self) -> Box<dyn TokenUsageSource> {
+        Box::new(GrokTokenUsage::new(self.grok_home.clone()))
     }
 }
 

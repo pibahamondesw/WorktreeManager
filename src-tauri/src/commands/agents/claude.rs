@@ -33,6 +33,7 @@ use crate::commands::chat::{
 };
 use crate::commands::claude_usage::ClaudeUsage;
 use crate::commands::login_shell::{cli_available, LoginShell};
+use crate::commands::token_usage::{claude::ClaudeTokenUsage, TokenUsageSource};
 
 /// Env var holding the per-worktree session name. Long, prefixed name avoids clashing with
 /// anything a user might already export in their shell.
@@ -374,6 +375,10 @@ impl AgentAdapter for Claude {
         Box::new(ClaudeUsage::new(
             self.home.as_ref().map(|home| home.join(".claude.json")),
         ))
+    }
+
+    fn token_usage_source(&self) -> Box<dyn TokenUsageSource> {
+        Box::new(ClaudeTokenUsage::new(self.home.clone()))
     }
 }
 

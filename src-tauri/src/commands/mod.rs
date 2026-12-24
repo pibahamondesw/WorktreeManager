@@ -27,6 +27,7 @@ pub mod resources;
 pub mod scripts;
 pub mod shell_env;
 pub mod terminal;
+pub mod token_usage;
 pub mod tool_updates;
 pub mod vault;
 pub mod vault_agents;
