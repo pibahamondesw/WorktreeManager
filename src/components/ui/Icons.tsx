@@ -33,6 +33,7 @@ import {
   FileTerminal,
   FileText,
   FileVideoCamera,
+  Coins,
   Folder,
   GitBranch,
   GitCompareArrows,
@@ -96,6 +97,7 @@ export const ChevronDownIcon = libraryIcon(ChevronDown, 10);
 export const ChevronUpIcon = libraryIcon(ChevronUp, 10);
 export const ChevronLeftIcon = libraryIcon(ChevronLeft, 14);
 export const ChevronRightIcon = libraryIcon(ChevronRight, 14);
+export const TokenUsageIcon = libraryIcon(Coins, 14);
 export const RecentIcon = libraryIcon(History, 14);
 export const ExternalLinkIcon = libraryIcon(ArrowUpRight, 10);
 export const CopyIcon = libraryIcon(Copy, 12);

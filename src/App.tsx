@@ -782,6 +782,7 @@ function App() {
                   taskActions={taskActions}
                   navigation={listNavigation}
                   setupControls={setupControls}
+                  usageReader={operations}
                   editorApp={editorApp}
                   onEditorChange={changeEditorApp}
                   workspaceSwitching={workspaceSwitching}

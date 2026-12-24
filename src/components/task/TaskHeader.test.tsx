@@ -152,3 +152,33 @@ it("disables the close button while the editor is closing", () => {
   );
   expect(screen.getByRole("button", { name: "Closing editor" })).toBeDisabled();
 });
+
+it("shows the usage of the task and of its issue", async () => {
+  const usageReader = {
+    readTaskTokenUsage: vi.fn().mockRejectedValue("task usage"),
+    readIssueTokenUsage: vi.fn().mockRejectedValue("issue usage"),
+  };
+  const header = (headerTask: Task) => (
+    <TaskHeader
+      task={headerTask}
+      sessionStatus={{ kind: "running" }}
+      sidebarCollapsed={false}
+      onExpandSidebar={vi.fn()}
+      onBack={vi.fn()}
+      usageReader={usageReader}
+    />
+  );
+  const { rerender } = render(header(task));
+
+  fireEvent.click(screen.getByRole("button", { name: "Token usage" }));
+  expect(await screen.findByText("task usage")).toBeInTheDocument();
+  expect(screen.getByRole("dialog").closest("[data-drag-region]")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "WOR-79" }));
+  expect(await screen.findByText("issue usage")).toBeInTheDocument();
+  expect(usageReader.readIssueTokenUsage).toHaveBeenCalledWith("WOR-79");
+
+  rerender(header({ ...task, linearIssueIdentifier: undefined }));
+  expect(await screen.findByText("task usage")).toBeInTheDocument();
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});

@@ -1,5 +1,7 @@
 import { KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useAutomationRuns } from "../../hooks/useAutomations";
+import { runTokenUsage } from "../../services/tokenUsage";
+import { TokenUsageDialog } from "../usage/TokenUsageDialog";
 import {
   AttemptSource,
   AutomationRun,
@@ -101,6 +103,7 @@ function PipelineRuns({ name, steps, initialRunId, repos, onEdit }: PipelineRuns
   const { runs, error, loading, reload } = useAutomationRuns(name);
   const [runId, setRunId] = useState(initialRunId);
   const [itemId, setItemId] = useState<string | null>(null);
+  const [showingUsage, setShowingUsage] = useState(false);
 
   const run =
     runs.find((candidate) => candidate.id === runId) ??
@@ -153,10 +156,27 @@ function PipelineRuns({ name, steps, initialRunId, repos, onEdit }: PipelineRuns
         {run && live && (
           <AutomationRunCancel key={run.id} name={name} runId={run.id} onCanceled={reload} />
         )}
-        <Button variant="secondary" className="ml-auto h-7 px-3 text-xs" onClick={onEdit}>
-          Edit steps
-        </Button>
+        <div className="ml-auto flex gap-2">
+          {run && (
+            <Button
+              variant="secondary"
+              className="h-7 px-3 text-xs"
+              onClick={() => setShowingUsage(true)}
+            >
+              Token usage
+            </Button>
+          )}
+          <Button variant="secondary" className="h-7 px-3 text-xs" onClick={onEdit}>
+            Edit steps
+          </Button>
+        </div>
       </div>
+      {run && showingUsage && (
+        <TokenUsageDialog
+          scopes={[{ label: "This run", load: () => runTokenUsage(name, run.id) }]}
+          onClose={() => setShowingUsage(false)}
+        />
+      )}
       {run && item && (
         <AutomationItemControls
           source={{ name, runId: run.id, item: item.id }}
