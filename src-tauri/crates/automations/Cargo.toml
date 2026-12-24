@@ -1,0 +1,26 @@
+[package]
+name = "wtm-automations"
+version = "0.0.0"
+description = "WorktreeManager's automations: definitions, run logs, scheduler and steps"
+license = "MIT"
+edition = "2021"
+rust-version = "1.77.2"
+publish = false
+
+[dependencies]
+wtm-base = { version = "0.0.0", path = "../base" }
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+serde_norway = "0.9"
+log = "0.4"
+tauri = { version = "2", default-features = false }
+uuid = { version = "1", features = ["v4"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "blocking", "json"] }
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+sha2 = "0.10"
+croner = { version = "4", default-features = false, features = ["jiff"] }
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
+
+[dev-dependencies]
+wtm-base = { version = "0.0.0", path = "../base", features = ["test-support"] }
+tauri = { version = "2", default-features = false, features = ["test"] }

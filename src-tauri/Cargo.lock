@@ -6687,7 +6687,6 @@ version = "0.53.0"
 dependencies = [
  "base64 0.22.1",
  "block2",
- "croner",
  "dunce",
  "jiff",
  "jsonc-parser",
@@ -6704,7 +6703,6 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
- "serde_norway",
  "sha1",
  "sha2",
  "similar",
@@ -6720,10 +6718,10 @@ dependencies = [
  "tauri-plugin-updater",
  "tokio",
  "toml 0.9.12+spec-1.1.0",
- "tungstenite",
  "uuid",
  "windows",
  "windows-sys 0.61.2",
+ "wtm-automations",
  "wtm-base",
 ]
 
@@ -6776,6 +6774,24 @@ dependencies = [
  "windows-core 0.61.2",
  "windows-version",
  "x11-dl",
+]
+
+[[package]]
+name = "wtm-automations"
+version = "0.0.0"
+dependencies = [
+ "croner",
+ "jiff",
+ "log",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "sha2",
+ "tauri",
+ "tungstenite",
+ "uuid",
+ "wtm-base",
 ]
 
 [[package]]

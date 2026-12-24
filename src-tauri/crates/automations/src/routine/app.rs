@@ -1,0 +1,154 @@
+//! The executor's ports in the running app: definitions from the automations directory, tasks
+//! through the frontend Operations over the CLI bridge and the sessions the app gives it.
+
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
+
+use super::super::definition::{self, AutomationDefinition};
+use super::super::publish::CliForge;
+use super::super::store::RunStore;
+use super::{
+    Definitions, NewTask, OperationsBridge, ResolvedTask, RoutineExecutor, Sessions, TaskFailure,
+    Tasks,
+};
+
+/// Tells the main window, with the automation's name, to reload its runs and Inbox.
+pub(crate) const RUNS_CHANGED_EVENT: &str = "automation-runs-changed";
+
+impl RoutineExecutor {
+    /// Tasks, Linear and task log effects go through `bridge`, the frontend Operations the CLI
+    /// also uses. Its live turns become app state, where recorded decisions are steered into.
+    pub fn of<R: Runtime>(
+        app: &AppHandle<R>,
+        bridge: Arc<dyn OperationsBridge>,
+        sessions: Arc<dyn Sessions>,
+    ) -> Result<Self, String> {
+        let handle = app.clone();
+        let executor = Self::new(
+            RunStore::of(app)?,
+            Arc::new(AppDefinitions(app.clone())),
+            Arc::new(BridgeTasks(bridge.clone())),
+            sessions,
+            Arc::new(CliForge::default()),
+            bridge,
+        )
+        .on_runs_changed(Arc::new(move |name| {
+            let _ = handle.emit_to("main", RUNS_CHANGED_EVENT, name);
+        }));
+        app.manage(executor.live_turns().clone());
+        Ok(executor)
+    }
+}
+
+struct AppDefinitions<R: Runtime>(AppHandle<R>);
+
+impl<R: Runtime> Definitions for AppDefinitions<R> {
+    fn current(&self, name: &str) -> Option<AutomationDefinition> {
+        definition::load_current(&self.0)
+            .ok()?
+            .into_iter()
+            .find(|entry| entry.name == name)?
+            .definition
+    }
+
+    fn kept(&self, name: &str, text: &str) -> Option<AutomationDefinition> {
+        definition::load_kept(&self.0, name, text)
+    }
+}
+
+struct BridgeTasks(Arc<dyn OperationsBridge>);
+
+impl Tasks for BridgeTasks {
+    fn create(&self, task: &NewTask) -> Result<ResolvedTask, TaskFailure> {
+        let mut input = json!({
+            "workspaceId": task.workspace_id,
+            "branchName": task.branch,
+            "repoIds": task.repo_ids,
+            "automationId": task.automation,
+        });
+        if !task.bases.is_empty() {
+            input["baseRefs"] = json!(task.bases);
+        }
+        if let Some(issue) = &task.linear_issue {
+            input["linearIssue"] = json!(issue);
+        }
+        resolved(self.0.call("task.create", json!({ "input": input })))
+    }
+
+    fn get(&self, task_id: &str) -> Result<ResolvedTask, TaskFailure> {
+        resolved(self.0.call("task.get", json!({ "id": task_id })))
+    }
+
+    fn find(&self, workspace_id: &str, branch: &str) -> Result<Option<ResolvedTask>, TaskFailure> {
+        let listed = self
+            .0
+            .call("task.list", json!({ "workspaceId": workspace_id }));
+        if listed["ok"] != true {
+            return Err(failure_of(&listed));
+        }
+        let tasks = listed["data"].as_array().into_iter().flatten();
+        let found = tasks
+            .filter(|task| task["branchName"] == branch)
+            .find_map(|task| task["id"].as_str());
+        found.map(|task_id| self.get(task_id)).transpose()
+    }
+
+    fn link_issue(&self, task_id: &str, identifier: &str) -> Result<ResolvedTask, TaskFailure> {
+        resolved(self.0.call(
+            "task.link-issue",
+            json!({ "id": task_id, "issue": identifier }),
+        ))
+    }
+}
+
+/// Reads an Operations response; a failed creation lists the worktrees it left on disk.
+pub(crate) fn resolved(response: Value) -> Result<ResolvedTask, TaskFailure> {
+    if response["ok"] == true {
+        return task_of(&response["data"])
+            .ok_or_else(|| TaskFailure::new("The app answered without a task"));
+    }
+    Err(failure_of(&response))
+}
+
+fn failure_of(response: &Value) -> TaskFailure {
+    let error = &response["error"];
+    let details = &error["details"];
+    let members = details["completedMembers"]
+        .as_array()
+        .or_else(|| details["task"]["members"].as_array());
+    TaskFailure {
+        message: error["message"]
+            .as_str()
+            .unwrap_or("The task could not be resolved")
+            .to_string(),
+        worktrees: members.map(|members| paths(members)).unwrap_or_default(),
+        missing: error["code"] == "not_found",
+    }
+}
+
+pub(crate) fn task_of(task: &Value) -> Option<ResolvedTask> {
+    let members = task["members"].as_array()?;
+    let repo_ids = members
+        .iter()
+        .map(|member| member["repoId"].as_str().map(String::from))
+        .collect::<Option<_>>()?;
+    Some(ResolvedTask {
+        id: task["id"].as_str()?.to_string(),
+        branch: task["branchName"].as_str()?.to_string(),
+        folders: Some(paths(members)).filter(|folders| !folders.is_empty())?,
+        repo_ids,
+        linear_issue_id: task["linearIssueId"].as_str().map(String::from),
+    })
+}
+
+fn paths(members: &[Value]) -> Vec<String> {
+    members
+        .iter()
+        .filter_map(|member| member["path"].as_str().map(String::from))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

@@ -3,7 +3,6 @@ pub mod agent_notifications;
 pub mod agent_usage;
 pub mod agents;
 pub mod automation_chat;
-pub mod automations;
 pub mod chat;
 #[cfg(target_os = "macos")]
 pub mod checkout_cache;
@@ -36,4 +35,5 @@ pub mod worktree_cleanup;
 
 pub mod validation;
 
+pub use wtm_automations as automations;
 pub use wtm_base::{agent_session, login_shell, process, profile_environment, redact, user_file};

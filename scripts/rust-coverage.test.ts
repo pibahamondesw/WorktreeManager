@@ -14,7 +14,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const LCOV = "SF:/repo/src-tauri/crates/base/src/lib.rs\nend_of_record\n";
-const TEST_TOOLS = ["unit tests", "base tests", "menu"];
+const CRATE_TESTS = {
+  app_lib: "unit tests",
+  wtm_automations: "automations tests",
+  wtm_base: "base tests",
+};
+const TEST_TOOLS = [...Object.values(CRATE_TESTS), "menu"];
 
 let directory: string;
 
@@ -71,6 +76,7 @@ if (args.includes("--version")) {
   for (const [name, kind, test] of [
     ["app_lib", ["rlib"], false],
     ["app_lib", ["rlib"], true],
+    ["wtm_automations", ["lib"], true],
     ["wtm_base", ["lib"], true],
     ["worktree-manager", ["bin"], false],
     ["menu", ["test"], false],
@@ -78,7 +84,7 @@ if (args.includes("--version")) {
     if (name === process.env.MISSING_UNIT) continue;
     console.log(JSON.stringify({
       reason: "compiler-artifact", target: { name, kind }, profile: { test },
-      executable: path.join(process.cwd(), "bin", test ? (name === "app_lib" ? "unit tests" : "base tests") : name),
+      executable: path.join(process.cwd(), "bin", test ? ${JSON.stringify(CRATE_TESTS)}[name] : name),
       fresh: process.env.FRESH === "1",
     }));
   }
@@ -88,7 +94,7 @@ if (args.includes("--version")) {
 }
 `
   );
-  for (const name of ["unit tests", "base tests", "menu"]) {
+  for (const name of TEST_TOOLS) {
     executable(
       name,
       `const fs = require("node:fs");
@@ -173,7 +179,7 @@ describe("Rust coverage pipeline", () => {
       expect(commands.find((call) => call.tool === "unit tests")?.args).toEqual([]);
       expect(commands.find((call) => call.tool === "menu")?.args).toEqual([]);
       const tests = commands.filter((call) => TEST_TOOLS.includes(call.tool));
-      expect(tests).toHaveLength(3);
+      expect(tests).toHaveLength(TEST_TOOLS.length);
       expect(tests.every((call) => call.cwd === realpathSync(join(directory, "src-tauri")))).toBe(
         true
       );
@@ -216,7 +222,9 @@ describe("Rust coverage pipeline", () => {
     "reports coverage and runs every target even when a test target fails (%j)",
     (env) => {
       expect(run(env).status).toBe(Number(env.UNIT_EXIT || env.MENU_EXIT));
-      expect(calls().filter((call) => TEST_TOOLS.includes(call.tool))).toHaveLength(3);
+      expect(calls().filter((call) => TEST_TOOLS.includes(call.tool))).toHaveLength(
+        TEST_TOOLS.length
+      );
       expect(calls().at(-1)?.tool).toBe("diff-cover");
     }
   );
@@ -265,7 +273,7 @@ describe("Rust coverage pipeline", () => {
     );
   });
 
-  it.each(["app_lib", "wtm_base"])("rejects a build without the %s unit tests", (name) => {
+  it.each(Object.keys(CRATE_TESTS))("rejects a build without the %s unit tests", (name) => {
     const result = run({ MISSING_UNIT: name });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(`Expected the unit test executables of ${name}`);

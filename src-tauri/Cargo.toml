@@ -9,8 +9,8 @@ edition = "2021"
 rust-version = "1.77.2"
 
 [workspace]
-members = ["crates/base"]
-default-members = [".", "crates/base"]
+members = ["crates/automations", "crates/base"]
+default-members = [".", "crates/automations", "crates/base"]
 
 [lib]
 name = "app_lib"
@@ -28,6 +28,7 @@ wtm-base = { version = "0.0.0", path = "crates/base", features = ["test-support"
 tauri = { version = "2", features = ["test"] }
 
 [dependencies]
+wtm-automations = { version = "0.0.0", path = "crates/automations" }
 wtm-base = { version = "0.0.0", path = "crates/base" }
 serde_json = "1"
 md5 = "0.8"
@@ -49,14 +50,11 @@ tokio = { version = "1", features = ["sync"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "blocking"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-platform-verifier = "0.6"
-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 sha2 = "0.10"
 base64 = "0.22"
 toml = "0.9"
 similar = "2.7"
 jsonc-parser = { version = "0.34", features = ["serde"] }
-serde_norway = "0.9"
-croner = { version = "4", default-features = false, features = ["jiff"] }
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 jsonschema = { version = "0.33.0", default-features = false }
 sysinfo = { version = "0.36.1", default-features = false, features = ["system"] }

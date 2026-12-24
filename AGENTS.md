@@ -9,7 +9,8 @@ Keep changes small and follow nearby patterns. Prioritize user data, consistent 
 - A workspace groups peer repositories; a task has one worktree per participating repository. Preserve multi-repo behavior even when working on a single-repo flow.
 - Every UI feature has a counterpart outside the UI, so agents and scripts can do the same: actions through the `wtm` CLI, settings through the app's settings mechanism (a `wtm` command or an editable settings file, whichever fits).
 - UI components and hooks coordinate presentation; shared mutations go through [Operations](src/services/operations.ts) so the UI and CLI keep the same validation, serialization and persistence behavior. Native Git, filesystem and process work belongs in [Rust commands](src-tauri/src/commands/).
-- What automations and chat share lives in the [base crate](src-tauri/crates/base/src/lib.rs), which depends on neither the app nor Tauri. The app re-exports its modules under their `commands::` paths; Tauri commands and managed state stay in the app.
+- Automations live in [their own crate](src-tauri/crates/automations/src/lib.rs), Tauri commands included. It depends on the base crate and never on the app, which injects what automations need from it: the agent catalog, sessions, operations, lease pools and secrets.
+- What automations and chat share lives in the [base crate](src-tauri/crates/base/src/lib.rs), which depends on neither the app nor Tauri. The app re-exports the modules of both crates under their `commands::` paths; the Tauri commands and managed state around the base crate stay in the app.
 - Keep task presentation, generic terminal transport and agent launch/resume logic separate. Agent-specific behavior belongs in [agents](src-tauri/src/commands/agents/).
 
 ## Invariants to preserve
@@ -39,7 +40,7 @@ Keep changes small and follow nearby patterns. Prioritize user data, consistent 
 ## Development and verification
 
 - Default to `pnpm run tauri:dev:local`; shared development uses the installed app's state and credentials. See [development setup](README.md#development).
-- Verify behavior changes with focused tests, including relevant failure paths. Run only affected files/modules and direct neighbours, never the full suite. Frontend example: `pnpm exec vitest run src/services/operations.test.ts`. Rust example: `CARGO_TARGET_DIR="$HOME/.cache/worktreemanager-target" cargo test --manifest-path src-tauri/Cargo.toml --lib commands::notes::tests`.
+- Verify behavior changes with focused tests, including relevant failure paths. Run only affected files/modules and direct neighbours, never the full suite. Frontend example: `pnpm exec vitest run src/services/operations.test.ts`. Rust example: `CARGO_TARGET_DIR="$HOME/.cache/worktreemanager-target" cargo test --manifest-path src-tauri/Cargo.toml --lib commands::notes::tests`; for automations, `-p wtm-automations --lib scheduler::tests`.
 - Tests wait on conditions, not durations: poll with a generous deadline, since success paths return as soon as the condition holds. Only tests that assert a timeout use a short one, injected rather than inherited from production defaults.
 - Keep tests independent of the machine and of each other: fake agents and CLIs by absolute path or injected adapters (e.g. `Agents::missing()`), never through real login-shell detection. Write the ones a test runs with [write_executable](src-tauri/crates/base/src/test_support.rs), or Linux may answer "Text file busy". Split independent cases into separate tests so they run in parallel instead of looping over expensive fixtures.
 - CI requires full coverage of new lines on Linux and macOS. Hoist `log::*` arguments into variables so the macro line itself is covered, and cover failure branches or remove unreachable ones.

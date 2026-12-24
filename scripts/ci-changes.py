@@ -55,7 +55,7 @@ RELEASE_BUILD = (
 FRONTEND_IN_RUST = (
     "src-tauri/src/commands/code_server/*.js",
     "src-tauri/src/commands/code_server/*.cjs",
-    "src-tauri/src/commands/automations/definition/fields.rs",
+    "src-tauri/crates/automations/src/definition/fields.rs",
 )
 FRONTEND_SOURCES = ("src/*", "scripts/*", *FRONTEND_IN_RUST)
 # Any other path runs Frontend, so new configuration files are never missed.
