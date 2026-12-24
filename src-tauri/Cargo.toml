@@ -8,6 +8,10 @@ repository = "https://github.com/pibahamondesw/WorktreeManager"
 edition = "2021"
 rust-version = "1.77.2"
 
+[workspace]
+members = ["crates/base"]
+default-members = [".", "crates/base"]
+
 [lib]
 name = "app_lib"
 crate-type = ["rlib"]
@@ -20,9 +24,11 @@ harness = false
 tauri-build = { version = "2", features = [] }
 
 [dev-dependencies]
+wtm-base = { version = "0.0.0", path = "crates/base", features = ["test-support"] }
 tauri = { version = "2", features = ["test"] }
 
 [dependencies]
+wtm-base = { version = "0.0.0", path = "crates/base" }
 serde_json = "1"
 md5 = "0.8"
 dunce = "1"
@@ -30,7 +36,6 @@ uuid = { version = "1", features = ["v4"] }
 keyring = "4"
 serde = { version = "1", features = ["derive"] }
 log = "0.4"
-regex = "1"
 tauri = { version = "2", features = ["unstable"] }
 tauri-plugin-log = "2"
 tauri-plugin-store = "2"
@@ -39,7 +44,6 @@ tauri-plugin-dialog = "2"
 tauri-plugin-shell = "2"
 tauri-plugin-process = "2"
 tauri-plugin-updater = "2"
-portable-pty = "0.9"
 libc = "0.2"
 tokio = { version = "1", features = ["sync"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "blocking"] }
@@ -65,9 +69,8 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSString", "NSUserNotification"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Registry", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_Console"] }
 windows = { version = "0.61", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
-uds_windows = "1.1.0"
 
 [profile.dev]
 debug = "line-tables-only"

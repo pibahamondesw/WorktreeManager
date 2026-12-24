@@ -2,43 +2,23 @@
 //! not a webview pane is attached; attaching replays the retained scrollback. This layer knows
 //! nothing about which agent it runs — see `agents` for how a `LaunchSpec` is built.
 
-use std::collections::{HashMap, VecDeque};
-use std::io::{Read, Write};
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
+use std::time::Duration;
 
-use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
+pub use wtm_base::pty::{run_headless, HeadlessExit};
+use wtm_base::pty::{spawn_script, EventSink, TermEvent, TermStatus, TerminalSession};
 
 use super::agent_alerts;
-use super::agents::{self, LaunchContext, LaunchSpec};
+use super::agents::{self, LaunchContext};
 use super::doppler;
-use super::login_shell::{test_home, LoginShell, SHIM_DIR_ENV};
+use super::login_shell::{LoginShell, SHIM_DIR_ENV};
 
-const SCROLLBACK_CAP: usize = 2 * 1024 * 1024;
-const READ_BUF: usize = 32 * 1024;
-const KILL_GRACE: Duration = Duration::from_millis(500);
-const BATCH_WINDOW: Duration = Duration::from_millis(8);
 const EXIT_EVENT: &str = "terminal-exit";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum TermStatus {
-    Running,
-    Exited { code: Option<i32> },
-}
-
-#[derive(Clone, Serialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
-pub enum TermEvent {
-    Data { data: String },
-    Exit { code: Option<i32> },
-}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,295 +75,12 @@ impl TerminalRegistry {
     }
 }
 
-pub struct Scrollback {
-    buf: VecDeque<u8>,
-    cap: usize,
-    trimmed: bool,
-}
-
-impl Scrollback {
-    fn new(cap: usize) -> Self {
-        Self {
-            buf: VecDeque::with_capacity(cap.min(READ_BUF)),
-            cap,
-            trimmed: false,
-        }
-    }
-
-    fn push(&mut self, bytes: &[u8]) {
-        if bytes.len() >= self.cap {
-            self.buf.clear();
-            self.buf.extend(&bytes[bytes.len() - self.cap..]);
-            self.trimmed = true;
-            return;
-        }
-        let overflow = (self.buf.len() + bytes.len()).saturating_sub(self.cap);
-        if overflow > 0 {
-            self.buf.drain(..overflow);
-            self.trimmed = true;
-        }
-        self.buf.extend(bytes);
-    }
-
-    /// Retained bytes as text, starting at an escape-sequence boundary when the buffer was trimmed
-    /// so the replay never begins mid-sequence.
-    fn replay(&self) -> String {
-        let bytes: Vec<u8> = self.buf.iter().copied().collect();
-        let start = if self.trimmed {
-            bytes.windows(2).position(|w| w == b"\x1b[").unwrap_or(0)
-        } else {
-            0
-        };
-        String::from_utf8_lossy(&bytes[start..]).into_owned()
-    }
-}
-
-/// Split off an incomplete trailing UTF-8 sequence so it can be prepended to the next read.
-fn split_utf8_tail(bytes: &[u8]) -> (&[u8], &[u8]) {
-    match std::str::from_utf8(bytes) {
-        Ok(_) => (bytes, &[]),
-        Err(e) if e.error_len().is_some() => (bytes, &[]),
-        Err(e) => bytes.split_at(e.valid_up_to()),
-    }
-}
-
-/// Read the PTY on its own thread, so a batch can close on time while the next read blocks.
-fn spawn_pty_reader(mut reader: Box<dyn Read + Send>) -> Receiver<Vec<u8>> {
-    let (chunks, received) = mpsc::channel();
-    thread::spawn(move || {
-        let mut buf = vec![0u8; READ_BUF];
-        while let Ok(n @ 1..) = reader.read(&mut buf) {
-            let _ = chunks.send(buf[..n].to_vec());
-        }
-    });
-    received
-}
-
-/// The next chunk plus every chunk that arrives within `window` of it, in order. `None` once the
-/// reader has finished and everything it read was returned.
-fn next_batch(chunks: &Receiver<Vec<u8>>, window: Duration) -> Option<Vec<u8>> {
-    let mut batch = chunks.recv().ok()?;
-    let deadline = Instant::now() + window;
-    while let Ok(chunk) = chunks.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        batch.extend_from_slice(&chunk);
-    }
-    Some(batch)
-}
-
-pub struct TerminalSession {
-    master: Option<Box<dyn MasterPty + Send>>,
-    writer: Option<Box<dyn Write + Send>>,
-    child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
-    scrollback: Arc<Mutex<Scrollback>>,
-    channel: Arc<Mutex<Option<Channel<TermEvent>>>>,
-    status: Arc<Mutex<TermStatus>>,
-    reader: Option<JoinHandle<()>>,
-    pid: Option<u32>,
-    agent: String,
-    canonical_dir: String,
-}
-
-impl TerminalSession {
-    pub fn spawn(
-        spec: &LaunchSpec,
-        agent: &str,
-        cols: u16,
-        rows: u16,
-        on_exit: impl FnOnce(Option<i32>) + Send + 'static,
-    ) -> Result<Self, String> {
-        Self::spawn_batching(spec, agent, cols, rows, BATCH_WINDOW, on_exit)
-    }
-
-    fn spawn_batching(
-        spec: &LaunchSpec,
-        agent: &str,
-        cols: u16,
-        rows: u16,
-        batch_window: Duration,
-        on_exit: impl FnOnce(Option<i32>) + Send + 'static,
-    ) -> Result<Self, String> {
-        let pair = native_pty_system()
-            .openpty(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| format!("open pty: {e}"))?;
-
-        let mut cmd = CommandBuilder::new(&spec.program);
-        cmd.args(&spec.args);
-        cmd.cwd(&spec.cwd);
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("COLORTERM", "truecolor");
-        if std::env::var_os("LANG").is_none() {
-            cmd.env("LANG", "en_US.UTF-8");
-        }
-        for (k, v) in test_home().into_iter().flatten() {
-            cmd.env(k, v);
-        }
-        for (k, v) in &spec.env {
-            cmd.env(k, v);
-        }
-        for k in &spec.env_remove {
-            cmd.env_remove(k);
-        }
-
-        let child = pair
-            .slave
-            .spawn_command(cmd)
-            .map_err(|e| format!("spawn {}: {e}", spec.program))?;
-        drop(pair.slave);
-        let reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|e| format!("pty reader: {e}"))?;
-        let writer = pair
-            .master
-            .take_writer()
-            .map_err(|e| format!("pty writer: {e}"))?;
-
-        let pid = child.process_id();
-        let child = Arc::new(Mutex::new(child));
-        let scrollback = Arc::new(Mutex::new(Scrollback::new(SCROLLBACK_CAP)));
-        let channel: Arc<Mutex<Option<Channel<TermEvent>>>> = Arc::new(Mutex::new(None));
-        let status = Arc::new(Mutex::new(TermStatus::Running));
-
-        let chunks = spawn_pty_reader(reader);
-        let reader_handle = {
-            let (child, scrollback, channel, status) = (
-                child.clone(),
-                scrollback.clone(),
-                channel.clone(),
-                status.clone(),
-            );
-            thread::spawn(move || {
-                let mut carry: Vec<u8> = Vec::new();
-                while let Some(batch) = next_batch(&chunks, batch_window) {
-                    carry.extend_from_slice(&batch);
-                    let (valid, tail) = split_utf8_tail(&carry);
-                    let text = String::from_utf8_lossy(valid).into_owned();
-                    let tail = tail.to_vec();
-                    {
-                        let mut sb = scrollback.lock().unwrap();
-                        sb.push(valid);
-                        if let Some(ch) = channel.lock().unwrap().as_ref() {
-                            let _ = ch.send(TermEvent::Data { data: text });
-                        }
-                    }
-                    carry = tail;
-                }
-                let code = child
-                    .lock()
-                    .unwrap()
-                    .wait()
-                    .ok()
-                    .map(|s| s.exit_code() as i32);
-                *status.lock().unwrap() = TermStatus::Exited { code };
-                if let Some(ch) = channel.lock().unwrap().as_ref() {
-                    let _ = ch.send(TermEvent::Exit { code });
-                }
-                on_exit(code);
-            })
-        };
-
-        Ok(Self {
-            master: Some(pair.master),
-            writer: Some(writer),
-            child,
-            scrollback,
-            channel,
-            status,
-            reader: Some(reader_handle),
-            pid,
-            agent: agent.to_string(),
-            canonical_dir: spec.cwd.clone(),
-        })
-    }
-
-    pub fn status(&self) -> TermStatus {
-        *self.status.lock().unwrap()
-    }
-
-    /// Install the webview sink and return the retained scrollback. Both happen under the
-    /// scrollback lock the reader thread takes to emit, so no live chunk can slip between them.
-    fn attach(&mut self, channel: Channel<TermEvent>) -> String {
-        let sb = self.scrollback.lock().unwrap();
-        *self.channel.lock().unwrap() = Some(channel);
-        sb.replay()
-    }
-
-    fn detach(&self) {
-        *self.channel.lock().unwrap() = None;
-    }
-
-    /// Detach only while `attachment` is still the sink, so a pane unmounting late cannot blank
-    /// the pane that attached after it.
-    fn detach_attachment(&self, attachment: u32) {
-        let mut channel = self.channel.lock().unwrap();
-        if channel.as_ref().is_some_and(|sink| sink.id() == attachment) {
-            *channel = None;
-        }
-    }
-
-    /// Signal the whole process group (the PTY child leads its own session) after `delay`, so
-    /// commands a script started stop too, while the scrollback stays available for review.
-    fn interrupt_after(&self, delay: Duration) {
-        let Some(pid) = self.pid else {
-            return;
-        };
-        let status = self.status.clone();
-        let running = move || *status.lock().unwrap() == TermStatus::Running;
-        thread::spawn(move || {
-            thread::sleep(delay);
-            if !running() {
-                return;
-            }
-            let _ = crate::platform::signal_tree(pid, false);
-            thread::sleep(KILL_GRACE * 4);
-            if running() {
-                let _ = crate::platform::signal_tree(pid, true);
-            }
-        });
-    }
-
-    fn write(&mut self, data: &str) -> Result<(), String> {
-        let writer = self.writer.as_mut().ok_or("terminal closed")?;
-        writer
-            .write_all(data.as_bytes())
-            .map_err(|e| format!("pty write: {e}"))?;
-        writer.flush().map_err(|e| format!("pty flush: {e}"))
-    }
-
-    fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
-        let master = self.master.as_ref().ok_or("terminal closed")?;
-        master
-            .resize(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| format!("pty resize: {e}"))
-    }
-
-    /// Close the controlling tty (SIGHUP), give the child a moment to flush, then kill it.
-    fn terminate(&mut self) {
-        self.detach();
-        self.writer.take();
-        self.master.take();
-        let deadline = Instant::now() + KILL_GRACE;
-        loop {
-            let exited = matches!(self.child.lock().unwrap().try_wait(), Ok(Some(_)));
-            if exited || Instant::now() >= deadline {
-                break;
-            }
-            thread::sleep(Duration::from_millis(25));
-        }
-        let _ = self.child.lock().unwrap().kill();
-        if let Some(handle) = self.reader.take() {
-            let _ = handle.join();
-        }
+fn sink_of(channel: Channel<TermEvent>) -> EventSink {
+    EventSink {
+        id: channel.id(),
+        send: Box::new(move |event| {
+            let _ = channel.send(event);
+        }),
     }
 }
 
@@ -435,6 +132,7 @@ pub async fn terminal_open<R: Runtime>(
         return Err("No folders to open".to_string());
     }
     let (cols, rows) = (cols.max(2), rows.max(1));
+    let on_event = sink_of(on_event);
 
     let _one_open_at_a_time = registry.1.lock().await;
     let key = (task_id.clone(), agent.clone());
@@ -598,9 +296,6 @@ pub fn terminal_list(registry: State<'_, TerminalRegistry>) -> Vec<TerminalInfo>
         .collect()
 }
 
-const SCRIPT_COLS: u16 = 120;
-const SCRIPT_ROWS: u16 = 32;
-
 /// Setup and teardown scripts share the agent terminal registry under `setup:<repoId>` and
 /// `teardown:<repoId>`, so they can be attached, typed into and closed with the task.
 fn is_script_session(name: &str) -> bool {
@@ -658,52 +353,6 @@ pub async fn run_task_script<R: Runtime>(
     Ok(exit_rx.await.unwrap_or(None))
 }
 
-fn spawn_script(
-    spec: &LaunchSpec,
-    session: &str,
-    on_exit: impl FnOnce(Option<i32>) + Send + 'static,
-) -> Result<TerminalSession, String> {
-    TerminalSession::spawn(spec, session, SCRIPT_COLS, SCRIPT_ROWS, on_exit)
-}
-
-pub(crate) struct HeadlessExit {
-    /// `None` when the exit status could not be read.
-    pub code: Option<i32>,
-    pub timed_out: bool,
-    /// The retained scrollback, at most the last `SCROLLBACK_CAP` bytes.
-    pub output: String,
-}
-
-/// Runs a script to completion in a PTY no pane attaches to, blocking the calling thread. Past
-/// `timeout` its process group is interrupted as for a timed-out task script.
-pub(crate) fn run_headless(
-    spec: &LaunchSpec,
-    session: &str,
-    timeout: Option<Duration>,
-) -> Result<HeadlessExit, String> {
-    let (exit_tx, exit_rx) = std::sync::mpsc::channel();
-    let on_exit = move |code| {
-        let _ = exit_tx.send(code);
-    };
-    let mut started = spawn_script(spec, session, on_exit)?;
-    let exited = match timeout {
-        Some(timeout) => exit_rx.recv_timeout(timeout).ok(),
-        None => exit_rx.recv().ok(),
-    };
-    let timed_out = exited.is_none() && timeout.is_some();
-    let code = exited.unwrap_or_else(|| {
-        started.interrupt_after(Duration::ZERO);
-        exit_rx.recv().unwrap_or(None)
-    });
-    let output = started.scrollback.lock().unwrap().replay();
-    started.terminate();
-    Ok(HeadlessExit {
-        code,
-        timed_out,
-        output,
-    })
-}
-
 /// Repository scripts of a task run in parallel, so they get the app's `doppler` shim.
 /// Without it they still run, only unserialized.
 fn script_shims<R: Runtime>(app: &AppHandle<R>) -> Option<(String, String)> {
@@ -734,7 +383,7 @@ pub fn terminal_attach(
     let existing = sessions
         .get_mut(&(task_id, session))
         .ok_or("This script has no output in this app session.")?;
-    let replay = existing.attach(on_event);
+    let replay = existing.attach(sink_of(on_event));
     Ok(TerminalOpenResult {
         created: false,
         status: existing.status(),
@@ -744,6 +393,10 @@ pub fn terminal_attach(
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+    use std::time::Instant;
+
+    use super::super::login_shell::LaunchSpec;
     use super::*;
 
     #[test]
@@ -773,15 +426,9 @@ mod tests {
         loop {
             let sessions = registry.0.lock().unwrap();
             let codex = &sessions[&("task".into(), "codex".into())];
-            if codex
-                .scrollback
-                .lock()
-                .unwrap()
-                .replay()
-                .contains("codex-only")
-            {
+            if codex.replay().contains("codex-only") {
                 let claude = &sessions[&("task".into(), "claude".into())];
-                assert!(claude.scrollback.lock().unwrap().replay().is_empty());
+                assert!(claude.replay().is_empty());
                 break;
             }
             assert!(
@@ -818,8 +465,7 @@ mod tests {
 
     fn sink_id(registry: &TerminalRegistry, key: &(String, String)) -> Option<u32> {
         let sessions = registry.0.lock().unwrap();
-        let channel = sessions[key].channel.lock().unwrap();
-        channel.as_ref().map(Channel::id)
+        sessions[key].attachment()
     }
 
     fn mock_app() -> tauri::App<tauri::test::MockRuntime> {
@@ -938,8 +584,8 @@ mod tests {
         let mut session = cat_session();
         let (unmounted, mounted) = (Channel::new(|_| Ok(())), Channel::new(|_| Ok(())));
         let (unmounted_id, mounted_id) = (unmounted.id(), mounted.id());
-        session.attach(unmounted);
-        session.attach(mounted);
+        session.attach(sink_of(unmounted));
+        session.attach(sink_of(mounted));
         registry.0.lock().unwrap().insert(key.clone(), session);
         terminal_detach(app.state(), key.0.clone(), key.1.clone(), unmounted_id);
         assert_eq!(sink_id(&registry, &key), Some(mounted_id));
@@ -949,134 +595,28 @@ mod tests {
     }
 
     #[test]
-    fn scrollback_trims_to_cap_and_replays_from_escape_boundary() {
-        let mut sb = Scrollback::new(10);
-        sb.push(b"abcdefgh");
-        assert_eq!(sb.replay(), "abcdefgh");
-        sb.push(b"ij\x1b[1mK");
-        assert_eq!(sb.buf.len(), 10);
-        assert_eq!(sb.replay(), "\x1b[1mK");
-    }
-
-    #[test]
-    fn scrollback_single_oversized_push_keeps_tail() {
-        let mut sb = Scrollback::new(4);
-        sb.push(b"0123456789");
-        assert_eq!(sb.replay(), "6789");
-    }
-
-    #[test]
-    fn split_utf8_tail_keeps_partial_sequence() {
-        let bytes = "héllo".as_bytes();
-        let (valid, tail) = split_utf8_tail(&bytes[..2]);
-        assert_eq!(valid, b"h");
-        assert_eq!(tail, &bytes[1..2]);
-        let (valid, tail) = split_utf8_tail(bytes);
-        assert_eq!(valid, bytes);
-        assert!(tail.is_empty());
-    }
-
-    #[test]
-    fn split_utf8_tail_passes_invalid_bytes_through() {
-        let (valid, tail) = split_utf8_tail(&[0xff, b'a']);
-        assert_eq!(valid, &[0xff, b'a']);
-        assert!(tail.is_empty());
-    }
-
-    #[test]
-    fn a_batch_joins_queued_reads_in_order_and_ends_with_the_reader() {
-        let (reads, chunks) = mpsc::channel();
-        for read in ["one ", "two ", "three"] {
-            reads.send(read.as_bytes().to_vec()).unwrap();
-        }
-        drop(reads);
-        let batch = next_batch(&chunks, Duration::from_secs(60)).unwrap();
-        assert_eq!(batch, b"one two three");
-        assert_eq!(next_batch(&chunks, Duration::from_secs(60)), None);
-    }
-
-    #[test]
-    fn a_batch_closes_when_its_window_elapses_while_the_reader_waits() {
-        let (reads, chunks) = mpsc::channel();
-        reads.send(b"prompt".to_vec()).unwrap();
-        let batch = next_batch(&chunks, Duration::from_millis(20)).unwrap();
-        assert_eq!(batch, b"prompt");
-        drop(reads);
-    }
-
-    fn recording_channel() -> (Channel<TermEvent>, Arc<Mutex<Vec<serde_json::Value>>>) {
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let recorded = events.clone();
-        let channel = Channel::new(move |body| {
-            if let tauri::ipc::InvokeResponseBody::Json(json) = body {
-                recorded
-                    .lock()
-                    .unwrap()
-                    .push(serde_json::from_str(&json).unwrap());
-            }
+    fn attaching_to_a_session_streams_its_output_to_the_channel() {
+        let app = mock_app();
+        let registry = app.state::<TerminalRegistry>();
+        let key = ("task".to_string(), "setup:api".to_string());
+        registry
+            .0
+            .lock()
+            .unwrap()
+            .insert(key.clone(), cat_session());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pane = Channel::new(move |_| {
+            let _ = tx.send(());
             Ok(())
         });
-        (channel, events)
-    }
-
-    #[test]
-    fn replay_and_batched_events_carry_every_byte_in_order_before_the_exit() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut session = TerminalSession::spawn_batching(
-            &shell("seq 1 20000; exit 5"),
-            "test",
-            80,
-            24,
-            Duration::from_millis(50),
-            move |code| {
-                let _ = tx.send(code);
-            },
-        )
-        .unwrap();
-        let (channel, events) = recording_channel();
-        let mut received = session.attach(channel);
-        assert_eq!(rx.recv_timeout(Duration::from_secs(20)).unwrap(), Some(5));
-        let events = events.lock().unwrap();
-        let (last, data) = events.split_last().unwrap();
-        assert_eq!(last["type"], "exit");
-        for event in data {
-            assert_eq!(event["type"], "data");
-            received.push_str(event["data"].as_str().unwrap());
-        }
-        let expected: String = (1..=20000).map(|n| format!("{n}\n")).collect();
-        assert_eq!(received.replace('\r', ""), expected);
-        session.terminate();
-    }
-
-    #[test]
-    fn closing_a_session_keeps_output_still_waiting_in_its_batch() {
-        let printed = std::env::temp_dir().join(format!("wtm-batch-close-{}", std::process::id()));
-        let _ = std::fs::remove_file(&printed);
-        let script = format!(
-            "printf pending; touch '{}'; exec sleep 30",
-            printed.display()
-        );
-        let mut session = TerminalSession::spawn_batching(
-            &shell(&script),
-            "test",
-            80,
-            24,
-            Duration::from_secs(60),
-            |_| {},
-        )
-        .unwrap();
-        let (channel, events) = recording_channel();
-        session.attach(channel);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !printed.exists() {
-            assert!(Instant::now() < deadline, "script did not print");
-            thread::sleep(Duration::from_millis(10));
-        }
-        session.terminate();
-        let _ = std::fs::remove_file(&printed);
-        let replay = session.scrollback.lock().unwrap().replay();
-        assert!(replay.contains("pending"), "lost output: {replay:?}");
-        assert!(events.lock().unwrap().is_empty());
+        let attachment = pane.id();
+        let attached = terminal_attach(app.state(), key.0.clone(), key.1.clone(), pane).unwrap();
+        assert!(!attached.created);
+        assert_eq!(attached.status, TermStatus::Running);
+        assert_eq!(sink_id(&registry, &key), Some(attachment));
+        terminal_write(app.state(), key.0, key.1, "hello\n".into()).unwrap();
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        registry.shutdown_all();
     }
 
     #[test]
@@ -1084,73 +624,6 @@ mod tests {
         assert!(is_script_session("setup:api"));
         assert!(is_script_session("teardown:api"));
         assert!(!is_script_session("claude"));
-    }
-
-    #[test]
-    fn repo_script_stops_at_first_failure_and_interrupt_stops_running_scripts() {
-        let spec = LoginShell::repo_script("echo one\nfalse\necho never")
-            .current_dir("/tmp")
-            .terminal();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut session = TerminalSession::spawn(&spec, "setup:api", 80, 24, move |code| {
-            let _ = tx.send(code);
-        })
-        .unwrap();
-        assert_eq!(rx.recv_timeout(Duration::from_secs(20)).unwrap(), Some(1));
-        let replay = session.scrollback.lock().unwrap().replay();
-        assert!(replay.contains("one") && !replay.contains("never"));
-        session.terminate();
-
-        let spec = LaunchSpec {
-            program: "/bin/sh".to_string(),
-            args: vec!["-c".to_string(), "sleep 30".to_string()],
-            env: vec![],
-            env_remove: vec![],
-            cwd: "/tmp".to_string(),
-        };
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut session = TerminalSession::spawn(&spec, "setup:api", 80, 24, move |code| {
-            let _ = tx.send(code);
-        })
-        .unwrap();
-        session.interrupt_after(Duration::ZERO);
-        rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(matches!(session.status(), TermStatus::Exited { .. }));
-        session.terminate();
-    }
-
-    #[test]
-    fn interrupting_a_script_that_ignores_the_polite_signal_kills_it() {
-        let spec = LaunchSpec {
-            program: "/bin/sh".to_string(),
-            args: vec![
-                "-c".to_string(),
-                "trap '' TERM; echo ready; while :; do sleep 1; done".to_string(),
-            ],
-            env: vec![],
-            env_remove: vec![],
-            cwd: "/tmp".to_string(),
-        };
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut session = TerminalSession::spawn(&spec, "setup:api", 80, 24, move |code| {
-            let _ = tx.send(code);
-        })
-        .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !session
-            .scrollback
-            .lock()
-            .unwrap()
-            .replay()
-            .contains("ready")
-        {
-            assert!(Instant::now() < deadline, "script did not start");
-            thread::sleep(Duration::from_millis(10));
-        }
-        session.interrupt_after(Duration::ZERO);
-        rx.recv_timeout(Duration::from_secs(20)).unwrap();
-        assert!(matches!(session.status(), TermStatus::Exited { .. }));
-        session.terminate();
     }
 
     #[test]
@@ -1193,66 +666,5 @@ mod tests {
         {
             session.terminate();
         }
-    }
-
-    #[test]
-    fn spawn_replays_output_and_reports_exit_code() {
-        let spec = LaunchSpec {
-            program: "/bin/sh".to_string(),
-            args: vec!["-c".to_string(), "printf hi; exit 3".to_string()],
-            env: vec![],
-            env_remove: vec![],
-            cwd: "/tmp".to_string(),
-        };
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut session = TerminalSession::spawn(&spec, "test", 80, 24, move |code| {
-            let _ = tx.send(code);
-        })
-        .unwrap();
-        let code = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert_eq!(code, Some(3));
-        assert_eq!(session.status(), TermStatus::Exited { code: Some(3) });
-        assert!(session.scrollback.lock().unwrap().replay().contains("hi"));
-        session.terminate();
-    }
-
-    fn shell(script: &str) -> LaunchSpec {
-        LaunchSpec {
-            program: "/bin/sh".to_string(),
-            args: vec!["-c".to_string(), script.to_string()],
-            env: vec![],
-            env_remove: vec![],
-            cwd: "/tmp".to_string(),
-        }
-    }
-
-    #[test]
-    fn headless_scripts_return_their_output_and_exit_code() {
-        let finished = run_headless(&shell("printf done; exit 2"), "command", None).unwrap();
-        assert_eq!(finished.code, Some(2));
-        assert!(!finished.timed_out);
-        assert!(finished.output.contains("done"));
-
-        let finished = run_headless(
-            &shell("printf ok"),
-            "command",
-            Some(Duration::from_secs(20)),
-        )
-        .unwrap();
-        assert_eq!((finished.code, finished.timed_out), (Some(0), false));
-    }
-
-    #[test]
-    fn headless_scripts_are_interrupted_after_their_timeout() {
-        let started = Instant::now();
-        let finished = run_headless(
-            &shell("printf started; sleep 30"),
-            "command",
-            Some(Duration::from_secs(1)),
-        )
-        .unwrap();
-        assert!(finished.timed_out);
-        assert!(finished.output.contains("started"));
-        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }

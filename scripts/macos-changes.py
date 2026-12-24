@@ -8,7 +8,7 @@ from pathlib import Path
 
 from change_files import base_content, changed_paths, current_content, git, only_app_version_changed
 
-LIBRARY_ROOT = "src-tauri/src"
+LIBRARY_ROOTS = ("src-tauri/src", "src-tauri/crates")
 MODULE_ROOT_FILES = {"lib.rs", "main.rs", "mod.rs"}
 MACOS_CONTENT = re.compile(
     r'target_os\s*=\s*"macos"'
@@ -18,7 +18,7 @@ MACOS_CFG = re.compile(r'^#\[cfg\((?!.*\bnot\()[^\]]*target_os\s*=\s*"macos"')
 PATH_ATTRIBUTE = re.compile(r'^#\[path\s*=\s*"([^"]+)"\]')
 MODULE_DECLARATION = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;")
 NATIVE_AREAS = (
-    "src-tauri/src/commands/login_shell.rs",
+    "src-tauri/crates/base/src/login_shell.rs",
     "src-tauri/src/commands/agent_notifications.rs",
     "src-tauri/src/commands/code_server/view.rs",
     "src-tauri/src/commands/embedded/",
@@ -29,6 +29,7 @@ NATIVE_AREAS = (
 )
 BUILD_INPUTS = (
     "src-tauri/Cargo.toml",
+    "src-tauri/crates/*/Cargo.toml",
     "src-tauri/Cargo.lock",
     "src-tauri/tauri*.conf.json",
     ".github/workflows/macos.yml",
@@ -74,8 +75,9 @@ def macos_modules(declaring_file, source):
 
 def macos_module_files():
     files = set()
-    for path in sorted(Path(LIBRARY_ROOT).rglob("*.rs")):
-        files.update(macos_modules(path.as_posix(), path.read_text(errors="replace")))
+    for root in LIBRARY_ROOTS:
+        for path in sorted(Path(root).rglob("*.rs")):
+            files.update(macos_modules(path.as_posix(), path.read_text(errors="replace")))
     return files
 
 

@@ -13,6 +13,7 @@ pub fn write_executable(path: &Path, contents: &str) {
     assert!(output.status.success(), "{output:?}");
 }
 
+#[cfg(test)]
 mod tests {
     use super::*;
 

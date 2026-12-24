@@ -111,8 +111,20 @@ describe("macOS change detection", () => {
     ]);
   });
 
+  it("flags macOS modules of the other workspace crates", () => {
+    commit({
+      "src-tauri/crates/base/src/lib.rs": '#[cfg(target_os = "macos")]\nmod native;\nmod shared;\n',
+    });
+    const declared = git("rev-parse", "HEAD");
+    commit({
+      "src-tauri/crates/base/src/native.rs": "pub fn run() {}\n",
+      "src-tauri/crates/base/src/shared.rs": "pub fn run() {}\n",
+    });
+    expect(detect(declared)).toEqual(["src-tauri/crates/base/src/native.rs"]);
+  });
+
   it.each([
-    "src-tauri/src/commands/login_shell.rs",
+    "src-tauri/crates/base/src/login_shell.rs",
     "src-tauri/src/commands/agent_notifications.rs",
     "src-tauri/src/commands/code_server/view.rs",
     "src-tauri/src/commands/embedded/registry.rs",
@@ -126,6 +138,7 @@ describe("macOS change detection", () => {
 
   it.each([
     "src-tauri/Cargo.toml",
+    "src-tauri/crates/base/Cargo.toml",
     "src-tauri/Cargo.lock",
     "src-tauri/tauri.conf.json",
     "src-tauri/tauri.snapshot.conf.json",

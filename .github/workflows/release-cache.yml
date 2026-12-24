@@ -8,6 +8,7 @@ on:
     paths:
       - "src-tauri/Cargo.lock"
       - "src-tauri/Cargo.toml"
+      - "src-tauri/crates/*/Cargo.toml"
       - ".github/workflows/release-cache.yml"
       - ".github/workflows/release.yml"
   # GitHub evicts caches unused for 7 days and stable Rust changes every 6 weeks.

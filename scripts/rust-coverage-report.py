@@ -4,6 +4,8 @@ import re
 import subprocess
 from pathlib import Path
 
+CRATE_SOURCES = ("src-tauri/src", "src-tauri/crates")
+
 
 def generated_command_regions(report):
     candidates = {}
@@ -75,8 +77,8 @@ def normalize_lcov(lcov, ignored):
 
 def current_diff(base):
     ancestor = subprocess.check_output(["git", "merge-base", base, "HEAD"]).strip().decode()
-    patch = subprocess.check_output(["git", "diff", ancestor, "--", "src-tauri/src"])
-    for name in subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "-z", "--", "src-tauri/src"]).split(b"\0"):
+    patch = subprocess.check_output(["git", "diff", ancestor, "--", *CRATE_SOURCES])
+    for name in subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "-z", "--", *CRATE_SOURCES]).split(b"\0"):
         if name:
             diff = subprocess.run(["git", "diff", "--no-index", "--", "/dev/null", name.decode()], stdout=subprocess.PIPE, check=False)
             if diff.returncode not in (0, 1):

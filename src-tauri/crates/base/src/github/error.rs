@@ -2,8 +2,8 @@
 
 use std::fmt;
 
-use crate::commands::process::tail;
-use crate::commands::redact::redact;
+use crate::process::tail;
+use crate::redact::redact;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GithubFailure {

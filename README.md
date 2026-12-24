@@ -182,9 +182,11 @@ The required check, **Rust (macOS, clippy, coverage)**, passes when that job pas
 Reproduce the native tests on macOS with:
 
 ```bash
-CARGO_TARGET_DIR="$HOME/.cache/worktreemanager-target" cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- commands::login_shell::tests:: commands::agent_notifications::tests:: commands::embedded:: menu::tests::
+CARGO_TARGET_DIR="$HOME/.cache/worktreemanager-target" cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- login_shell::tests:: commands::agent_notifications::tests:: commands::embedded:: menu::tests::
 CARGO_TARGET_DIR="$HOME/.cache/worktreemanager-target" cargo test --locked --manifest-path src-tauri/Cargo.toml --test menu
 ```
+
+The menu test also rebuilds the development binary with test isolation: it ignores your Git config and shell profiles. Start shared or local development again before using the [development CLI](#development).
 
 Manual macOS smoke checks remain necessary for title-bar dragging and subsequent clicks, actual keyboard/focus behavior across task switches, interactive embedded editor/terminal sessions, external GUI editor launches and real notification permission/click flows. The automated WebKit regression does not cover the complete app UI.
 

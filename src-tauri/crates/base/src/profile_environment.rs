@@ -7,8 +7,8 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::github::run_process;
-use super::login_shell::{LoginShell, RECHECK_AFTER};
+use crate::github::run_process;
+use crate::login_shell::{LoginShell, RECHECK_AFTER};
 
 const MARKER: &str = "WTM_PROFILE_ENVIRONMENT";
 
@@ -28,9 +28,9 @@ exec powershell.exe -NoProfile -NonInteractive -Command '[Console]::OutputEncodi
 /// Variables the shell sets about itself, not about the user.
 const SHELL_OWN: [&str; 4] = ["PWD", "OLDPWD", "SHLVL", "_"];
 
-pub(crate) type Variables = BTreeMap<String, String>;
+pub type Variables = BTreeMap<String, String>;
 
-pub(crate) struct ProfileEnvironment {
+pub struct ProfileEnvironment {
     variables: Option<Variables>,
     read_at: Instant,
 }
@@ -44,7 +44,7 @@ impl ProfileEnvironment {
 
 type Reader = Box<dyn Fn() -> Option<Variables> + Send + Sync>;
 
-pub(crate) struct ProfileEnvironments {
+pub struct ProfileEnvironments {
     read: Reader,
     recheck_after: Duration,
     current: Mutex<Option<Arc<ProfileEnvironment>>>,
@@ -103,7 +103,7 @@ impl ProfileEnvironments {
     }
 }
 
-pub(crate) fn profile_environments() -> &'static ProfileEnvironments {
+pub fn profile_environments() -> &'static ProfileEnvironments {
     static ENVIRONMENTS: OnceLock<ProfileEnvironments> = OnceLock::new();
     ENVIRONMENTS.get_or_init(|| {
         ProfileEnvironments::new(
@@ -113,11 +113,11 @@ pub(crate) fn profile_environments() -> &'static ProfileEnvironments {
     })
 }
 
-pub(crate) fn dump_launch() -> LoginShell {
+pub fn dump_launch() -> LoginShell {
     LoginShell::script(DUMP).args([MARKER])
 }
 
-pub(crate) fn read_variables(mut command: Command, timeout: Duration) -> Option<Variables> {
+pub fn read_variables(mut command: Command, timeout: Duration) -> Option<Variables> {
     let stdout = run_process(&mut command, &[], timeout, false).ok()?;
     parse_variables(&String::from_utf8_lossy(&stdout))
 }

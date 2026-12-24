@@ -13,6 +13,9 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+const LCOV = "SF:/repo/src-tauri/crates/base/src/lib.rs\nend_of_record\n";
+const TEST_TOOLS = ["unit tests", "base tests", "menu"];
+
 let directory: string;
 
 function executable(name: string, source: string) {
@@ -25,7 +28,7 @@ beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "wtm-rust-coverage-"));
   mkdirSync(join(directory, "bin"));
   mkdirSync(join(directory, "scripts"));
-  mkdirSync(join(directory, "src-tauri"));
+  mkdirSync(join(directory, "src-tauri/crates/base"), { recursive: true });
   copyFileSync(resolve("scripts/rust-coverage.sh"), join(directory, "scripts/rust-coverage.sh"));
   copyFileSync(
     resolve("scripts/rust-coverage-report.py"),
@@ -68,23 +71,24 @@ if (args.includes("--version")) {
   for (const [name, kind, test] of [
     ["app_lib", ["rlib"], false],
     ["app_lib", ["rlib"], true],
+    ["wtm_base", ["lib"], true],
     ["worktree-manager", ["bin"], false],
     ["menu", ["test"], false],
   ]) {
-    if (process.env.MISSING_UNIT && name === "app_lib") continue;
+    if (name === process.env.MISSING_UNIT) continue;
     console.log(JSON.stringify({
       reason: "compiler-artifact", target: { name, kind }, profile: { test },
-      executable: path.join(process.cwd(), "bin", test ? "unit tests" : name),
+      executable: path.join(process.cwd(), "bin", test ? (name === "app_lib" ? "unit tests" : "base tests") : name),
       fresh: process.env.FRESH === "1",
     }));
   }
   console.log(JSON.stringify({reason: "build-finished", success: true}));
 } else if (args.includes("report")) {
-  fs.writeFileSync(args[args.indexOf("--output-path") + 1], args.includes("--json") && !args.includes("--summary-only") ? '{"data":[{"functions":[]}]}' : "report");
+  fs.writeFileSync(args[args.indexOf("--output-path") + 1], args.includes("--lcov") ? process.env.TEST_LCOV || ${JSON.stringify(LCOV)} : args.includes("--json") && !args.includes("--summary-only") ? '{"data":[{"functions":[]}]}' : "report");
 }
 `
   );
-  for (const name of ["unit tests", "menu"]) {
+  for (const name of ["unit tests", "base tests", "menu"]) {
     executable(
       name,
       `const fs = require("node:fs");
@@ -168,8 +172,8 @@ describe("Rust coverage pipeline", () => {
       ]);
       expect(commands.find((call) => call.tool === "unit tests")?.args).toEqual([]);
       expect(commands.find((call) => call.tool === "menu")?.args).toEqual([]);
-      const tests = commands.filter((call) => call.tool === "unit tests" || call.tool === "menu");
-      expect(tests).toHaveLength(2);
+      const tests = commands.filter((call) => TEST_TOOLS.includes(call.tool));
+      expect(tests).toHaveLength(3);
       expect(tests.every((call) => call.cwd === realpathSync(join(directory, "src-tauri")))).toBe(
         true
       );
@@ -184,15 +188,15 @@ describe("Rust coverage pipeline", () => {
         "fixture patch\n"
       );
       expect(readFileSync(join(directory, "coverage/rust/macos/diff-lcov.info"), "utf8")).toBe(
-        "report"
+        LCOV
       );
       expect(
         commands.find((call) => call.tool === "git" && call.args[0] === "merge-base")?.args
       ).toEqual(["merge-base", "fixture-base", "HEAD"]);
       expect(commands.find((call) => call.tool === "git" && call.args[0] === "diff")?.args).toEqual(
-        ["diff", "fixture-ancestor", "--", "src-tauri/src"]
+        ["diff", "fixture-ancestor", "--", "src-tauri/src", "src-tauri/crates"]
       );
-      expect(readFileSync(join(directory, "coverage/rust/macos/lcov.info"), "utf8")).toBe("report");
+      expect(readFileSync(join(directory, "coverage/rust/macos/lcov.info"), "utf8")).toBe(LCOV);
       expect(readFileSync(join(directory, "coverage/rust/macos/summary.json"), "utf8")).toBe(
         "report"
       );
@@ -209,12 +213,10 @@ describe("Rust coverage pipeline", () => {
   });
 
   it.each([{ UNIT_EXIT: "7" }, { MENU_EXIT: "8" }])(
-    "reports coverage and runs both targets even when a test target fails (%j)",
+    "reports coverage and runs every target even when a test target fails (%j)",
     (env) => {
       expect(run(env).status).toBe(Number(env.UNIT_EXIT || env.MENU_EXIT));
-      expect(
-        calls().filter((call) => call.tool === "unit tests" || call.tool === "menu")
-      ).toHaveLength(2);
+      expect(calls().filter((call) => TEST_TOOLS.includes(call.tool))).toHaveLength(3);
       expect(calls().at(-1)?.tool).toBe("diff-cover");
     }
   );
@@ -263,16 +265,30 @@ describe("Rust coverage pipeline", () => {
     );
   });
 
-  it("rejects a build without the unit tests before running partial coverage", () => {
-    const result = run({ MISSING_UNIT: "1" });
+  it.each(["app_lib", "wtm_base"])("rejects a build without the %s unit tests", (name) => {
+    const result = run({ MISSING_UNIT: name });
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("Expected the app_lib unit test executable");
-    expect(calls().some((call) => call.tool === "unit tests" || call.tool === "menu")).toBe(false);
+    expect(result.stderr).toContain(`Expected the unit test executables of ${name}`);
+    expect(calls().some((call) => TEST_TOOLS.includes(call.tool))).toBe(false);
+  });
+
+  it("reports every workspace crate", () => {
+    expect(run().status).toBe(0);
+    const reports = calls().filter((call) => call.args.includes("report"));
+    expect(reports).toHaveLength(3);
+    expect(reports.every((call) => call.args.includes("--workspace"))).toBe(true);
+  });
+
+  it("rejects a report that leaves out a workspace crate", () => {
+    const result = run({ TEST_LCOV: "SF:/repo/src-tauri/src/lib.rs\nend_of_record\n" });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("does not include src-tauri/crates/base/");
+    expect(calls().some((call) => call.tool === "diff-cover")).toBe(false);
   });
 
   it("does not run tests after a compilation failure", () => {
     expect(run({ BUILD_EXIT: "9" }).status).toBe(9);
-    expect(calls().some((call) => call.tool === "unit tests" || call.tool === "menu")).toBe(false);
+    expect(calls().some((call) => TEST_TOOLS.includes(call.tool))).toBe(false);
   });
 
   it("rejects an unexpected coverage tool version", () => {
@@ -321,7 +337,7 @@ print("src-tauri/src/commands/new module.rs")
       "*src-tauri/src/commands/new module.rs",
     ]);
     expect(diffCover).toContain("--diff-file=coverage/rust/linux/changes.diff");
-    expect(readFileSync(join(directory, "coverage/rust/linux/lcov.info"), "utf8")).toBe("report");
+    expect(readFileSync(join(directory, "coverage/rust/linux/lcov.info"), "utf8")).toBe(LCOV);
   });
 
   it("requires macOS or Linux", () => {

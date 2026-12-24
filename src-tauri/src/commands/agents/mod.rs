@@ -7,14 +7,12 @@ pub mod claude;
 pub mod codex;
 pub mod grok;
 pub mod opencode;
-pub mod permission;
 #[cfg(debug_assertions)]
 pub mod replay;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -23,7 +21,8 @@ use super::agent_usage::UsageSource;
 use super::chat::{ChatItem, ConversationFork, Launch, SessionList};
 
 pub use super::login_shell::LaunchSpec;
-use permission::{PermissionMode, PermissionPolicy};
+use permission::PermissionPolicy;
+pub use wtm_base::agents::{permission, AgentCapabilities, AgentDescriptor, ForkMethod};
 
 pub struct LaunchContext<'a> {
     pub canonical_dir: &'a str,
@@ -72,55 +71,6 @@ pub(crate) struct ForkLaunch {
     pub conversation: String,
     /// Each message of `source` the fork copied under a new id, with that id.
     pub copied: Vec<(String, String)>,
-}
-
-/// How a conversation is rewound to an earlier message.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ForkMethod {
-    /// The running session forks over its own protocol; nothing is relaunched.
-    InSession,
-    /// A new process launched through `fork_launch` replaces the session.
-    Relaunch,
-}
-
-/// What an agent supports, declared by its adapter so callers need not know which agent it is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentCapabilities {
-    /// `None` when conversations cannot be rewound.
-    pub fork: Option<ForkMethod>,
-    pub review: bool,
-    pub rename: bool,
-    pub archive: bool,
-    pub models: bool,
-    pub effort: bool,
-    /// The permission policies a session of this agent can run under.
-    pub permission_modes: &'static [PermissionMode],
-    pub interrupt: bool,
-    /// A message sent during a turn steers it instead of waiting in a queue.
-    pub steer: bool,
-    pub compact: bool,
-    pub images: bool,
-    /// Chat runs without a terminal, over the agent's stdio protocol.
-    pub headless: bool,
-    /// Unattended sessions enforce per-session allow and deny tool rules.
-    pub tool_rules: bool,
-    /// Unattended sessions can let the agent's classifier approve calls no tool rule covers.
-    pub classifier_approval: bool,
-    /// Unattended sessions can run unable to edit files or run mutating tools.
-    pub read_only: bool,
-    /// A session can be held to a JSON schema; its final reply is then the JSON it produced.
-    pub structured_output: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentDescriptor {
-    pub id: &'static str,
-    pub label: &'static str,
-    pub installed: bool,
-    pub capabilities: AgentCapabilities,
 }
 
 pub(crate) trait AgentAdapter: Send + Sync {
@@ -297,6 +247,7 @@ pub fn forget_session(agent: &str, ctx: &LaunchContext) {
 
 #[cfg(test)]
 mod tests {
+    use super::permission::PermissionMode;
     use super::*;
 
     #[test]

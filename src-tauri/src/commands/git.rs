@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Runtime};
 use tauri_plugin_store::StoreExt;
 use tokio::sync::Semaphore;
+pub use wtm_base::git::{git_command, GIT_ENV_SCRUB};
 
 static WORKTREE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
 
@@ -53,37 +54,6 @@ fn matching_worktree(repo_path: &str, path: &str, branch: &str) -> Result<bool, 
                     .as_ref()
                     == Some(&destination)
         }))
-}
-
-pub(crate) const GIT_ENV_SCRUB: &[&str] = &[
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_CONFIG",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_IMPLICIT_WORK_TREE",
-    "GIT_GRAFT_FILE",
-    "GIT_INDEX_FILE",
-    "GIT_NO_REPLACE_OBJECTS",
-    "GIT_REPLACE_REF_BASE",
-    "GIT_PREFIX",
-    "GIT_SHALLOW_FILE",
-    "GIT_COMMON_DIR",
-];
-
-pub(crate) fn git_command() -> Command {
-    let mut command = Command::new("git");
-    crate::platform::hide_console(&mut command);
-    for variable in GIT_ENV_SCRUB {
-        command.env_remove(variable);
-    }
-    #[cfg(test)]
-    command
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1");
-    command
 }
 
 #[derive(Serialize)]
@@ -1079,6 +1049,19 @@ mod tests {
             resolve_manual_worktree_blocking(root, base, "feature".into(), vec![first.path])
                 .unwrap();
         assert_eq!(owned.branch_name, format!("{}-2", first.branch_name));
+    }
+
+    #[test]
+    fn app_tests_ignore_the_git_config_and_profiles_of_the_machine() {
+        let command = git_command();
+        let global_config = command
+            .get_envs()
+            .find(|(name, _)| *name == "GIT_CONFIG_GLOBAL");
+        assert_eq!(global_config.unwrap().1.unwrap(), "/dev/null");
+        let homes = crate::commands::login_shell::test_home();
+        assert!(homes
+            .iter()
+            .all(|home| home.is_some_and(|(_, path)| path == "/nonexistent")));
     }
 
     #[test]
