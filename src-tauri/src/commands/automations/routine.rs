@@ -19,7 +19,7 @@ mod resume;
 mod selection_agent;
 mod takeover;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 mod waits;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -57,9 +57,8 @@ use super::store::events::{
 use super::store::RunStore;
 use super::wait::Watchers;
 use super::watchers::{self, CliWatchForge};
+use crate::commands::agent_session::{truncate_to, AutomationItem, SettledRequest, TurnEnd};
 use crate::commands::agents::permission::{Grant, UnattendedMode};
-use crate::commands::chat::tabs::AutomationItem;
-use crate::commands::chat::{truncate_to, SettledRequest, TurnEnd};
 pub(super) use app::{resolved as resolved_task, task_of};
 use commands::{Item, TaskCommands};
 pub use leases::LeasePools;
@@ -100,7 +99,7 @@ impl ResolvedTask {
         }
     }
 
-    pub(super) fn is_scratch(&self) -> bool {
+    pub(crate) fn is_scratch(&self) -> bool {
         self.id.is_empty()
     }
 

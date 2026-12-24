@@ -14,7 +14,8 @@ use super::headless::HeadlessRequest;
 use super::model::ChatStatus;
 use super::subagents::{self, subagent_store, LaunchedChat, ParentChat};
 use super::tabs::{self, announce, tab_store, ChatTab, TabStore, MAIN_TAB};
-use super::{conversation_store, primary_folder, ChatOwner, ChatRegistry, ChatSession, TurnEnd};
+use super::{conversation_store, primary_folder, ChatOwner, ChatRegistry, ChatSession};
+use crate::commands::agent_session::TurnEnd;
 use crate::commands::agents::permission::PermissionPolicy;
 use crate::commands::agents::{AgentDescriptor, Agents};
 

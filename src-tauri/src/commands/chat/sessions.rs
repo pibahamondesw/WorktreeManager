@@ -10,6 +10,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::Value;
 
+use super::super::agent_session::truncate_to;
 use super::super::process::OwnedProcess;
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(20);
@@ -35,20 +36,6 @@ pub struct SessionList {
 
 pub(crate) fn truncate(text: &str) -> String {
     truncate_to(text, TITLE_CHARS)
-}
-
-/// The first non-blank line of `text`, cut to `limit` characters.
-pub(crate) fn truncate_to(text: &str, limit: usize) -> String {
-    let line = text
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("")
-        .trim();
-    if line.chars().count() <= limit {
-        return line.to_string();
-    }
-    let cut: String = line.chars().take(limit).collect();
-    format!("{cut}…")
 }
 
 /// Send JSON lines to a one-shot agent process and return the reply that `done` recognises.

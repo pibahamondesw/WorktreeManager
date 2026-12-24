@@ -17,7 +17,7 @@ use super::{
     settled_event, ResolvedTask, RoutineExecutor, SessionLaunch, SettledAsk, WriterLog,
     SESSION_NAME_CHARS,
 };
-use crate::commands::chat::{truncate_to, TurnEnd};
+use crate::commands::agent_session::{truncate_to, TurnEnd};
 
 const ATTEMPT: u32 = 0;
 
