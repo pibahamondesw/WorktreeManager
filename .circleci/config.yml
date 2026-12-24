@@ -1,0 +1,81 @@
+# Runs the checks of the "Rust (macOS on GitHub)" job in macos.yml when the "run-ci" label is added
+# to a PR, by hand or by macos-fallback.yml. It holds no secrets and must stay in sync with that job.
+version: 2.1
+
+jobs:
+  rust-macos:
+    macos:
+      xcode: "27.3.0"
+    resource_class: m4pro.medium
+    environment:
+      RUST_TOOLCHAIN: 1.93.1
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      CARGO_TARGET_DIR: /Users/distiller/project/src-tauri/target/clippy
+      CARGO_LLVM_COV_TARGET_DIR: /Users/distiller/project/src-tauri/target/llvm-cov-pilot
+      COVERAGE_BASE: origin/main
+    steps:
+      - run:
+          name: Record start time
+          command: date -u +%Y-%m-%dT%H:%M:%SZ | tee /tmp/started-at
+      - checkout
+      - run:
+          name: Fetch main for the coverage diff
+          command: git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+      - run:
+          name: Install pinned Rust, Clippy and LLVM tools
+          command: |
+            if ! command -v rustup > /dev/null; then
+              curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            fi
+            echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> "$BASH_ENV"
+            export PATH="$HOME/.cargo/bin:$PATH"
+            rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy,llvm-tools-preview
+            rustup default "$RUST_TOOLCHAIN"
+      - run:
+          name: Install diff-cover
+          command: |
+            python3 --version
+            python3 -m venv "$HOME/coverage-venv"
+            "$HOME/coverage-venv/bin/pip" install -r scripts/coverage-requirements.txt
+            echo 'export PATH="$HOME/coverage-venv/bin:$PATH"' >> "$BASH_ENV"
+      - run:
+          name: Install cargo-llvm-cov
+          command: |
+            archive=/tmp/cargo-llvm-cov.tar.gz
+            curl -fsSL https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.1/cargo-llvm-cov-aarch64-apple-darwin.tar.gz -o "$archive"
+            echo "7e821a6c90c0884f79f759f5d9be50799ade67bb82515186d922f26032ef43b8  $archive" | shasum -a 256 --check
+            tar -xzf "$archive" -C "$HOME/.cargo/bin" cargo-llvm-cov
+      - restore_cache:
+          keys:
+            - v1-rust-macos-llvm-cov-0.9.1-{{ checksum "src-tauri/Cargo.lock" }}
+      - run:
+          name: Clippy
+          no_output_timeout: 20m
+          command: cargo clippy --locked --all-targets --manifest-path src-tauri/Cargo.toml -- -D warnings
+      - run:
+          name: Measure Rust coverage and test the native menu
+          no_output_timeout: 20m
+          command: sh scripts/rust-coverage.sh
+      - run:
+          name: Report build sizes and elapsed time
+          when: always
+          command: |
+            du -sh "$CARGO_TARGET_DIR" "$CARGO_LLVM_COV_TARGET_DIR" "$HOME/.cargo/registry" 2> /dev/null || true
+            echo "Started at $(cat /tmp/started-at), finished at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      - save_cache:
+          key: v1-rust-macos-llvm-cov-0.9.1-{{ checksum "src-tauri/Cargo.lock" }}
+          paths:
+            - ~/.cargo/registry/index
+            - ~/.cargo/registry/cache
+            - ~/.cargo/git/db
+            - src-tauri/target/clippy
+            - src-tauri/target/llvm-cov-pilot
+      - store_artifacts:
+          path: coverage/rust/macos
+          when: always
+
+workflows:
+  macos:
+    jobs:
+      - rust-macos

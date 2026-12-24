@@ -4,7 +4,7 @@ name: Retry jobs without a runner
 on:
   # It runs main's copy of this workflow and script, never the code of the run it inspects.
   workflow_run: # zizmor: ignore[dangerous-triggers]
-    workflows: [CI, JavaScript dependency audit, Release, Release cache]
+    workflows: [CI, macOS, JavaScript dependency audit, Release, Release cache]
     types: [completed]
 
 permissions: {}

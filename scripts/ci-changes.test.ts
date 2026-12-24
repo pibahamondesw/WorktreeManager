@@ -101,7 +101,12 @@ describe("CI areas of a PR", () => {
       [".github/workflows/release.yml"],
       ["frontend", "workflow_security", "workflow_lint"],
     ],
-    ["the CI workflow", [".github/workflows/ci.yml"], AREAS],
+    ["the CI workflow", [".github/workflows/ci.yml"], AREAS.filter((area) => area !== "macos")],
+    [
+      "the macOS workflow",
+      [".github/workflows/macos.yml"],
+      ["frontend", "macos", "workflow_security", "workflow_lint"],
+    ],
   ])("selects the areas of %s", (_, paths, expected) => {
     commit(Object.fromEntries(paths.map((path) => [path, "changed\n"])));
     expect(areas("pull_request")).toEqual(expected);

@@ -21,9 +21,11 @@ const passed = { id: 1, name: "Lint", conclusion: "success" };
 const skipped = { id: 2, name: "Docs", conclusion: "skipped" };
 const noRunner = { id: 3, name: "macOS", conclusion: "cancelled" };
 const broken = { id: 4, name: "Tests", conclusion: "failure" };
-const requiredChecks = ["Rust (clippy, fmt, test)", "Frontend (lint, typecheck, test)"].map(
-  (name, index) => ({ id: 5 + index, name, conclusion: "failure" })
-);
+const requiredChecks = [
+  "Rust (clippy, fmt, test)",
+  "Frontend (lint, typecheck, test)",
+  "Rust (macOS, clippy, coverage)",
+].map((name, index) => ({ id: 5 + index, name, conclusion: "failure" }));
 
 let directory: string;
 beforeEach(() => {
