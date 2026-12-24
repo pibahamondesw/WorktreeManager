@@ -52,7 +52,7 @@ mod window;
 
 pub(crate) use automation_tabs::ItemTab;
 pub(crate) use conversations::ConversationFork;
-pub(crate) use headless::{HeadlessRequest, SettledRequest, TurnEnd};
+pub(crate) use headless::HeadlessRequest;
 pub use interrupted::record_interrupted_sessions;
 pub(crate) use model::{ChatItem, ItemKind, PlanUsage, Question, QuestionOption, UsageWindow};
 #[cfg(test)]
@@ -62,9 +62,7 @@ pub(crate) mod test_support {
         ProviderOutput,
     };
 }
-pub(crate) use sessions::{
-    exchange, truncate, truncate_to, SessionList, SessionSummary, LIST_LIMIT,
-};
+pub(crate) use sessions::{exchange, truncate, SessionList, SessionSummary, LIST_LIMIT};
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};

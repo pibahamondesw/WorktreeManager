@@ -1,8 +1,7 @@
 //! The executor's ports in the running app: definitions from the automations directory, tasks
-//! through the frontend Operations over the CLI bridge and sessions in the chat registry.
+//! through the frontend Operations over the CLI bridge and the sessions the app gives it.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
@@ -11,15 +10,10 @@ use super::super::definition::{self, AutomationDefinition};
 use super::super::publish::CliForge;
 use super::super::store::RunStore;
 use super::{
-    Definitions, NewTask, OperationsBridge, ResolvedTask, RoutineExecutor, SessionLaunch, Sessions,
-    TaskFailure, Tasks,
+    Definitions, NewTask, OperationsBridge, ResolvedTask, RoutineExecutor, Sessions, TaskFailure,
+    Tasks,
 };
-use crate::commands::agents::permission::{PermissionPolicy, UnattendedPolicy};
-use crate::commands::agents::Agents;
-use crate::commands::chat::tabs::AutomationItem;
-use crate::commands::chat::{ChatRegistry, HeadlessRequest, ItemTab, SettledRequest, TurnEnd};
 
-const DEFAULT_MODEL: &str = "default";
 /// Tells the main window, with the automation's name, to reload its runs and Inbox.
 pub(crate) const RUNS_CHANGED_EVENT: &str = "automation-runs-changed";
 
@@ -29,13 +23,14 @@ impl RoutineExecutor {
     pub fn of<R: Runtime>(
         app: &AppHandle<R>,
         bridge: Arc<dyn OperationsBridge>,
+        sessions: Arc<dyn Sessions>,
     ) -> Result<Self, String> {
         let handle = app.clone();
         let executor = Self::new(
             RunStore::of(app)?,
             Arc::new(AppDefinitions(app.clone())),
             Arc::new(BridgeTasks(bridge.clone())),
-            Arc::new(ChatSessions(app.clone())),
+            sessions,
             Arc::new(CliForge::default()),
             bridge,
         )
@@ -155,96 +150,6 @@ fn paths(members: &[Value]) -> Vec<String> {
         .iter()
         .filter_map(|member| member["path"].as_str().map(String::from))
         .collect()
-}
-
-/// The run log records the item as completed, failed or canceled.
-fn item_ended<R: Runtime>(app: &AppHandle<R>, item: &AutomationItem) -> bool {
-    RunStore::of(app)
-        .and_then(|store| store.run(&item.automation, &item.run_id))
-        .is_ok_and(|run| {
-            run.items
-                .iter()
-                .any(|logged| logged.id == item.item && logged.status.is_terminal())
-        })
-}
-
-struct ChatSessions<R: Runtime>(AppHandle<R>);
-
-impl<R: Runtime> Sessions for ChatSessions<R> {
-    fn available(&self, agent: &str) -> bool {
-        Agents::of(&self.0)
-            .get(agent)
-            .is_ok_and(|adapter| adapter.installed())
-    }
-
-    fn start(&self, task: &ResolvedTask, launch: &SessionLaunch) -> Result<String, String> {
-        let registry = self.0.state::<ChatRegistry>();
-        let agent = &launch.agent;
-        let request = HeadlessRequest {
-            folders: task.folders.clone(),
-            resume: launch.resume.clone(),
-            fork: None,
-            output_schema: launch.output_schema.clone(),
-            env: launch.env.clone(),
-            name: Some(launch.name.clone()),
-        };
-        let policy = PermissionPolicy::Unattended(UnattendedPolicy {
-            grants: launch.grants.clone(),
-            read_only: launch.read_only,
-            ..agent.permission.clone()
-        });
-        let session_id = match launch.task_tab.as_ref().filter(|_| !task.is_scratch()) {
-            Some(item) => {
-                let tab = ItemTab {
-                    item,
-                    ended: &|item| item_ended(&self.0, item),
-                };
-                registry.start_in_task_tab(&self.0, &task.id, &agent.id, request, policy, tab)?
-            }
-            None => registry.start_headless(&self.0, &task.id, &agent.id, request, policy)?,
-        };
-        let model = Some(agent.model.as_str()).filter(|model| *model != DEFAULT_MODEL);
-        registry
-            .configure_agent(&session_id, model, agent.effort.as_deref())
-            .inspect_err(|_| registry.close(&session_id))
-            .map(|()| session_id)
-    }
-
-    fn run_turn(&self, session_id: &str, prompt: &str, timeout: Duration) -> TurnEnd {
-        self.0
-            .state::<ChatRegistry>()
-            .run_turn(session_id, prompt, Instant::now() + timeout)
-    }
-
-    fn conversation(&self, session_id: &str) -> Option<String> {
-        self.0.state::<ChatRegistry>().conversation(session_id)
-    }
-
-    fn close(&self, session_id: &str) {
-        self.0.state::<ChatRegistry>().close(session_id);
-    }
-
-    fn settled_requests(&self, session_id: &str) -> Vec<SettledRequest> {
-        self.0.state::<ChatRegistry>().settled_requests(session_id)
-    }
-
-    fn steer(&self, agent: &str, session_id: &str, message: &str) -> bool {
-        let steers = Agents::of(&self.0)
-            .get(agent)
-            .is_ok_and(|adapter| adapter.capabilities().steer);
-        steers
-            && self
-                .0
-                .state::<ChatRegistry>()
-                .steer(session_id, message)
-                .unwrap_or(false)
-    }
-
-    fn interrupt(&self, session_id: &str) {
-        if let Err(error) = self.0.state::<ChatRegistry>().interrupt(session_id) {
-            log::warn!("Could not stop automation session {session_id}: {error}");
-        }
-    }
 }
 
 #[cfg(test)]

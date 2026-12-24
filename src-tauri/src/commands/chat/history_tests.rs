@@ -12,6 +12,7 @@ use super::super::agents::{
 use super::headless::HeadlessRequest;
 use super::history::{chat_history, chat_rewind_preview, chat_user_messages, HistoryAction};
 use super::*;
+use crate::commands::agent_session::TurnEnd;
 
 const AGENT: &str = r#"#!/usr/bin/env python3
 import json, os, pathlib, sys, time

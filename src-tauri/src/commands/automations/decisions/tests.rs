@@ -8,6 +8,7 @@ use tauri::App;
 
 use super::*;
 use crate::commands::agents::Agents;
+use crate::commands::automations::routine::tests::FakeSessions;
 use crate::commands::automations::routine::{OperationsBridge, RoutineExecutor};
 
 struct NoOperations;
@@ -82,7 +83,8 @@ impl Drop for Harness {
 #[test]
 fn decisions_are_kept_in_the_state_with_their_provenance_oldest_first() {
     let harness = Harness::new();
-    RoutineExecutor::of(harness.app.handle(), Arc::new(NoOperations)).unwrap();
+    let sessions = Arc::new(FakeSessions::default());
+    RoutineExecutor::of(harness.app.handle(), Arc::new(NoOperations), sessions).unwrap();
 
     let first = harness
         .decide("demo", "  Never use define_method \n", Actor::User)

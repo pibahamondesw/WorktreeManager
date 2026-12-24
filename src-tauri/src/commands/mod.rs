@@ -1,7 +1,9 @@
 pub mod agent_alerts;
 pub mod agent_notifications;
+pub mod agent_session;
 pub mod agent_usage;
 pub mod agents;
+pub mod automation_chat;
 pub mod automations;
 pub mod chat;
 #[cfg(target_os = "macos")]

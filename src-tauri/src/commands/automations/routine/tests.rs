@@ -188,7 +188,7 @@ impl Tasks for FakeTasks {
 }
 
 #[derive(Default)]
-struct FakeSessions {
+pub(in crate::commands::automations) struct FakeSessions {
     unavailable: bool,
     start_error: Option<String>,
     ends: Mutex<VecDeque<TurnEnd>>,

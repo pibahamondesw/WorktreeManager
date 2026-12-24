@@ -15,6 +15,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use super::model::SubagentLaunch;
 use super::subagents::{subagent_store, ParentChat};
 use super::{conversation_store, primary_folder, ChatRegistry};
+use crate::commands::agent_session::AutomationItem;
 
 pub const MAIN_TAB: &str = "main";
 const SIDE_TAB_PREFIX: &str = "side-";
@@ -48,14 +49,6 @@ pub struct ChatTab {
     /// writes there; a later item of the same automation may take the tab over once it ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation_item: Option<AutomationItem>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AutomationItem {
-    pub automation: String,
-    pub run_id: String,
-    pub item: String,
 }
 
 #[derive(Debug, PartialEq, Serialize)]

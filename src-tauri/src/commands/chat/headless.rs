@@ -13,41 +13,12 @@ use super::{
     prepare_launch, session_setup, start_session, ChatOrigin, ChatOwner, ChatRegistry, ChatSession,
     SessionTarget,
 };
+use crate::commands::agent_session::{SettledRequest, TurnEnd};
 use crate::commands::agents::permission::{PendingDefault, PermissionPolicy};
 use crate::commands::agents::{Agents, ChatRequest};
 
 const TURN_POLL: Duration = Duration::from_millis(250);
 pub(super) const START_POLL: Duration = Duration::from_millis(50);
-
-/// How a turn sent to a headless session ended.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum TurnEnd {
-    /// The agent finished its turn; `reply` is its last top-level message. A turn someone stopped
-    /// counts as an `error`; one a steer cut is not finished, since the steer continues it.
-    Completed {
-        reply: Option<String>,
-        error: bool,
-    },
-    /// The session ended before finishing the turn.
-    Ended {
-        code: Option<i32>,
-        message: Option<String>,
-    },
-    TimedOut,
-}
-
-/// A tool request an unattended session settled without anyone: denied by its rules, or resolved
-/// with its default because no one answered in time.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct SettledRequest {
-    /// The agent's id for the request: its tool use, or the pending request.
-    pub id: String,
-    pub tool: String,
-    pub input: Option<Value>,
-    pub allowed: bool,
-    /// A question to the user rather than a tool permission; `input` holds the questions.
-    pub question: bool,
-}
 
 /// Where a headless session runs, the conversation it continues if it is not a new one, the
 /// schema its final replies follow, the environment its agent process starts with and the name

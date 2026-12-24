@@ -10,8 +10,9 @@ use tauri::{AppHandle, Runtime};
 
 use super::conversations::ConversationStore;
 use super::headless::HeadlessRequest;
-use super::tabs::{self, announce, tab_store, AutomationItem, ChatTab, MAIN_TAB};
+use super::tabs::{self, announce, tab_store, ChatTab, MAIN_TAB};
 use super::{conversation_store, primary_folder, ChatRegistry, ChatSession, ChatStatus};
+use crate::commands::agent_session::AutomationItem;
 use crate::commands::agents::permission::PermissionPolicy;
 use crate::commands::agents::Agents;
 
