@@ -18,6 +18,7 @@ Usage: wtm                         Open the app
        wtm [--local] <workspace|task> <operation> [id] [options]
        wtm [--local] settings <list|get|set> [key] [value]
        wtm [--local] automation <operation> [name] [run_id] [options]
+       wtm [--local] usage <task|issue|run> <id>
        wtm [--local] agent event <working|waiting|done> --agent <claude|codex>
        wtm [--local] lease <operation> [options] [-- <command>]
        worktree-manager --cli [--local] ...
@@ -119,6 +120,15 @@ task rewind <id> <message> <conversation|code|both> [--tab <tab>] [--confirm <to
                                      first print the files they change and the token to
                                      pass as --confirm. The agent must be idle.
 task delete <id> <--keep-worktrees|--delete-worktrees> [--force] [--skip-teardown]
+usage task <id>                      Tokens of the task's agents per model, what the cache
+                                     saved and their cost in US dollars, the one the agent
+                                     logged or an estimate at API list prices, not what a
+                                     subscription bills. priced is false for models with
+                                     requests of unknown cost, which the totals leave out.
+usage issue <identifier>             The same for every task of a Linear issue, including
+                                     deleted ones.
+usage run <name> <run_id>            The same for an automation run's conversations while
+                                     it ran. Runs it called count apart.
 settings list                        Every setting: key, value and what it accepts.
 settings get <key>
 settings set <key> <value|@file> [--reassign]
@@ -465,6 +475,9 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
         "task.conversation-archive" => (&["id", "conversation"], false, &[]),
         "task.messages" => (&["id"], false, &["tab"]),
         "task.rewind" => (&["id", "message", "action"], false, &["tab", "confirm"]),
+        "usage.task" => (&["id"], false, &[]),
+        "usage.issue" => (&["issue"], false, &[]),
+        "usage.run" => (&["name", "runId"], false, &[]),
         "settings.get" => (&["key"], false, &[]),
         "settings.set" => (&["key", "value"], false, &["reassign"]),
         "automation.inbox" => (&[], false, &["archived"]),
@@ -2117,6 +2130,17 @@ mod tests {
                 "task rewind t1 m1 both --confirm token",
                 "task.rewind",
                 json!({ "id": "t1", "message": "m1", "action": "both", "confirm": "token" }),
+            ),
+            ("usage task t1", "usage.task", json!({ "id": "t1" })),
+            (
+                "usage issue WOR-1",
+                "usage.issue",
+                json!({ "issue": "WOR-1" }),
+            ),
+            (
+                "usage run babysitter r1",
+                "usage.run",
+                json!({ "name": "babysitter", "runId": "r1" }),
             ),
             (
                 "automation inbox --archived",

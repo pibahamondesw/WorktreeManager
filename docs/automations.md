@@ -615,6 +615,8 @@ The agent needs the `structured_output` capability. Its prompt has the skill, th
 
 The run detail (`wtm automation status <name> <run>`) shows the pass's conversation as `selector_session`: the session, the agent's conversation id, its final reply and the result read from it. Requests its permission policy settled are listed with the run's, under step `selector` and no item, and reach the Inbox as any step's do. The full transcript stays in the agent's own history.
 
+`wtm usage run <name> <run>`, and **Token usage** in the Pipeline tab, add up the tokens, cache savings and estimated API cost of the run's conversations, the selection pass included, counting only the requests made while the run lasted. Runs it called count apart. The cost is the one the agent logged, else an estimate at API list prices.
+
 For example, starting the next unblocked issues of a Linear project, at most two at a time and never two of the same area:
 
 ```yaml

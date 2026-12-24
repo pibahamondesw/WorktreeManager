@@ -60,6 +60,7 @@ import {
   MAIN_TAB,
 } from "./chat";
 import { loadSessions } from "./taskConversations";
+import { issueTokenUsage, runTokenUsage, taskTokenUsage } from "./tokenUsage";
 import { requestChatReattach } from "../embedded/chatReattach";
 import { VaultAgent, VAULT_AGENT_LABELS } from "./vault";
 import {
@@ -319,6 +320,10 @@ export function operationError(error: unknown): OperationError {
 
 function chatFailure(error: unknown): never {
   throw new OperationError("chat_failed", String(error));
+}
+
+function tokenUsageFailure(error: unknown): never {
+  throw new OperationError("token_usage_failed", String(error));
 }
 
 /** Linear's own messages say what failed; they never carry the credential. */
@@ -1608,6 +1613,20 @@ export class Operations {
     return { conversations, errors };
   }
 
+  readTaskTokenUsage(id: string) {
+    return taskTokenUsage(this.liveTask(id)).catch(tokenUsageFailure);
+  }
+
+  readIssueTokenUsage(identifier: string) {
+    const issue = identifier.toUpperCase();
+    const tasks = this.getState().tasks.filter((task) => task.linearIssueIdentifier === issue);
+    return issueTokenUsage(issue, tasks).catch(tokenUsageFailure);
+  }
+
+  readRunTokenUsage(name: string, runId: string) {
+    return runTokenUsage(name, runId).catch(tokenUsageFailure);
+  }
+
   private async taskConversation(id: string, conversationId: string) {
     const { conversations, errors } = await this.listTaskConversations(id);
     const found = conversations.find((conversation) => conversation.id === conversationId);
@@ -1764,6 +1783,7 @@ export class Operations {
       );
     }
     if (!tasks.length) return;
+    await this.recordTokenUsage(tasks, warnings);
     if (!options.deleteWorktrees) {
       await this.removeTaskWorkspaces(tasks, warnings);
       return;
@@ -1809,6 +1829,14 @@ export class Operations {
     for (const task of tasks)
       await this.optional(warnings, "workspace_file", undefined, () =>
         this.lifecycle.removeTaskWorkspace(task)
+      );
+  }
+
+  /** A deleted task keeps counting toward its issue and runs with what is recorded here. */
+  private async recordTokenUsage(tasks: Task[], warnings: OperationWarning[]) {
+    for (const task of tasks)
+      await this.optional(warnings, "record_token_usage", undefined, () =>
+        this.lifecycle.recordTokenUsage(task)
       );
   }
 

@@ -2,6 +2,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { Task, TaskMember, WorkspaceRepo } from "../types";
 import { ResolvedScripts, resolveRepoScripts } from "./repoScripts";
 import { DetectedSetupPlan, DetectedStep } from "./taskSetup";
+import { taskTokenUsage } from "./tokenUsage";
 import { runTaskScript, TaskScriptRun, terminalClose } from "./terminal";
 
 export type WorktreeValidation = "valid" | "owned" | "invalid";
@@ -38,6 +39,7 @@ export interface WorktreeLifecycle {
   /** Exit code of a repository script; null when it was stopped. */
   runScript(run: TaskScriptRun): Promise<number | null>;
   removeWorktree(member: TaskMember, force: boolean): Promise<void>;
+  recordTokenUsage(task: Task): Promise<unknown>;
   removeTaskWorkspace(task: Task): Promise<void>;
   /** Best-effort cleanup after removal; resolves with the cleanup stages that failed. */
   cleanupRemovedTasks(tasks: Task[]): Promise<string[]>;
@@ -87,6 +89,7 @@ export const tauriWorktreeLifecycle: WorktreeLifecycle = {
       worktreePath: member.path,
       force,
     }),
+  recordTokenUsage: taskTokenUsage,
   removeTaskWorkspace: (task) =>
     invoke("remove_task_workspace", {
       taskId: task.id,
