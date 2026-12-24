@@ -1,4 +1,4 @@
-use std::os::unix::fs::PermissionsExt;
+use crate::test_support::write_executable;
 use std::sync::Mutex;
 
 use super::*;
@@ -1548,8 +1548,7 @@ fn clone_with_remote() -> (TempDir, TempDir) {
 
 fn hook(clone: &Path, script: &str) {
     let path = clone.join(".git/hooks/pre-push");
-    fs::write(&path, script).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&path, script);
 }
 
 #[test]
@@ -1700,8 +1699,7 @@ impl FakeGh {
     fn new(fail: bool) -> Self {
         let dir = TempDir::new("gh");
         let program = dir.0.join("gh");
-        fs::write(&program, FAKE_GH).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&program, FAKE_GH);
         let mut env = vec![(
             "FAKE_GH_DIR".to_string(),
             dir.0.to_string_lossy().into_owned(),

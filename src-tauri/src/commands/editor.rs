@@ -353,6 +353,7 @@ fn escape_applescript_string(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::write_executable;
 
     #[test]
     fn file_command_resolves_files_in_peer_repositories() {
@@ -482,8 +483,7 @@ mod tests {
     #[cfg(unix)]
     fn file_launch_reports_the_cli_failure() {
         let program = std::env::temp_dir().join(format!("wtm-editor-{}", uuid::Uuid::new_v4()));
-        std::fs::write(&program, "#!/bin/sh\necho 'cannot open file' >&2\nexit 1\n").unwrap();
-        crate::platform::set_mode(&program, 0o700).unwrap();
+        write_executable(&program, "#!/bin/sh\necho 'cannot open file' >&2\nexit 1\n");
 
         let result = open_file("zed", "/tmp/a.txt", Some(12), |_, _| {
             Some(program.to_string_lossy().into_owned())

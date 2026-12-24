@@ -1,5 +1,5 @@
+use crate::test_support::write_executable;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -33,12 +33,7 @@ impl Home {
     fn install_gh(&self, dir: &str) {
         fs::create_dir_all(self.0.join(dir)).unwrap();
         let gh = self.0.join(dir).join(GH);
-        fs::write(
-            &gh,
-            "#!/bin/sh\necho call >> \"$HOME/calls\"\n[ \"$1\" = fail ] && { echo 'gh: Validation Failed (HTTP 422)' >&2; exit 1; }\n[ \"$GH_TOKEN\" = valid ] || { echo 'gh: Bad credentials (HTTP 401)' >&2; exit 1; }\nprintf '%s|%s' \"$PWD\" \"$FROM_CALLER\"\n",
-        )
-        .unwrap();
-        fs::set_permissions(gh, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&gh, "#!/bin/sh\necho call >> \"$HOME/calls\"\n[ \"$1\" = fail ] && { echo 'gh: Validation Failed (HTTP 422)' >&2; exit 1; }\n[ \"$GH_TOKEN\" = valid ] || { echo 'gh: Bad credentials (HTTP 401)' >&2; exit 1; }\nprintf '%s|%s' \"$PWD\" \"$FROM_CALLER\"\n");
     }
 
     fn sign_in(&self, token: &str) {

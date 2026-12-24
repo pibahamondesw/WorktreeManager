@@ -1,10 +1,11 @@
 use super::*;
+use crate::test_support::write_executable;
 
 /// A stand-in for `gh` that records its arguments, input and working directory.
 fn fake_gh(dir: &Path, graphql_answer: &str) -> String {
     let path = dir.join("gh");
     let d = dir.display();
-    executable(
+    write_executable(
         &path,
         &format!(
             r#"#!/bin/sh
@@ -69,7 +70,7 @@ fn cli_forge_reports_gh_failures_and_unreadable_answers() {
     assert!(failing.comment(PR_URL, "x").is_err());
     let listing = TempDir::new("gh-list");
     let lister = dir.0.join("lister");
-    executable(&lister, "#!/bin/sh\necho nope\n");
+    write_executable(&lister, "#!/bin/sh\necho nope\n");
     let forge = CliWatchForge::with(&lister.to_string_lossy());
     assert_eq!(
         forge

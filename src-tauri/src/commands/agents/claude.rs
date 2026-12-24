@@ -687,7 +687,7 @@ fn cli_version(version_output: &str) -> Option<(u32, u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use crate::test_support::write_executable;
 
     fn temp_store(tag: &str) -> PathBuf {
         let dir =
@@ -699,14 +699,9 @@ mod tests {
 
     fn fake_claude(dir: &Path, continue_exit: i32) -> String {
         let program = dir.join("fake-claude");
-        fs::write(
-            &program,
-            format!(
+        write_executable(&program, &format!(
                 "#!/bin/sh\nif [ \"$1\" = -c ]; then echo \"continued $*\"; exit {continue_exit}; fi\necho \"named $*\"\n"
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            ));
         program.to_string_lossy().into_owned()
     }
 

@@ -1,4 +1,4 @@
-use std::os::unix::fs::PermissionsExt;
+use crate::test_support::write_executable;
 use std::path::Path;
 
 use super::campaign::{by_branch, item, wait_until, CAMPAIGN};
@@ -1029,8 +1029,7 @@ esac
 "#,
         created = created.display()
     );
-    fs::write(&gh, script).unwrap();
-    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&gh, &script);
     gh.to_string_lossy().into_owned()
 }
 

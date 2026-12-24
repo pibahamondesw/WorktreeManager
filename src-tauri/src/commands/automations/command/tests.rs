@@ -1,7 +1,7 @@
+use crate::test_support::write_executable;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::rc::Rc;
 
 use super::*;
@@ -263,8 +263,7 @@ fn scripts_resolve_against_the_automation_folder() {
     let worktree = TempDir::new("worktree");
     let script = fixture.folder.0.join("scripts/check.sh");
     fs::create_dir_all(script.parent().unwrap()).unwrap();
-    fs::write(&script, "#!/bin/sh\nprintf checked\n").unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&script, "#!/bin/sh\nprintf checked\n");
     let step = command_step(&["scripts/check.sh"], None, Vec::new());
     let mut executor = fixture.executor(&worktree.0);
     let report = finished(executor.execute(&request(&step, 1)));

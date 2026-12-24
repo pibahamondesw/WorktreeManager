@@ -331,8 +331,8 @@ fn availability_probe(program: &str) -> LoginShell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::write_executable;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     struct Home(PathBuf);
 
@@ -348,7 +348,7 @@ mod tests {
                 "echo profile-noise\necho profile-error >&2\nset -- clobbered\ncd /\nexport PATH=\"$HOME/bin:$PATH\"\n",
             )
             .unwrap();
-            executable(
+            write_executable(
                 &root.join("bin/wtm-print-args"),
                 "#!/bin/sh\nfor arg in \"$@\"; do printf '[%s]\\n' \"$arg\"; done\npwd -P\n",
             );
@@ -373,11 +373,6 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
-    }
-
-    fn executable(path: &Path, contents: &str) {
-        fs::write(path, contents).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     fn stdout(output: &Output) -> String {
@@ -448,7 +443,7 @@ mod tests {
         let home = Home::new("repo-script-shims");
         let shims = home.0.join("shims");
         fs::create_dir_all(&shims).unwrap();
-        executable(&shims.join("doppler"), "#!/bin/sh\necho shim\n");
+        write_executable(&shims.join("doppler"), "#!/bin/sh\necho shim\n");
         fs::write(
             home.0.join(".zshrc"),
             "export PATH=\"$HOME/bin:/usr/bin:/bin\"\n",
@@ -458,7 +453,7 @@ mod tests {
             .env(SHIM_DIR_ENV, shims.to_string_lossy());
         assert_eq!(stdout(&home.run(&script)), "absent\n");
 
-        executable(&home.0.join("bin/doppler"), "#!/bin/sh\necho real\n");
+        write_executable(&home.0.join("bin/doppler"), "#!/bin/sh\necho real\n");
         let script = LoginShell::repo_script("doppler");
         assert_eq!(stdout(&home.run(&script)), "real\n");
         let output = home.run(&script.env(SHIM_DIR_ENV, shims.to_string_lossy()));

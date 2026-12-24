@@ -450,6 +450,7 @@ fn populate(worktree: &str, entry: &Entry, target_tree: &str) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::write_executable;
 
     struct Sandbox(PathBuf);
 
@@ -615,12 +616,10 @@ mod tests {
         sandbox.cache_checkout("cached");
         let marker = sandbox.0.join("hook-ran");
         let hook = sandbox.0.join("repo/.git/hooks/post-checkout");
-        fs::write(
+        write_executable(
             &hook,
-            format!("#!/bin/sh\necho \"$@\" > '{}'\n", marker.display()),
-        )
-        .unwrap();
-        crate::platform::set_mode(&hook, 0o755).unwrap();
+            &format!("#!/bin/sh\necho \"$@\" > '{}'\n", marker.display()),
+        );
         let worktree = sandbox.worktree("feature");
         sandbox
             .cache()
@@ -638,8 +637,7 @@ mod tests {
         let sandbox = Sandbox::new();
         sandbox.cache_checkout("cached");
         let hook = sandbox.0.join("repo/.git/hooks/post-checkout");
-        fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
-        crate::platform::set_mode(&hook, 0o755).unwrap();
+        write_executable(&hook, "#!/bin/sh\nexit 1\n");
         let worktree = sandbox.worktree("feature");
         assert!(sandbox
             .cache()

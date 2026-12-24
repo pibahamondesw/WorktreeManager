@@ -245,6 +245,7 @@ fn unset_scope(path: &str) -> LoginShell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::write_executable;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::ExitStatusExt;
 
@@ -375,8 +376,7 @@ mod tests {
         let bin = dir.join("bin");
         fs::create_dir_all(&bin).unwrap();
         let doppler = bin.join(SHIM_NAME);
-        fs::write(&doppler, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&doppler, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&doppler, &format!("#!/bin/sh\n{body}\n"));
         bin
     }
 
@@ -418,7 +418,7 @@ mod tests {
         let bin = fake_doppler(&dir, "kill -TERM $$");
         let lock = dir.join("lock");
         assert_eq!(run_shim(&[], bin.as_os_str(), &lock), 128 + libc::SIGTERM);
-        fs::write(bin.join(SHIM_NAME), "#!/nonexistent/interpreter\n").unwrap();
+        write_executable(&bin.join(SHIM_NAME), "#!/nonexistent/interpreter\n");
         assert_eq!(run_shim(&[], bin.as_os_str(), &lock), 126);
     }
 
