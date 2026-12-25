@@ -10,6 +10,7 @@ import { sessionRegistry } from "../../embedded/sessionTransports";
 import { useShortcutActions } from "../../shortcuts/runtime";
 import { SessionStatus } from "../../hooks/useTerminalSession";
 import { AgentId, GitStatus, IssueLinearInfo, Task, TaskSurface } from "../../types";
+import { TokenUsageReader } from "../../services/tokenUsage";
 import { AgentActivity } from "../../services/agentActivity";
 import { QuoteTarget } from "../chat/chatQuotes";
 
@@ -28,6 +29,7 @@ interface TaskViewProps {
   onRenameError?: (message: string) => void;
   onSnooze?: (until: string) => Promise<void>;
   setupControls?: SetupControls;
+  usageReader?: TokenUsageReader;
 }
 
 /** A task opened inside the app: compact header on top, the task's surface filling the rest. */
@@ -46,6 +48,7 @@ export function TaskView({
   onRenameError,
   onSnooze,
   setupControls,
+  usageReader,
 }: TaskViewProps) {
   const [switching, setSwitching] = useState(false);
   const [sessionStatus, setSessionStatus] = useState<SessionStatus>({ kind: "connecting" });
@@ -116,6 +119,7 @@ export function TaskView({
         closingEditor={closing}
         onRename={onRename}
         onRenameError={onRenameError}
+        usageReader={usageReader}
         surfaceSwitcher={
           <AgentSurfaceSwitcher
             surface={surface}

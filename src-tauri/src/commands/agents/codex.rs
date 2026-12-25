@@ -19,6 +19,7 @@ use crate::commands::chat::{
 };
 use crate::commands::codex_usage::CodexUsage;
 use crate::commands::login_shell::{cli_available, LoginShell};
+use crate::commands::token_usage::{codex::CodexTokenUsage, TokenUsageSource};
 
 /// Unattended sessions never wait for approval: commands stay in the workspace sandbox and
 /// anything that needs more fails instead of asking.
@@ -250,6 +251,10 @@ impl AgentAdapter for Codex {
         Box::new(CodexUsage::new(
             self.codex_home.as_ref().map(|home| home.join("sessions")),
         ))
+    }
+
+    fn token_usage_source(&self) -> Box<dyn TokenUsageSource> {
+        Box::new(CodexTokenUsage::new(self.codex_home.clone()))
     }
 
     /// Codex runs `PermissionRequest` hooks before handing the request to its reviewer, so with

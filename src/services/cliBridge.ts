@@ -545,6 +545,9 @@ export async function dispatchCliBridge(
       "task.messages": ["id", "tab"],
       "task.rewind": ["id", "message", "action", "tab", "confirm"],
       "task.delete": ["id", "deleteWorktrees", "force", "skipTeardown"],
+      "usage.task": ["id"],
+      "usage.issue": ["issue"],
+      "usage.run": ["name", "runId"],
       "agent.event": [
         "state",
         "agent",
@@ -817,6 +820,15 @@ export async function dispatchCliBridge(
           );
         return { ok: true, ...(await operations.deleteTask(text(params.id), options)) };
       }
+      case "usage.task":
+        result = await operations.readTaskTokenUsage(text(params.id));
+        break;
+      case "usage.issue":
+        result = await operations.readIssueTokenUsage(text(params.issue));
+        break;
+      case "usage.run":
+        result = await operations.readRunTokenUsage(text(params.name), text(params.runId));
+        break;
       case "agent.event": {
         const event = await agentEvent(params);
         if (!onAgentEvent)

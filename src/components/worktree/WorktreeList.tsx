@@ -1,3 +1,4 @@
+import { TokenUsageReader } from "../../services/tokenUsage";
 import { ProjectFilter } from "../ui/ProjectFilter";
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
@@ -107,6 +108,7 @@ interface WorktreeListProps {
   vault: VaultConfig;
   taskActions: TaskActions;
   setupControls?: SetupControls;
+  usageReader?: TokenUsageReader;
   editorApp: EditorApp;
   onEditorChange: (editor: EditorApp) => void;
   workspaceSwitching: boolean;
@@ -248,6 +250,7 @@ export function WorktreeList({
   vault,
   taskActions,
   setupControls,
+  usageReader,
   editorApp,
   onEditorChange,
   workspaceSwitching,
@@ -722,6 +725,7 @@ export function WorktreeList({
                 onRenameError={showToast}
                 onSnooze={(until) => snoozeTaskUntil(openTask, until)}
                 setupControls={setupControls}
+                usageReader={usageReader}
               />
             </TaskEditorContext.Provider>
           </WorkspaceTasksContext.Provider>

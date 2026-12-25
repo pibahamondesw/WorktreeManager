@@ -44,6 +44,7 @@ wtm task conversation-rename <id> <conversation> --title <text>
 wtm task conversation-archive <id> <conversation>        # only one that is not open
 wtm task messages <id> [--tab <tab>]     # the user's messages in a tab's open chat
 wtm task rewind <id> <message> conversation|code|both [--tab <tab>] [--confirm <token>]   # code and both print the files and the token first
+wtm usage task <id>                      # tokens per model, cache savings and estimated API cost; also usage issue <WOR-123>, usage run <automation> <run_id>
 wtm settings list                        # every setting: key, value, what it accepts
 wtm settings set <key> <value|@file>     # objects are JSON and change only the fields given; wtm settings get <key>
 wtm workspace select <id>                # show its tasks in the app

@@ -31,6 +31,7 @@ export class MemoryWorktreeLifecycle implements WorktreeLifecycle {
   /** Declared scripts by repository path; a string is a config error. */
   readonly scripts = new Map<string, ResolvedScripts | string>();
   readonly scriptRuns: TaskScriptRun[] = [];
+  readonly recordedTokenUsage: Task[] = [];
   readonly removedTaskWorkspaces: Task[] = [];
   readonly cleanedTasks: Task[] = [];
   readonly failingCleanups: string[] = [];
@@ -160,6 +161,11 @@ export class MemoryWorktreeLifecycle implements WorktreeLifecycle {
   async removeWorktree(member: TaskMember) {
     await this.enter("removeWorktree", member.path);
     this.worktrees.delete(member.path);
+  }
+
+  async recordTokenUsage(task: Task) {
+    await this.enter("recordTokenUsage", task.id);
+    this.recordedTokenUsage.push(task);
   }
 
   async removeTaskWorkspace(task: Task) {

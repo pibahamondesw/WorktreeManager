@@ -801,3 +801,18 @@ it("cancels an active run once the owner confirms and shows why a cancel was ref
   expect(screen.queryByRole("button", { name: "Cancel run" })).not.toBeInTheDocument();
   expect(screen.queryByText("Live")).not.toBeInTheDocument();
 });
+
+it("shows the token usage of the run on screen", async () => {
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "token_usage_run") throw "Damaged record";
+    return page(run("r1"));
+  });
+  render(<AutomationPipeline name="babysitter" steps={STEPS} />);
+
+  fireEvent.click(await screen.findByRole("button", { name: "Token usage" }));
+
+  expect(await screen.findByText("Damaged record")).toBeInTheDocument();
+  expect(invoke).toHaveBeenCalledWith("token_usage_run", { name: "babysitter", runId: "r1" });
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "Token usage" })).toBeNull();
+});

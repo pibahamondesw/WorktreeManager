@@ -25,6 +25,7 @@ use crate::commands::agent_alerts::AlertHooks;
 use crate::commands::agent_usage::{NoUsage, UsageSource};
 use crate::commands::chat::claude::ClaudeProvider;
 use crate::commands::chat::{ChatItem, Launch, SessionList};
+use crate::commands::token_usage::{claude::ClaudeTokenUsage, TokenUsageSource};
 
 pub(crate) const REPLAY_FLAG: &str = "--replay-agent";
 const TRANSCRIPT_ENV: &str = "WTM_REPLAY_TRANSCRIPT";
@@ -151,6 +152,10 @@ impl AgentAdapter for Replay {
 
     fn usage_source(&self) -> Box<dyn UsageSource> {
         Box::new(NoUsage)
+    }
+
+    fn token_usage_source(&self) -> Box<dyn TokenUsageSource> {
+        Box::new(ClaudeTokenUsage::new(None))
     }
 }
 

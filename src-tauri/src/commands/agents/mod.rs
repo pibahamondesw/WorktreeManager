@@ -19,6 +19,7 @@ use tauri::{AppHandle, Manager, Runtime};
 use super::agent_alerts::AlertHooks;
 use super::agent_usage::UsageSource;
 use super::chat::{ChatItem, ConversationFork, Launch, SessionList};
+use super::token_usage::TokenUsageSource;
 
 pub use super::login_shell::LaunchSpec;
 use permission::PermissionPolicy;
@@ -123,6 +124,8 @@ pub(crate) trait AgentAdapter: Send + Sync {
         false
     }
     fn usage_source(&self) -> Box<dyn UsageSource>;
+    /// Where the agent logs the tokens it uses.
+    fn token_usage_source(&self) -> Box<dyn TokenUsageSource>;
 }
 
 /// The supported agents in catalog order, looked up by id.
@@ -143,8 +146,8 @@ fn user_agents() -> Vec<Arc<dyn AgentAdapter>> {
     vec![
         Arc::new(user_claude()),
         Arc::new(user_codex()),
-        Arc::new(opencode::OpenCode::new("opencode")),
-        Arc::new(grok::Grok::new("grok")),
+        Arc::new(user_opencode()),
+        Arc::new(user_grok()),
     ]
 }
 
@@ -167,12 +170,24 @@ fn user_claude() -> claude::Claude {
 }
 
 fn user_codex() -> codex::Codex {
-    let home = user_home();
-    let codex_home = std::env::var_os("CODEX_HOME")
-        .filter(|home| !home.is_empty())
+    codex::Codex::new("codex", user_home(), user_dir("CODEX_HOME", ".codex"))
+}
+
+fn user_opencode() -> opencode::OpenCode {
+    let data = user_dir("XDG_DATA_HOME", ".local/share");
+    opencode::OpenCode::new("opencode", data.map(|data| data.join("opencode")))
+}
+
+fn user_grok() -> grok::Grok {
+    grok::Grok::new("grok", user_dir("GROK_HOME", ".grok"))
+}
+
+/// The directory `variable` names, or `default` in the user's home.
+fn user_dir(variable: &str, default: &str) -> Option<PathBuf> {
+    std::env::var_os(variable)
+        .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
-        .or_else(|| home.as_ref().map(|home| home.join(".codex")));
-    codex::Codex::new("codex", home, codex_home)
+        .or_else(|| user_home().map(|home| home.join(default)))
 }
 
 impl Agents {
