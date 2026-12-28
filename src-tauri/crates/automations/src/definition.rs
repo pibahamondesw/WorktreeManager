@@ -13,6 +13,7 @@ mod linear_trigger;
 mod slack_trigger;
 mod step_outputs;
 mod validate;
+pub mod variables;
 
 #[cfg(test)]
 mod tests;
@@ -37,6 +38,7 @@ pub use item_source::{
     AgentSource, FileSource, GithubSource, GithubVersion, ItemSource, LinearSource,
 };
 pub use slack_trigger::{SlackEventKind, SlackEventTrigger, SlackReactor, SlackThread};
+use variables::Variable;
 use wtm_base::agents::permission::{Grant, UnattendedPolicy};
 use wtm_base::agents::AgentDescriptor;
 
@@ -109,6 +111,10 @@ pub struct AutomationDefinition {
     pub inputs: Option<BTreeMap<String, Input>>,
     /// The step whose output a call gets; `None` is the step that completed the run.
     pub output: Option<String>,
+    /// Values the owner changes without editing the file, by name.
+    pub variables: BTreeMap<String, Variable>,
+    /// The variable each limit takes its value from, by field; the limit holds its default.
+    pub limit_variables: BTreeMap<String, String>,
     /// The Markdown body, included in every agent step prompt.
     pub instructions: String,
     /// SHA-256 of the file, pinned by every run.

@@ -107,7 +107,8 @@ impl RoutineExecutor {
             .find(|state| state.id == item)
             .ok_or("it is not in its run")?;
         let run_dir = self.store.run_dir(&request.automation, &request.run_id)?;
-        let mut scope = ItemScope::new(&run_dir, run_variables(request), task, &Item::from(state));
+        let variables = run_variables(definition, request, &run.variables);
+        let mut scope = ItemScope::new(&run_dir, variables, task, &Item::from(state));
         let (defined, edited) = defined::logged_item(history, item, &definition.steps);
         if let Some(defined) = &defined {
             scope.define(defined);

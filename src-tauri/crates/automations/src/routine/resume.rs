@@ -88,8 +88,10 @@ impl RoutineExecutor {
         if target.task != TaskMode::PerRun {
             return Ok(None);
         }
-        self.tasks
-            .find(&target.workspace_id, &per_run_branch(target, request)?)
+        self.tasks.find(
+            &target.workspace_id,
+            &per_run_branch(definition, request, &run.variables)?,
+        )
     }
 
     pub(super) fn resume_run(&self, request: &RunRequest, items: &[String]) -> Result<(), String> {

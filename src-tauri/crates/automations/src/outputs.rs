@@ -45,9 +45,16 @@ pub fn output_reference(name: &str) -> Option<Result<OutputReference<'_>, String
     Some(reference)
 }
 
-/// The `{name}` placeholders of `text` that start with `steps.`, with their byte ranges; `{{` and
-/// `}}` are literal braces. Scanning stops at an unbalanced brace.
+/// The `{name}` placeholders of `text` that start with `steps.`, with their byte ranges.
 pub fn output_placeholders(text: &str) -> Vec<(Range<usize>, &str)> {
+    let mut found = placeholders(text);
+    found.retain(|(_, name)| name.starts_with(PREFIX));
+    found
+}
+
+/// The `{name}` placeholders of `text`, with their byte ranges; `{{` and `}}` are literal braces.
+/// Scanning stops at an unbalanced brace.
+pub fn placeholders(text: &str) -> Vec<(Range<usize>, &str)> {
     let mut found = Vec::new();
     let mut offset = 0;
     while let Some(position) = text[offset..].find(['{', '}']) {
@@ -60,10 +67,7 @@ pub fn output_placeholders(text: &str) -> Vec<(Range<usize>, &str)> {
         let Some(end) = tail.find('}').filter(|_| tail.starts_with('{')) else {
             break;
         };
-        let name = &tail[1..end];
-        if name.starts_with(PREFIX) {
-            found.push((start..start + end + 1, name));
-        }
+        found.push((start..start + end + 1, &tail[1..end]));
         offset = start + end + 1;
     }
     found

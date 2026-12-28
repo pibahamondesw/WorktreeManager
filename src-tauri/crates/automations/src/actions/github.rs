@@ -694,8 +694,8 @@ fn fire(
         payload: Some(payload),
         now,
     };
-    fire_trigger(store, executor, definition, fired, |active| {
-        pull_request_capacity_skip(store, definition, active, slug, change.pr.number)
+    fire_trigger(store, executor, definition, fired, |automation, active| {
+        pull_request_capacity_skip(store, automation, active, slug, change.pr.number)
     })
 }
 
@@ -703,21 +703,20 @@ fn fire(
 /// tell; the `active` pool counts every run.
 fn pull_request_capacity_skip(
     store: &RunStore,
-    definition: &AutomationDefinition,
+    automation: &Automation,
     active: &[RunState],
     slug: &str,
     number: u64,
 ) -> Option<SkipReason> {
-    let automation = Automation::of(definition);
     let same_pr = active
         .iter()
-        .filter_map(|run| store.payload(&definition.name, &run.id).ok().flatten())
+        .filter_map(|run| store.payload(&automation.name, &run.id).ok().flatten())
         .filter(|payload| payload["repo"] == slug && payload["pr"]["number"] == number)
         .count() as u64;
     if same_pr >= automation.max_runs {
         Some(SkipReason::AlreadyRunning)
     } else {
-        pool_skip(&automation, active)
+        pool_skip(automation, active)
     }
 }
 

@@ -1048,8 +1048,8 @@ fn fire(
         now,
     };
     let thread = concurrency_key(event);
-    fire_trigger(store, executor, definition, fired, |active| {
-        thread_capacity_skip(store, definition, active, &thread)
+    fire_trigger(store, executor, definition, fired, |automation, active| {
+        thread_capacity_skip(store, automation, active, &thread)
     })
 }
 
@@ -1057,20 +1057,19 @@ fn fire(
 /// the `active` pool counts every run.
 fn thread_capacity_skip(
     store: &RunStore,
-    definition: &AutomationDefinition,
+    automation: &Automation,
     active: &[RunState],
     thread: &str,
 ) -> Option<SkipReason> {
-    let automation = Automation::of(definition);
     let same_thread = active
         .iter()
-        .filter_map(|run| store.payload(&definition.name, &run.id).ok().flatten())
+        .filter_map(|run| store.payload(&automation.name, &run.id).ok().flatten())
         .filter(|payload| payload["concurrencyKey"] == thread)
         .count() as u64;
     if same_thread >= automation.max_runs {
         Some(SkipReason::AlreadyRunning)
     } else {
-        pool_skip(&automation, active)
+        pool_skip(automation, active)
     }
 }
 

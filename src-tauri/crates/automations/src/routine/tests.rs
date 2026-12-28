@@ -1056,7 +1056,7 @@ fn commands_fail_for_repositories_without_a_worktree_in_the_task() {
     let worktree = Scratch::new();
     let context = TaskCommands::new(
         &worktree.0,
-        vec![("automation", "demo".to_string())],
+        vec![("automation".into(), "demo".into())],
         &task("t1"),
         &Item {
             id: "unit".into(),
@@ -1161,10 +1161,12 @@ fn the_scheduler_hands_runs_to_a_background_thread_that_owns_them() {
 #[test]
 fn failing_to_write_the_run_log_stops_the_run() {
     let harness = Harness::routine("", FakeSessions::default());
-    let request = RunRequest {
-        run_id: "0000000000000-0000000a".into(),
-        ..harness.claim(false, now())
-    };
+    let request = harness.claim(false, now());
+    let run_dir = harness.executor.store.run_dir("demo", &request.run_id);
+    let log = run_dir.unwrap().join("events.jsonl");
+    let mut permissions = fs::metadata(&log).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&log, permissions).unwrap();
     harness.executor.run(&request, None);
     assert_eq!(harness.tasks.created.lock().unwrap().len(), 1);
     assert!(harness.sessions.started.lock().unwrap().is_empty());
@@ -1535,6 +1537,7 @@ mod selector_agent;
 mod takeover;
 mod task_create;
 mod taskless;
+mod variables;
 mod waits;
 
 fn titled_item(title: Option<&str>) -> Item {

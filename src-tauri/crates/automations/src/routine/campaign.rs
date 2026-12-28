@@ -23,8 +23,9 @@ use super::super::selector::{
     SelectorOutput,
 };
 use super::super::store::events::{ItemStatus, LoggedEvent, RunEvent, RunState, SkipReason};
-use super::branch::{checked_branch, item_branch};
-use super::commands::{item_data_variable, Item};
+use super::super::variables::Values;
+use super::branch::checked_branch;
+use super::commands::{item_variables, Item};
 use super::selection_agent::AgentSelector;
 use super::{
     bases, render, run_variables, ItemDrive, LinkedIssue, NewTask, ResolvedTask, RoutineExecutor,
@@ -126,11 +127,12 @@ impl RoutineExecutor {
             policy: &policy,
         };
         let script: Box<dyn Selector + '_> = match &settings.source {
-            ItemSource::Script { run } => match script_selector(definition, run, settings, request)
-            {
-                Ok(script) => Box::new(script),
-                Err(error) => Box::new(Unrunnable(error)),
-            },
+            ItemSource::Script { run: argv } => {
+                match script_selector(definition, argv, settings, request, &run.variables) {
+                    Ok(script) => Box::new(script),
+                    Err(error) => Box::new(Unrunnable(error)),
+                }
+            }
             ItemSource::Agent(source) => Box::new(AgentSelector {
                 executor: self,
                 source,
@@ -318,7 +320,10 @@ impl RoutineExecutor {
         if target.task == TaskMode::Existing {
             return Ok((self.existing_task(definition, request)?, false));
         }
-        let variables = item_variables(request, item);
+        let run = self.store.run(&request.automation, &request.run_id);
+        let run = run.map_err(TaskFailure::new)?;
+        let mut variables = run_variables(definition, request, &run.variables);
+        variables.extend(item_variables(item));
         let (branch, issue) = match target.branch.as_deref() {
             Some(template) => (
                 render(template, &variables).map_err(TaskFailure::new)?,
@@ -407,21 +412,6 @@ fn recorded_selection(run: &RunState) -> Option<Dispatch> {
     .filter(|dispatch| !dispatch.items.is_empty())
 }
 
-fn item_variables(request: &RunRequest, item: &Item) -> Vec<(String, String)> {
-    let mut variables: Vec<(String, String)> = run_variables(request)
-        .into_iter()
-        .map(|(name, value)| (name.to_string(), value))
-        .collect();
-    variables.extend([
-        ("item.id".into(), item.id.clone()),
-        ("item.branch".into(), item_branch(&item.id)),
-        ("item.version".into(), item.version.clone()),
-    ]);
-    variables.extend(item.title.clone().map(|title| ("item.title".into(), title)));
-    variables.extend(item.data.iter().map(item_data_variable));
-    variables
-}
-
 /// `selector.run` with the run's values, in the automation folder, with each repository's main
 /// checkout as `WTM_BASE_<REPO>`.
 fn script_selector(
@@ -429,8 +419,9 @@ fn script_selector(
     run: &[String],
     settings: &SelectorSettings,
     request: &RunRequest,
+    changed: &Values,
 ) -> Result<ScriptSelector, String> {
-    let variables = run_variables(request);
+    let variables = run_variables(definition, request, changed);
     let mut argv = run
         .iter()
         .map(|template| render(template, &variables))

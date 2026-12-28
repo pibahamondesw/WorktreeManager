@@ -57,6 +57,7 @@ use super::store::events::{
     RunEvent, RunOutcome, RunState, StepOutcome,
 };
 use super::store::RunStore;
+use super::variables::Values;
 use super::wait::Watchers;
 use super::watchers::{self, CliWatchForge};
 pub(super) use app::{resolved as resolved_task, task_of};
@@ -600,12 +601,14 @@ impl RoutineExecutor {
         }
         let scratch = ResolvedTask::scratch(&scratch);
         let task = task.unwrap_or(&scratch);
+        let run = self.store.run(&request.automation, &request.run_id)?;
+        let changed = run.variables;
         let leases = StepLeases {
             pools: self.lease_pools.clone(),
             quotas: self.quotas.clone(),
             automation: request.automation.clone(),
             run_id: request.run_id.clone(),
-            limits: Arc::new(definition.pools.leases.clone()),
+            limits: Arc::new(definition.lease_limits(&changed)),
             valued: Arc::new(definition.pools.valued.clone()),
             item_pools_before: Arc::new(item_pools_before(
                 &definition.steps,
@@ -614,7 +617,8 @@ impl RoutineExecutor {
             deadline,
             kept: Default::default(),
         };
-        let mut context = TaskCommands::new(&run_dir, run_variables(request), task, item, leases)?;
+        let variables = run_variables(definition, request, &changed);
+        let mut context = TaskCommands::new(&run_dir, variables, task, item, leases)?;
         let (defined, edited) = defined::logged_item(history, &item.id, &definition.steps);
         if let Some(defined) = &defined {
             context.define_item(defined)?;
@@ -706,7 +710,9 @@ impl RoutineExecutor {
         if target.task != TaskMode::PerRun {
             return self.existing_task(definition, request);
         }
-        let branch = per_run_branch(target, request)?;
+        let run = self.store.run(&request.automation, &request.run_id);
+        let run = run.map_err(TaskFailure::new)?;
+        let branch = per_run_branch(definition, request, &run.variables)?;
         self.tasks.create(&NewTask {
             workspace_id: target.workspace_id.clone(),
             branch,
@@ -1049,6 +1055,7 @@ impl<'a> ItemSteps<'a> {
             payload: self.payload,
             prior: &self.prior,
             outputs: self.commands.context().outputs(),
+            variables: self.commands.context().variables(),
             decisions: &decisions,
             handback_note: handback_note.as_deref(),
             briefing: briefing.as_ref(),
@@ -1556,23 +1563,38 @@ fn called_inputs(payload: Option<&Value>, called: bool) -> serde_json::Map<Strin
     }
 }
 
-fn per_run_branch(target: &Target, request: &RunRequest) -> Result<String, TaskFailure> {
-    let template = target.branch.as_deref().unwrap_or_default();
-    let branch = render(template, &run_variables(request)).map_err(TaskFailure::new)?;
+fn per_run_branch(
+    definition: &AutomationDefinition,
+    request: &RunRequest,
+    changed: &Values,
+) -> Result<String, TaskFailure> {
+    let template = definition.target.branch.as_deref().unwrap_or_default();
+    let branch =
+        render(template, &run_variables(definition, request, changed)).map_err(TaskFailure::new)?;
     branch::checked_branch(branch)
 }
 
-fn run_variables(request: &RunRequest) -> Vec<(&'static str, String)> {
+/// `changed` are the variables the run was claimed with.
+fn run_variables(
+    definition: &AutomationDefinition,
+    request: &RunRequest,
+    changed: &Values,
+) -> Vec<(String, String)> {
     let short_id = request
         .run_id
         .split_once('-')
         .map_or(request.run_id.as_str(), |(_, suffix)| suffix);
-    vec![
-        ("automation", request.automation.clone()),
-        ("run.id", request.run_id.clone()),
-        ("run.short_id", short_id.to_string()),
-        ("run.scheduled_for", rfc3339(request.scheduled_for)),
-    ]
+    let mut variables = vec![
+        ("automation".to_string(), request.automation.clone()),
+        ("run.id".to_string(), request.run_id.clone()),
+        ("run.short_id".to_string(), short_id.to_string()),
+        (
+            "run.scheduled_for".to_string(),
+            rfc3339(request.scheduled_for),
+        ),
+    ];
+    variables.extend(definition.template_variables(changed));
+    variables
 }
 
 fn bases(target: &Target) -> BTreeMap<String, String> {

@@ -77,7 +77,7 @@ impl Harness {
     fn automations(&self) -> Vec<Automation> {
         let definitions = DirectoryDefinitions(self.scratch.0.join("automations"));
         ["demo", CHILD]
-            .map(|name| Automation::of(&definitions.current(name).unwrap()))
+            .map(|name| Automation::of(&definitions.current(name).unwrap(), &Default::default()))
             .into()
     }
 
