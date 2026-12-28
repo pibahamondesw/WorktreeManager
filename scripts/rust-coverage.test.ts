@@ -18,6 +18,7 @@ const CRATE_TESTS = {
   app_lib: "unit tests",
   wtm_automations: "automations tests",
   wtm_base: "base tests",
+  wtm_chat: "chat tests",
 };
 const TEST_TOOLS = [...Object.values(CRATE_TESTS), "menu"];
 
@@ -78,6 +79,7 @@ if (args.includes("--version")) {
     ["app_lib", ["rlib"], true],
     ["wtm_automations", ["lib"], true],
     ["wtm_base", ["lib"], true],
+    ["wtm_chat", ["lib"], true],
     ["worktree-manager", ["bin"], false],
     ["menu", ["test"], false],
   ]) {

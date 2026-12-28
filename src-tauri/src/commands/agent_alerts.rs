@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 #[cfg(not(windows))]
 use std::process::{Command, Stdio};
 
@@ -15,6 +15,7 @@ use tauri::Emitter;
 use tauri::{AppHandle, Manager, Runtime};
 
 use super::agent_notifications;
+pub use super::agents::alerts::{AlertHooks, CHAT_AGENT_ENV, CHAT_TAB_ENV, SURFACE_ENV, TASK_ENV};
 use super::agents::Agents;
 #[cfg(not(windows))]
 use super::process::spawn_and_reap;
@@ -24,27 +25,6 @@ const LOCAL_PROFILE: &str = "com.worktreemanager.dev.local";
 const OWNED_COMMAND_MARKER: &str = " agent event ";
 #[cfg(any(target_os = "macos", windows))]
 pub const NOTIFICATION_OPEN_EVENT: &str = "agent-notification-open";
-/// Set on every embedded agent process so its hooks report the task and surface directly.
-pub const TASK_ENV: &str = "WTM_TASK_ID";
-pub const SURFACE_ENV: &str = "WTM_SURFACE";
-/// Set on the owner's chat sessions, so `wtm task chat --subagent` names the chat launching it.
-pub const CHAT_AGENT_ENV: &str = "WTM_CHAT_AGENT";
-pub const CHAT_TAB_ENV: &str = "WTM_CHAT_TAB";
-
-pub(crate) struct HookSpec {
-    pub event: &'static str,
-    pub matcher: Option<&'static str>,
-    pub state: &'static str,
-}
-
-/// Where and how one agent's alert hooks are installed.
-pub(crate) struct AlertHooks {
-    pub agent: &'static str,
-    pub config: PathBuf,
-    pub specs: &'static [HookSpec],
-    /// Run the handlers asynchronously so they never delay the agent.
-    pub async_handlers: bool,
-}
 
 #[cfg(not(windows))]
 fn shell_quote(value: &str) -> String {

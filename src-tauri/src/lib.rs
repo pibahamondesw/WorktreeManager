@@ -25,6 +25,7 @@ fn context() -> tauri::Context {
 }
 
 pub fn run() {
+    commands::chat::set_app_version(env!("CARGO_PKG_VERSION"));
     tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_opener::init())
@@ -205,7 +206,7 @@ pub fn run() {
                 commands::agent_usage::agent_cached_usage,
                 commands::token_usage::token_usage_task,
                 commands::token_usage::token_usage_issue,
-                commands::token_usage::token_usage_run,
+                commands::automation_usage::token_usage_run,
                 commands::resources::resource_snapshot,
                 commands::chat::chat_file_search,
                 commands::chat::chat_read_image,

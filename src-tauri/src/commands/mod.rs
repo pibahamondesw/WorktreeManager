@@ -1,15 +1,11 @@
 pub mod agent_alerts;
 pub mod agent_notifications;
-pub mod agent_usage;
-pub mod agents;
 pub mod automation_chat;
-pub mod chat;
+pub mod automation_usage;
 #[cfg(target_os = "macos")]
 pub mod checkout_cache;
 pub mod claude_config;
-pub mod claude_usage;
 pub mod code_server;
-pub mod codex_usage;
 pub mod detected_setup;
 pub mod doctor;
 pub mod doppler;
@@ -27,7 +23,6 @@ pub mod resources;
 pub mod scripts;
 pub mod shell_env;
 pub mod terminal;
-pub mod token_usage;
 pub mod tool_updates;
 pub mod vault;
 pub mod vault_agents;
@@ -38,3 +33,4 @@ pub mod validation;
 
 pub use wtm_automations as automations;
 pub use wtm_base::{agent_session, login_shell, process, profile_environment, redact, user_file};
+pub use wtm_chat::{agent_usage, agents, chat, token_usage};

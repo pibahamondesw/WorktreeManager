@@ -92,7 +92,7 @@ Omit `--local` for the installed/shared profile. Bare `wtm` with this alias laun
 
 Development builds add a **Replay** chat agent that costs nothing and runs no model: it replays a recorded Claude Code `stream-json` transcript through the same adapter and chat UI as Claude. Pick it in the composer's agent picker; each message you send plays the next turn (a turn ends at a `result` line, and the transcript loops), streaming text word by word. A recorded `control_request` shows its approval or question and waits for your answer, though answers never change what is replayed.
 
-The [built-in transcript](src-tauri/src/commands/agents/replay/transcript.jsonl) covers reasoning, tools, an edit approval, a question and long Markdown. To replay your own, start the app with `WTM_REPLAY_TRANSCRIPT=/path/to/transcript.jsonl`. Recorded `stream_event` lines are dropped and regenerated, so a `claude -p --output-format stream-json --verbose` capture works as is. Remove any personal or sensitive data before sharing one. Release builds don't include the agent.
+The [built-in transcript](src-tauri/crates/chat/src/agents/replay/transcript.jsonl) covers reasoning, tools, an edit approval, a question and long Markdown. To replay your own, start the app with `WTM_REPLAY_TRANSCRIPT=/path/to/transcript.jsonl`. Recorded `stream_event` lines are dropped and regenerated, so a `claude -p --output-format stream-json --verbose` capture works as is. Remove any personal or sensitive data before sharing one. Release builds don't include the agent.
 
 ### Windows
 

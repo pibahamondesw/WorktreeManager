@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
+pub use wtm_base::server_process::random_id;
 
 pub const VERSION: &str = "4.136.2";
 
@@ -140,14 +141,6 @@ pub fn scrub_environment(command: &mut Command) {
             std::env::var("PATH").unwrap_or_default()
         ),
     );
-}
-
-pub fn random_id() -> Result<String, String> {
-    let mut bytes = [0u8; 24];
-    File::open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut bytes))
-        .map_err(|error| error.to_string())?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 pub fn write_new(path: &Path, content: &[u8], private: bool) -> Result<(), String> {

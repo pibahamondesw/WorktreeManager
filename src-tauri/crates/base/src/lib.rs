@@ -8,6 +8,7 @@ pub mod process;
 pub mod profile_environment;
 pub mod pty;
 pub mod redact;
+pub mod server_process;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod user_file;

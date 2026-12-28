@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use super::{adapter, orphan, profile, runtime};
-use crate::commands::embedded::{loopback_client, poll_until_ready, ServerProcess};
+use wtm_base::server_process::{loopback_client, poll_until_ready, ServerProcess};
 
 #[derive(Clone)]
 pub struct Connection {
