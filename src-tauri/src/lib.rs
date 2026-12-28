@@ -24,17 +24,26 @@ fn context() -> tauri::Context {
     tauri::generate_context!()
 }
 
+fn builder() -> tauri::Builder<tauri::Wry> {
+    let builder = tauri::Builder::default()
+        .register_uri_scheme_protocol(html_preview::SCHEME, |_context, request| {
+            html_preview::respond(&request)
+        });
+    if cfg!(windows) {
+        builder.invoke_system(html_preview::MAIN_FRAME_BRIDGE)
+    } else {
+        builder
+    }
+}
+
 pub fn run() {
     commands::chat::set_app_version(env!("CARGO_PKG_VERSION"));
-    tauri::Builder::default()
+    builder()
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_process::init())
-        .register_uri_scheme_protocol(html_preview::SCHEME, |_context, request| {
-            html_preview::respond(&request)
-        })
         .manage(commands::terminal::TerminalRegistry::default())
         .manage(commands::chat::ChatRegistry::default())
         .manage(AgentCatalog::new(|| Agents::default().catalog()))

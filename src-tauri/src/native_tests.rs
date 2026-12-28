@@ -1,13 +1,24 @@
-//! What `tests/menu.rs` needs from the app, since it links the library instead of its own copy.
-#![cfg(all(debug_assertions, target_os = "macos"))]
+//! What the tests in `tests/` need from the app, since they link the library instead of their own
+//! copy.
+#![cfg(all(debug_assertions, any(target_os = "macos", windows)))]
 
+pub use crate::html_preview::{MAIN_FRAME_BRIDGE, SCHEME as HTML_PREVIEW_SCHEME};
+
+#[cfg(target_os = "macos")]
 pub use crate::commands::code_server::{native_test_failed_view_cleanup, native_test_view};
+#[cfg(target_os = "macos")]
 pub use crate::commands::embedded::native_test_lifecycle;
+#[cfg(target_os = "macos")]
 pub use crate::menu::editor::native_test_nontext_event;
+#[cfg(target_os = "macos")]
 pub use crate::menu::{
     forward_menu_action, set_shortcut_capture, set_shortcut_context, set_shortcut_menu, setup,
 };
 
 pub fn context() -> tauri::Context {
     crate::context()
+}
+
+pub fn builder() -> tauri::Builder<tauri::Wry> {
+    crate::builder()
 }

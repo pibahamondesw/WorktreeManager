@@ -29,7 +29,9 @@ afterEach(() => {
 });
 
 const PAGE = '<h1>Report</h1><script>parent.alert("escaped")</script>';
-const PREVIEW = "```html preview\n" + PAGE + "\n```";
+const LARGE_PAGE = PAGE + "x".repeat(60_000);
+const previewFence = (page: string) => "```html preview\n" + page + "\n```";
+const PREVIEW = previewFence(PAGE);
 
 const frames = () => screen.queryAllByTitle("HTML preview") as HTMLIFrameElement[];
 
@@ -62,8 +64,15 @@ it("keeps non-ASCII text intact in the page", () => {
   expect(framePage(frames()[0])).toContain("<p>Año 📈</p>");
 });
 
-it("keeps Windows previews static because WebView2 gives every frame Tauri's invoke key", () => {
+it("runs scripts in Windows previews from the preview protocol", () => {
   const frame = htmlPreviewFrameSource(PAGE, true);
+
+  expect(frame.sandbox).toBe("allow-scripts");
+  expect("src" in frame && frame.src).toMatch(/^http:\/\/wtm-preview\.localhost\/#[\w-]+$/);
+});
+
+it("keeps Windows previews static when the page doesn't fit in the URL", () => {
+  const frame = htmlPreviewFrameSource(LARGE_PAGE, true);
 
   expect(frame.sandbox).toBe("");
   expect("src" in frame).toBe(false);
@@ -71,10 +80,10 @@ it("keeps Windows previews static because WebView2 gives every frame Tauri's inv
   expect(
     page.indexOf(`<meta http-equiv="Content-Security-Policy" content="${STATIC_HTML_PREVIEW_CSP}">`)
   ).toBeLessThan(page.indexOf("</head>"));
-  expect(page).toContain(`<body>${PAGE}</body>`);
+  expect(page).toContain(`<body>${LARGE_PAGE}</body>`);
 });
 
-it("allows no scripts, connections or remote resources in Windows previews", () => {
+it("allows no scripts, connections or remote resources in static previews", () => {
   expect(STATIC_HTML_PREVIEW_CSP.split("; ")).toEqual([
     "default-src 'none'",
     "style-src 'unsafe-inline'",
@@ -184,8 +193,8 @@ it("closes full screen from its close button", () => {
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
-function openFullScreen() {
-  render(<MarkdownText text={PREVIEW} />);
+function openFullScreen(page = PAGE) {
+  render(<MarkdownText text={previewFence(page)} />);
   fireEvent.click(screen.getByRole("button", { name: "Open HTML preview full screen" }));
   const viewer = screen.getByRole("dialog", { name: "HTML preview" });
   return { viewer, frame: within(viewer).getByTitle("HTML preview") as HTMLIFrameElement };
@@ -219,7 +228,7 @@ it("ignores Escape messages from other frames and other messages from its page",
 
 it("takes focus back from a static page so Escape still closes full screen", async () => {
   platform.windows = true;
-  const { viewer, frame } = openFullScreen();
+  const { viewer, frame } = openFullScreen(LARGE_PAGE);
   expect(frame).toHaveAttribute("srcdoc");
   expect(frame).toHaveAttribute("tabindex", "-1");
 

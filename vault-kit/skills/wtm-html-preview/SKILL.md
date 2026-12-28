@@ -24,7 +24,7 @@ Send a fenced `html preview` block containing an HTML fragment. WorktreeManager 
 
 Add JavaScript when interaction helps the user explore the answer: sorting or filtering a table, switching series, hovering for details, or a chart with many points.
 
-- Write the HTML so the essential content reads without scripts, then let scripts enhance it. Windows previews run no scripts.
+- Write the HTML so the essential content reads without scripts, then let scripts enhance it. On Windows, pages over about 45 KB run no scripts.
 - Embed the data in the page, for example in a `<script type="application/json">` block. The page has no network: `fetch`, XHR, and WebSockets are blocked, and so are storage, forms, and links.
 - Prefer inline `<script>` for simple interactions. Load a library only when it saves real work, from `https://cdn.jsdelivr.net` with a pinned version, such as `https://cdn.jsdelivr.net/npm/chart.js@4.4.1`. Libraries don't load offline, and they can't fetch stylesheets, fonts, or data from elsewhere.
 - Read theme tokens from scripts with `getComputedStyle(document.documentElement).getPropertyValue("--color-accent")`, for example to color a canvas chart.

@@ -1,19 +1,22 @@
 //! Serves chat HTML previews from their own origin so their scripts run under the preview CSP
 //! instead of the app's. Tauri treats every registered scheme as a local origin for IPC, so the
 //! isolation from the app relies on the frame never getting `allow-same-origin` and on the main
-//! window never navigating here: only the main frame receives Tauri's invoke key. WebView2 injects
-//! it into every frame, so Windows keeps static previews and never loads this protocol.
+//! window never navigating here: only the main frame receives Tauri's invoke key. WebView2 runs
+//! Tauri's initialization scripts in every frame, so Windows replaces the one that holds the key
+//! with [`MAIN_FRAME_BRIDGE`], which does nothing in subframes.
 
 use tauri::http::{header, Method, Request, Response, StatusCode};
 
 pub const SCHEME: &str = "wtm-preview";
 
+pub const MAIN_FRAME_BRIDGE: &str = include_str!("main_frame_bridge.js");
+
 const PREVIEW_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'";
 
-/// The page travels base64url-encoded in the URL fragment, which never reaches this handler, so
-/// the request stays small whatever the page size. Escape keys the page leaves unhandled, checked
-/// once every page listener ran, go to the app, which only accepts them from its own frame, so
-/// full screen closes while the page has focus.
+/// The page travels base64url-encoded in the URL fragment, which the webview may still count in the
+/// request URL, limited by wry to 64 KB. Escape keys the page leaves unhandled, checked once every
+/// page listener ran, go to the app, which only accepts them from its own frame, so full screen
+/// closes while the page has focus.
 const BOOTSTRAP: &str = r#"<!doctype html><meta charset="utf-8"><script>
 addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || event.isComposing) return;
@@ -119,6 +122,27 @@ mod tests {
         assert!(!response
             .headers()
             .contains_key(header::CONTENT_SECURITY_POLICY));
+    }
+
+    #[test]
+    fn bridge_keeps_the_invoke_key_out_of_subframes() {
+        let guard = MAIN_FRAME_BRIDGE
+            .find("if (window !== window.top) return")
+            .unwrap();
+        let key = MAIN_FRAME_BRIDGE.find("__INVOKE_KEY__").unwrap();
+
+        assert!(guard < key);
+        assert_eq!(MAIN_FRAME_BRIDGE.matches("__INVOKE_KEY__").count(), 1);
+    }
+
+    #[test]
+    fn bridge_matches_the_tauri_version_it_was_copied_from() {
+        let source = format!("scripts/ipc-protocol.js of tauri {} ", tauri::VERSION);
+
+        assert!(
+            MAIN_FRAME_BRIDGE.contains(&source),
+            "Port the changes of tauri's scripts/ipc-protocol.js to main_frame_bridge.js, check that no other initialization script holds the invoke key and update the version it names"
+        );
     }
 
     fn app_csp_directives() -> Vec<String> {
