@@ -16,6 +16,7 @@ use super::agent_alerts;
 use super::agents::{self, LaunchContext};
 use super::doppler;
 use super::login_shell::{LoginShell, SHIM_DIR_ENV};
+use crate::platform::plain_path;
 
 const EXIT_EVENT: &str = "terminal-exit";
 
@@ -159,7 +160,10 @@ pub async fn terminal_open<R: Runtime>(
     let spec_agent = agent.clone();
     let spec = tauri::async_runtime::spawn_blocking(move || {
         let canonical_dir = canonical(&folders[0]);
-        let extra: Vec<String> = folders[1..].iter().map(|f| canonical(f)).collect();
+        let extra: Vec<String> = folders[1..]
+            .iter()
+            .map(|f| plain_path(&canonical(f)))
+            .collect();
         let ctx = LaunchContext {
             canonical_dir: &canonical_dir,
             extra_dirs: &extra,

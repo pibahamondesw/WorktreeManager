@@ -32,6 +32,7 @@ use crate::chat::acp::{
 use crate::chat::{exchange, truncate, ChatItem, Launch, SessionList, SessionSummary, LIST_LIMIT};
 use crate::token_usage::{opencode::OpenCodeTokenUsage, TokenUsageSource};
 use wtm_base::login_shell::{cli_available, LoginShell};
+use wtm_base::platform::plain_path;
 use wtm_base::server_process::{loopback_client, poll_until_ready, random_id, ServerProcess};
 
 #[path = "opencode_requests.rs"]
@@ -256,7 +257,7 @@ impl AgentAdapter for OpenCode {
     fn sessions(&self, cwd: &str, current: Option<&str>) -> Result<SessionList, String> {
         self.require_cli()?;
         let sessions = self.with_server(cwd, |api| {
-            api.get("/session", &[("directory", cwd)])
+            api.get("/session", &[("directory", &plain_path(cwd))])
                 .map_err(|error| format!("Cannot list OpenCode sessions: {error}"))
         })?;
         Ok(SessionList {

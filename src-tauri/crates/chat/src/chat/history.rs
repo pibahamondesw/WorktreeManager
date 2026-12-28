@@ -251,7 +251,7 @@ pub async fn chat_history<R: Runtime>(
             let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
             let history_timeout = registry.history_timeout;
             let fork_idle_compaction = super::idle_compaction::enabled_by(&app);
-            let mut extra_dirs = folders[1..].to_vec();
+            let mut extra_dirs = super::peer_dirs(&folders);
             super::pastes::add_task_pastes_dir(&app, &task_id, &mut extra_dirs);
             let fork_adapter = adapter.clone();
             let (new_session, conversation, new_id) = blocking(move || {

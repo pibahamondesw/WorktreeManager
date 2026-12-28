@@ -112,7 +112,7 @@ impl ChatRegistry {
         let resume = request.resume;
         let chat = ChatRequest {
             cwd: target.cwd().to_string(),
-            extra_dirs: target.extra_dirs().to_vec(),
+            extra_dirs: target.extra_dirs(),
             pinned: resume.is_some(),
             resume: resume.clone(),
             fork: request.fork,

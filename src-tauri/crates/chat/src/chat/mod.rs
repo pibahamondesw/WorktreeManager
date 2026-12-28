@@ -84,6 +84,7 @@ use model::{
     ChatEvent, ChatImage, ChatProvider, ChatResponse, ChatSetting, ChatSnapshot, ChatStatus,
     PendingRequest, ProviderOutput, QueuedEdit, ReviewTarget, UnansweredRequest,
 };
+use wtm_base::platform::plain_path;
 use wtm_base::process::OwnedProcess;
 
 pub const STATUS_EVENT: &str = "chat-status";
@@ -1296,9 +1297,17 @@ impl SessionTarget {
         &self.folders[0]
     }
 
-    fn extra_dirs(&self) -> &[String] {
-        &self.folders[1..]
+    fn extra_dirs(&self) -> Vec<String> {
+        peer_dirs(&self.folders)
     }
+}
+
+/// The task's other folders, as the agent that may work in them names their files.
+fn peer_dirs(folders: &[String]) -> Vec<String> {
+    folders[1..]
+        .iter()
+        .map(|folder| plain_path(folder))
+        .collect()
 }
 
 /// How any session reports its activity and remembers its conversation, whoever starts it.
@@ -1551,7 +1560,7 @@ pub async fn chat_open<R: Runtime>(
 
     let target = SessionTarget::new(session_id, owner, &folders)?;
     let cwd = target.cwd().to_string();
-    let extra_dirs = target.extra_dirs().to_vec();
+    let extra_dirs = target.extra_dirs();
     let store = conversation_store(&app)?;
     let pinned = mode != OpenMode::Fresh && conversation.is_some();
     let resume = match (mode, conversation) {
