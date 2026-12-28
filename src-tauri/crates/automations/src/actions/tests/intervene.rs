@@ -395,6 +395,7 @@ fn repaired_then(last: RunEvent) -> Vec<RunEvent> {
 
 const REPAIR_ROUNDS: &str = "budget:repair_rounds";
 const ACTIVE_TIME: &str = "budget:active_time";
+const COST: &str = "budget:cost_usd";
 
 #[test]
 fn a_retry_resets_only_the_counter_that_blocked_the_item_and_records_it() {
@@ -459,6 +460,29 @@ fn a_retry_resets_the_active_time_only_of_an_item_it_blocked() {
     assert!(resets_active_time(ItemStatus::Blocked, ACTIVE_TIME));
     assert!(!resets_active_time(ItemStatus::Blocked, REPAIR_ROUNDS));
     assert!(!resets_active_time(ItemStatus::Failed, ACTIVE_TIME));
+}
+
+#[test]
+fn a_retry_gives_another_cost_budget_only_to_an_item_that_spent_its_own() {
+    let harness = Harness::new(&format!("{TARGET}{STEPS}"));
+    let cost_resets = |status: ItemStatus, cause: &str| {
+        let run_id = harness.recorded(
+            Some(harness.hash()),
+            &repaired_then(counted(status, Some(cause), None)),
+        );
+        harness
+            .retry(
+                request(&run_id, None, Actor::User),
+                RetryDefinition::Current,
+            )
+            .unwrap();
+        let run = harness.scratch.store().run("demo", &run_id).unwrap();
+        run.items[0].cost_resets
+    };
+
+    assert_eq!(cost_resets(ItemStatus::Blocked, COST), 1);
+    assert_eq!(cost_resets(ItemStatus::Blocked, ACTIVE_TIME), 0);
+    assert_eq!(cost_resets(ItemStatus::Failed, COST), 0);
 }
 
 #[test]

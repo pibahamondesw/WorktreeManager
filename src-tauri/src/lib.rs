@@ -278,11 +278,13 @@ fn start_automations(app: &tauri::AppHandle) -> Result<(), String> {
     use commands::automations::{actions, routine, scheduler, selector};
     let operations = Arc::new(cli_bridge::AppOperations(app.clone()));
     let sessions = Arc::new(commands::automation_chat::ChatSessions(app.clone()));
+    let spending = Arc::new(commands::automation_usage::AgentSpending(app.clone()));
     let leases = app.state::<cli_bridge::CliBridge>().leases();
     let secrets = app.state::<commands::keychain::LinearKeys>().reader();
     let executor: Arc<dyn scheduler::Executor> = Arc::new(
         routine::RoutineExecutor::of(app, operations, sessions)?
             .with_lease_pools(Arc::new(leases))
+            .with_spending(spending)
             .with_item_sources(selector::sources::ItemSources::new(secrets)),
     );
     app.manage(actions::AutomationEngine(executor.clone()));

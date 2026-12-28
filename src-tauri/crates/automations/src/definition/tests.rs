@@ -218,6 +218,7 @@ fn minimal_routine_fills_every_default() {
             repair_rounds: 3,
             wait_per_head_secs: 3_600,
             run_deadline_secs: 7_200,
+            cost_usd: None,
         }
     );
     assert!(definition.authorization.allow.is_empty());
@@ -1745,9 +1746,9 @@ fn pools_set_built_in_limits_and_defer_global_pools() {
 }
 
 #[test]
-fn budgets_are_durations_and_rounds() {
+fn budgets_are_durations_rounds_and_dollars() {
     let definition = valid(&routine(
-        "budgets: { active_time: 45m, repair_rounds: 5, wait_per_head: 90s, run_deadline: 1d }\n",
+        "budgets: { active_time: 45m, repair_rounds: 5, wait_per_head: 90s, run_deadline: 1d, cost_usd: 2.5 }\n",
     ));
     assert_eq!(
         definition.budgets,
@@ -1756,6 +1757,7 @@ fn budgets_are_durations_and_rounds() {
             repair_rounds: 5,
             wait_per_head_secs: 90,
             run_deadline_secs: 86_400,
+            cost_usd: Some(2.5),
         }
     );
     assert_issue(
@@ -1763,6 +1765,13 @@ fn budgets_are_durations_and_rounds() {
         "budgets.active_time",
         IssueKind::Invalid,
     );
+    for amount in ["0", "-1", "five"] {
+        assert_issue(
+            &routine(&format!("budgets: {{ cost_usd: {amount} }}\n")),
+            "budgets.cost_usd",
+            IssueKind::Invalid,
+        );
+    }
 }
 
 #[test]

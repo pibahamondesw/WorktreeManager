@@ -235,6 +235,7 @@ impl Harness {
                 repair_rounds: 3,
                 wait_per_head_secs: 3_600,
                 run_deadline_secs: 7_200,
+                cost_usd: None,
             },
             stages: Vec::new(),
             log: FakeLog {
@@ -904,6 +905,7 @@ fn retried_after_running_out_of_active_time(reset_active_time: bool) -> Harness 
             by: Actor::User,
             reset_counter: None,
             reset_active_time,
+            reset_cost: false,
             awaiting_slot: false,
         })
         .unwrap();

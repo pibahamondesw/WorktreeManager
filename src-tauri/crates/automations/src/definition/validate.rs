@@ -13,9 +13,9 @@ use super::call::{call_step, check_output, inputs, Caller};
 use super::circleci_trigger::circleci_event_trigger;
 use super::defined_item::check_defined_item;
 use super::fields::{
-    boolean, choice, duration, duration_secs, each, each_entry, index, integer, is_automation_name,
-    is_instant, is_step_id, join, map, mentions_task, string, string_list, template, template_list,
-    Fields, Report,
+    boolean, choice, dollars, duration, duration_secs, each, each_entry, index, integer,
+    is_automation_name, is_instant, is_step_id, join, map, mentions_task, string, string_list,
+    template, template_list, Fields, Report,
 };
 use super::github_trigger::{github_event_trigger, resolve_repos};
 use super::item_source::{item_source, AgentSource};
@@ -2718,6 +2718,7 @@ fn default_budgets() -> Budgets {
         repair_rounds: 3,
         wait_per_head_secs: 60 * 60,
         run_deadline_secs: 2 * 60 * 60,
+        cost_usd: None,
     }
 }
 
@@ -2738,12 +2739,14 @@ fn budgets(report: &mut Report, value: &Value, field: &str) -> Option<Budgets> {
         duration,
     );
     let run_deadline = fields.or(report, "run_deadline", defaults.run_deadline_secs, duration);
+    let cost = fields.optional(report, "cost_usd", dollars);
     fields.finish(report);
     Some(Budgets {
         active_time_secs: active_time?,
         repair_rounds: repair_rounds?,
         wait_per_head_secs: wait_per_head?,
         run_deadline_secs: run_deadline?,
+        cost_usd: cost?,
     })
 }
 

@@ -18,7 +18,7 @@ use tauri::{AppHandle, Runtime, State};
 use super::super::definition::{self, AutomationDefinition, Step, StepKind, StepTask, TaskMode};
 use super::super::operator::pass_limits;
 use super::super::pipeline::ACTIVE_TIME_BUDGET;
-use super::super::routine::HUMAN_TAKEOVER;
+use super::super::routine::{COST_BUDGET, HUMAN_TAKEOVER};
 use super::super::scheduler::{is_active, recorded_request, Executor};
 use super::super::selector::{has_free_slot, items_due_a_slot};
 use super::super::store::events::{ItemState, ItemStatus, RunEvent, RunState};
@@ -158,8 +158,8 @@ pub fn hand_back(
 }
 
 /// Drives a failed or blocked item again from the step it stopped at, or from `from`, on
-/// `chosen`, which the run pins from then on. The exhausted counter or active time budget that
-/// blocked it starts again.
+/// `chosen`, which the run pins from then on. The exhausted counter, active time or cost budget
+/// that blocked it starts again.
 pub fn retry(
     store: &RunStore,
     executor: &dyn Executor,
@@ -210,6 +210,7 @@ pub fn retry(
         by,
         reset_counter: exhausted_counter(item),
         reset_active_time: blocked_by(item, ACTIVE_TIME_BUDGET),
+        reset_cost: blocked_by(item, COST_BUDGET),
         awaiting_slot,
     };
     writer.append(&run.id, &retried)?;

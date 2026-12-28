@@ -328,6 +328,7 @@ fn a_retry_awaiting_a_slot_takes_the_freed_one_before_the_selector_takes_new_ite
             by: Actor::Cli,
             reset_counter: None,
             reset_active_time: false,
+            reset_cost: false,
             awaiting_slot: true,
         },
     );

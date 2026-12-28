@@ -12,6 +12,7 @@ use super::super::scheduler::RunRequest;
 use super::super::store::events::{ItemStatus, LoggedEvent, RunEvent, RunStatus, StepStatus};
 use super::commands::Item;
 use super::prompt::{Briefing, PriorStep};
+use super::spending::COST_BUDGET;
 use super::takeover::HUMAN_TAKEOVER;
 use super::waits::now_ms;
 use super::{
@@ -162,6 +163,7 @@ impl ItemSteps<'_> {
     /// and the conversations its agent steps held.
     pub(super) fn resume_from(&mut self, history: &[LoggedEvent]) {
         let mut taken_over = None;
+        let mut cost_stopped = None;
         let mut sent_note = None;
         let mut defined = None;
         let mut definition = self.request.definition_hash.clone();
@@ -180,9 +182,18 @@ impl ItemSteps<'_> {
                     self.held_conversation(step, *attempt, conversation, briefing);
                 }
                 RunEvent::ItemRetried {
-                    definition_hash, ..
+                    item,
+                    step,
+                    definition_hash,
+                    ..
+                } => {
+                    definition = definition_hash.clone();
+                    let stopped = cost_stopped
+                        .clone()
+                        .filter(|stopped| stopped == step && *item == self.item.id);
+                    self.continue_stopped_conversation(stopped.as_ref());
                 }
-                | RunEvent::DefinitionAdopted {
+                RunEvent::DefinitionAdopted {
                     definition_hash, ..
                 } => definition = definition_hash.clone(),
                 RunEvent::ItemDefined {
@@ -211,7 +222,7 @@ impl ItemSteps<'_> {
                 }
                 RunEvent::ItemHandedBack { item, note, .. } if *item == self.item.id => {
                     self.handback_note = note.clone();
-                    self.continue_taken_over_conversation(taken_over.take());
+                    self.continue_stopped_conversation(taken_over.take().as_ref());
                 }
                 RunEvent::TaskResolved { item, .. }
                     if item.as_ref().map_or(true, |item| *item == self.item.id) =>
@@ -236,6 +247,7 @@ impl ItemSteps<'_> {
                     exit_code,
                     ..
                 } if *item == self.item.id && finished(*status) => {
+                    cost_stopped = (cause.as_deref() == Some(COST_BUDGET)).then(|| step.clone());
                     self.keep_prior(PriorStep {
                         step: step.clone(),
                         attempt: *attempt,
@@ -258,10 +270,11 @@ impl ItemSteps<'_> {
         self.evidence.clear();
     }
 
-    /// A fresh session's step the owner took over goes on in the conversation they continued.
-    fn continue_taken_over_conversation(&mut self, taken_over: Option<String>) {
+    /// A fresh session's step that stopped halfway, taken over or at its cost limit, goes on in the
+    /// conversation of its last attempt.
+    fn continue_stopped_conversation(&mut self, stopped: Option<&String>) {
         if let Some((step, attempt, _)) = self.interrupted_conversation.as_mut() {
-            if taken_over.as_ref() == Some(step) {
+            if stopped == Some(step) {
                 *attempt += 1;
             }
         }

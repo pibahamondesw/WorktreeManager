@@ -196,6 +196,18 @@ pub(super) fn integer(report: &mut Report, value: &Value, field: &str, min: u64)
     number
 }
 
+pub(super) fn dollars(report: &mut Report, value: &Value, field: &str) -> Option<f64> {
+    let amount = value.as_f64().filter(|amount| *amount > 0.0);
+    if amount.is_none() {
+        report.error(
+            IssueKind::Invalid,
+            field,
+            "must be a number of US dollars above 0",
+        );
+    }
+    amount
+}
+
 pub(super) fn choice<T: Clone>(
     report: &mut Report,
     value: &Value,

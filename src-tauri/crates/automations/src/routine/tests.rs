@@ -203,6 +203,10 @@ pub(crate) struct FakeSessions {
     /// Messages steered into turns, with the agent and session.
     steered: Mutex<Vec<(String, String, String)>>,
     interrupted: Mutex<Vec<String>>,
+    /// The turn after `ends` runs until it is interrupted, then ends as this.
+    until_interrupted: Mutex<Option<TurnEnd>>,
+    /// That turn outlives the interrupt, until its session closes.
+    background_agents: bool,
 }
 
 impl FakeSessions {
@@ -249,11 +253,21 @@ impl Sessions for FakeSessions {
             .lock()
             .unwrap()
             .push((session_id.into(), prompt.into(), timeout));
-        self.ends
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| replied("Done"))
+        if let Some(end) = self.ends.lock().unwrap().pop_front() {
+            return end;
+        }
+        let Some(end) = self.until_interrupted.lock().unwrap().take() else {
+            return replied("Done");
+        };
+        let stop = if self.background_agents {
+            &self.closed
+        } else {
+            &self.interrupted
+        };
+        while stop.lock().unwrap().is_empty() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        end
     }
 
     fn close(&self, session_id: &str) {
@@ -1536,6 +1550,7 @@ mod outages;
 mod outputs;
 mod resume;
 mod selector_agent;
+mod spending;
 mod takeover;
 mod task_create;
 mod taskless;

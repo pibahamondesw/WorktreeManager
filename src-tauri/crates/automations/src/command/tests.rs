@@ -549,6 +549,7 @@ fn reused_receipts_skip_the_step_in_the_run_log() {
         repair_rounds: 3,
         wait_per_head_secs: 3_600,
         run_deadline_secs: 7_200,
+        cost_usd: None,
     };
     let mut log = VecLog(vec![LoggedEvent {
         at_ms: 0,
