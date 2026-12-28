@@ -168,6 +168,12 @@ automation continuous <name>         Campaigns: take new items as capacity allow
 automation limit <name> <max_active|max_open_prs|batch_size> <n|default>
                                      Campaigns: override a limit live, or go back
                                      to the definition's value.
+automation variables <name>          What its definition lets you change without editing
+                                     it: value, default, who set it and when.
+automation set <name> <variable> (<value> | --value <value> | --default)
+                                     Changes a variable for new runs, or goes back to
+                                     its default; runs in progress keep theirs. --value takes
+                                     one that starts with a dash.
 automation decide <name> --text <text>
                                      Records a standing rule for the automation's
                                      agent steps: later steps follow it and turns in
@@ -369,6 +375,12 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
                     json!(args.next().ok_or("--text requires a text")?),
                 );
             }
+            "--value" if !params.contains_key("value") => {
+                params.insert(
+                    "value".into(),
+                    json!(args.next().ok_or("--value requires a value")?),
+                );
+            }
             "--tab" if !params.contains_key("tab") => {
                 params.insert(
                     "tab".into(),
@@ -408,6 +420,9 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
             "--skip-teardown" if !params.contains_key("skipTeardown") => {
                 params.insert("skipTeardown".into(), json!(true));
             }
+            "--default" if !params.contains_key("default") => {
+                params.insert("default".into(), json!(true));
+            }
             "--next" | "--previous" if !params.contains_key("direction") => {
                 params.insert("direction".into(), json!(arg.trim_start_matches("--")));
             }
@@ -426,7 +441,13 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
         return Err("Provide a resource and operation; see --help".into());
     }
     let method = format!("{}.{}", words[0], words[1]);
+    let resets_variable = method == "automation.set" && params.contains_key("default");
     let (positional, needs_input, allowed): (&[&str], bool, &[&str]) = match method.as_str() {
+        "automation.set" if resets_variable => (&["name", "variable"], false, &["default"]),
+        "automation.set" if params.contains_key("value") => {
+            (&["name", "variable"], false, &["value"])
+        }
+        "automation.set" => (&["name", "variable", "value"], false, &[]),
         "workspace.list" | "automation.list" | "automation.inbox-read-all" | "settings.list" => {
             (&[], false, &[])
         }
@@ -498,6 +519,7 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
         "automation.items"
         | "automation.next"
         | "automation.continuous"
+        | "automation.variables"
         | "automation.decisions" => (&["name"], false, &[]),
         "automation.decide" => (&["name"], false, &["text"]),
         "automation.revoke" => (&["name", "id"], false, &[]),
@@ -530,6 +552,10 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
         {
             return Err("Provide working, waiting or done and --agent claude or codex".into());
         }
+    }
+    if resets_variable {
+        params.remove("default");
+        params.insert("value".into(), Value::Null);
     }
     if method == "automation.limit" {
         let value = limit_value(&params["limit"], &params["value"])?;
@@ -1718,6 +1744,37 @@ mod tests {
             "automation limit lint-sweep pools 2",
             "automation limit lint-sweep max_active",
             "automation next",
+        ] {
+            assert!(parse(&args(invalid)).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn parses_variables_their_values_and_their_reset() {
+        let listed = parse(&args("automation variables queue")).unwrap();
+        assert_eq!(listed.method, "automation.variables");
+        for (line, value) in [
+            ("automation set queue parallel 3", json!("3")),
+            ("automation set queue parallel default", json!("default")),
+            ("automation set queue parallel --default", Value::Null),
+            (
+                "automation set queue parallel --value --default",
+                json!("--default"),
+            ),
+        ] {
+            let set = parse(&args(line)).unwrap();
+            assert_eq!(set.method, "automation.set");
+            let expected = json!({ "name": "queue", "variable": "parallel", "value": value });
+            assert_eq!(set.params, *expected.as_object().unwrap());
+        }
+        for invalid in [
+            "automation variables",
+            "automation set queue parallel",
+            "automation set queue parallel 3 --default",
+            "automation set queue parallel 3 --value 4",
+            "automation set queue parallel --value 3 --default",
+            "automation set queue parallel --value",
+            "automation variables queue --default",
         ] {
             assert!(parse(&args(invalid)).is_err(), "{invalid}");
         }
