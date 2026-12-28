@@ -18,6 +18,13 @@ import type { TaskCardActions } from "./WorktreeCard";
 import { useWorktreeListKeyboardShortcuts } from "../../hooks/useWorktreeListKeyboardShortcuts";
 import { useShortcutActions } from "../../shortcuts/runtime";
 import type { OpenedTask } from "../../hooks/useOpenTask";
+import type { SetupControls } from "../task/TaskSetupProgress";
+import {
+  clearTaskSetup,
+  initializeTaskSetup,
+  planRepoSetup,
+  updateSetupStep,
+} from "../../services/taskSetup";
 import { loadShowAutomationTasks, persist } from "../../services/store";
 import type { AgentActivities } from "../../services/agentActivity";
 import type { TerminalStatus } from "../../services/terminal";
@@ -47,12 +54,15 @@ vi.mock("../task/TaskView", () => ({
   TaskView: ({
     onBack,
     onSnooze,
+    onReviewSetup,
   }: {
     onBack: () => void;
+    onReviewSetup: () => void;
     onSnooze: (until: string) => Promise<void>;
   }) => (
     <>
       <button onClick={onBack}>Back</button>
+      <button onClick={onReviewSetup}>Review from header</button>
       <button onClick={() => void onSnooze(LATER)}>Snooze from chat</button>
     </>
   ),
@@ -91,6 +101,7 @@ vi.mock("./WorktreeCard", () => ({
       <button onClick={() => actions.snooze?.(task, LATER)}>snooze {task.id}</button>
       <button onClick={() => actions.snooze?.(task, null)}>unsnooze {task.id}</button>
       <button onClick={() => actions.pickSnoozeDate?.(task)}>pick snooze {task.id}</button>
+      <button onClick={() => actions.reviewSetup?.(task.id)}>review {task.id}</button>
       <button onClick={() => actions.toggleAutoShelve?.(task)}>auto shelve {task.id}</button>
     </>
   ),
@@ -128,7 +139,9 @@ function fixture({
   agentActivities = {},
   agentSessions = {},
   autoDeleteFinished = { finishedDays: null, since: null },
+  setupControls,
 }: {
+  setupControls?: SetupControls;
   tasks?: Task[];
   revealTaskId?: string | null;
   openedTask?: OpenedTask | null;
@@ -161,6 +174,7 @@ function fixture({
         shelveTasks: onShelveTasks,
         reorderPinned: onPinnedTasksReordered,
       }}
+      setupControls={setupControls}
       editorApp="cursor"
       onEditorChange={vi.fn()}
       workspaceSwitching={false}
@@ -234,6 +248,52 @@ it("saves a snooze for the open task and confirms it in the chat view", async ()
   expect(await screen.findByText(/^Snoozed until /)).toBeVisible();
   expect(screen.getByRole("button", { name: "Back" })).toBeVisible();
 });
+
+const setupControls = (restore: SetupControls["restore"]) => ({
+  rerun: vi.fn().mockResolvedValue(undefined),
+  cancel: vi.fn(),
+  restore,
+});
+
+it("reviews and approves the waiting setup of a task from its card", async () => {
+  onTestFinished(() => clearTaskSetup("first"));
+  const controls = setupControls(
+    vi.fn(async (taskId: string) => {
+      initializeTaskSetup(
+        { id: taskId, members: [{ repoId: "api", repoName: "API" }] } as Task,
+        []
+      );
+      planRepoSetup(taskId, "api", ["script"], "worktreemanager");
+      updateSetupStep(taskId, "api", "script", "waiting", [], "make setup", "reviewed");
+    })
+  );
+  fixture({ setupControls: controls });
+  const review = screen.getByText("review first");
+  review.focus();
+  fireEvent.click(review);
+  expect(screen.getByRole("dialog")).toContainElement(document.activeElement as HTMLElement);
+  expect(controls.restore).toHaveBeenCalledExactlyOnceWith("first");
+  expect(await screen.findByText("make setup")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Approve and run" }));
+  expect(controls.rerun).toHaveBeenCalledExactlyOnceWith("first", "api", "approve");
+  fireEvent.click(screen.getByRole("button", { name: "Close Review setup" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(review).toHaveFocus();
+});
+
+it.each([new Error("The worktree no longer exists."), "The worktree no longer exists."])(
+  "shows in the review why the setup of the open task could not be read",
+  async (reason) => {
+    const { dismissDialogs } = fixture({
+      openedTask: { taskId: "second", surface: { kind: "chat", agent: "codex" } },
+      setupControls: setupControls(vi.fn().mockRejectedValue(reason)),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Review from header" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The worktree no longer exists.");
+    dismissDialogs();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  }
+);
 
 function drag(source: Element, target: Element) {
   fireEvent.mouseDown(source, { button: 0, clientX: 0, clientY: 0 });

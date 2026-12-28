@@ -223,6 +223,20 @@ export function updateSetupStep(
   });
 }
 
+export function hasWaitingSetup(taskId: string, repoId: string) {
+  const repo = states.get(taskId)?.repos.find((item) => item.repoId === repoId);
+  return !!repo?.steps.some((step) => step.status === "waiting");
+}
+
+/** Repositories whose setup waits for review, leaving out the ones already running. */
+export function reviewableSetups({ id, setupWaiting = [] }: Task) {
+  const running = states
+    .get(id)
+    ?.repos.filter((repo) => repo.steps.some((step) => step.status === "running"))
+    .map((repo) => repo.repoId);
+  return setupWaiting.filter((repoId) => !running?.includes(repoId));
+}
+
 export function clearTaskSetup(taskId: string) {
   states.delete(taskId);
   runs.delete(taskId);

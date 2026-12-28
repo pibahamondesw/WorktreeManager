@@ -276,6 +276,17 @@ describe("normalizeWorkspaces / normalizeTasks", () => {
     expect(malformed.automationId).toBeUndefined();
   });
 
+  it("keeps the repositories whose setup waits for review and drops malformed ones", () => {
+    const [waiting, empty, malformed] = normalizeTasks([
+      { id: "a", workspaceId: "w1", setupWaiting: ["api", 7, ""] },
+      { id: "b", workspaceId: "w1", setupWaiting: [] },
+      { id: "c", workspaceId: "w1", setupWaiting: "api" },
+    ]);
+    expect(waiting.setupWaiting).toEqual(["api"]);
+    expect(empty.setupWaiting).toBeUndefined();
+    expect(malformed.setupWaiting).toBeUndefined();
+  });
+
   it("keeps when a task moved to Finished and drops malformed instants", () => {
     const [shelved, active, malformed] = normalizeTasks([
       { id: "a", workspaceId: "w1", shelvedAt: "2026-02-01T00:00:00.000Z" },

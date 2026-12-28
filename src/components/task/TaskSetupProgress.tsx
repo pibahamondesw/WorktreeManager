@@ -7,6 +7,7 @@ import {
   SETUP_STAGES,
   SetupStep,
   subscribeTaskSetup,
+  TaskSetupState,
 } from "../../services/taskSetup";
 import { SCRIPT_SOURCE_LABELS, scriptSession } from "../../services/repoScripts";
 import type { SetupRetry } from "../../services/operations";
@@ -19,6 +20,8 @@ const AUTO_DISMISS_MS = 5000;
 export interface SetupControls {
   rerun: (taskId: string, repoId: string, choice: SetupRetry) => Promise<unknown>;
   cancel: (taskId: string, repoId: string) => Promise<unknown>;
+  /** Reads again the waiting setups lost in a restart. */
+  restore: (taskId: string) => Promise<unknown>;
 }
 
 const isScriptStage = (step: SetupStep) => step.stage === "script" || step.stage === "teardown";
@@ -83,39 +86,7 @@ export function TaskSetupProgress({
             {summary}
           </span>
         </summary>
-        <ul className="mt-2 space-y-1">
-          {setup.repos.flatMap((repo) =>
-            repo.steps
-              .filter((step) => step.status !== "skipped" && step.status !== "pending")
-              .map((step) =>
-                isScriptStage(step) ? (
-                  <ScriptStep
-                    key={`${repo.repoId}:${step.stage}`}
-                    taskId={taskId}
-                    repo={repo}
-                    step={step}
-                    controls={controls}
-                    onQuote={onQuote}
-                  />
-                ) : (
-                  <DetectedStep
-                    key={`${repo.repoId}:${step.stage}`}
-                    taskId={taskId}
-                    repo={repo}
-                    step={step}
-                    controls={controls}
-                  />
-                )
-              )
-          )}
-          {setup.warnings.map((warning, index) => (
-            <li key={index} className="text-danger">
-              {warning.repoId &&
-                `${setup.repos.find((repo) => repo.repoId === warning.repoId)?.repoName ?? warning.repoId} · `}
-              {warning.message}
-            </li>
-          ))}
-        </ul>
+        <SetupStepList setup={setup} taskId={taskId} controls={controls} onQuote={onQuote} />
       </details>
       {autoDismiss && (
         <div
@@ -136,6 +107,56 @@ export function TaskSetupProgress({
         <CloseIcon size={14} />
       </button>
     </div>
+  );
+}
+
+const isStepShown = (step: SetupStep) => step.status !== "skipped" && step.status !== "pending";
+
+export function SetupStepList({
+  setup,
+  taskId,
+  controls,
+  onQuote,
+}: {
+  setup: TaskSetupState;
+  taskId: string;
+  controls?: SetupControls;
+  onQuote?: (quote: ChatQuote) => void;
+}) {
+  return (
+    <ul className="mt-2 space-y-1">
+      {setup.repos.flatMap((repo) =>
+        repo.steps
+          .filter(isStepShown)
+          .map((step) =>
+            isScriptStage(step) ? (
+              <ScriptStep
+                key={`${repo.repoId}:${step.stage}`}
+                taskId={taskId}
+                repo={repo}
+                step={step}
+                controls={controls}
+                onQuote={onQuote}
+              />
+            ) : (
+              <DetectedStep
+                key={`${repo.repoId}:${step.stage}`}
+                taskId={taskId}
+                repo={repo}
+                step={step}
+                controls={controls}
+              />
+            )
+          )
+      )}
+      {setup.warnings.map((warning, index) => (
+        <li key={index} className="text-danger">
+          {warning.repoId &&
+            `${setup.repos.find((repo) => repo.repoId === warning.repoId)?.repoName ?? warning.repoId} · `}
+          {warning.message}
+        </li>
+      ))}
+    </ul>
   );
 }
 

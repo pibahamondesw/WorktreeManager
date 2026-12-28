@@ -7,7 +7,7 @@ import { normalizeRepoScripts } from "../utils";
 import { AttentionBridge } from "./attention";
 import { isCatalogAgent } from "./agents";
 import { snoozeInstant } from "./snooze";
-import { getTaskSetup } from "./taskSetup";
+import { getTaskSetup, reviewableSetups } from "./taskSetup";
 import { MarkedIssueInput } from "./linear";
 import {
   Operations,
@@ -462,12 +462,14 @@ function oneOf(value: unknown, name: string, [on, off]: [string, string]): boole
   return value === on;
 }
 
-function publicTaskSetup(taskId: string) {
-  const setup = getTaskSetup(taskId);
-  if (!setup) return null;
+function publicTaskSetup(task: Task) {
+  const setup = getTaskSetup(task.id);
+  const waiting = reviewableSetups(task);
+  if (!setup && !waiting.length) return null;
   return {
-    active: setup.active,
-    repos: setup.repos.map(({ repoId, repoName, source, steps }) => ({
+    active: setup?.active ?? false,
+    waiting,
+    repos: (setup?.repos ?? []).map(({ repoId, repoName, source, steps }) => ({
       repoId,
       repoName,
       source: source ?? null,
@@ -477,7 +479,7 @@ function publicTaskSetup(taskId: string) {
         ...(message ? { message } : {}),
       })),
     })),
-    warnings: setup.warnings,
+    warnings: setup?.warnings ?? [],
   };
 }
 
@@ -737,7 +739,7 @@ export async function dispatchCliBridge(
         result = { path: await operations.taskNote(text(params.id)) };
         break;
       case "task.setup":
-        result = publicTaskSetup(operations.task(text(params.id)).id);
+        result = publicTaskSetup(operations.task(text(params.id)));
         break;
       case "task.setup-retry": {
         if (params.detected !== undefined && typeof params.detected !== "boolean")

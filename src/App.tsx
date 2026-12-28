@@ -128,6 +128,7 @@ function App() {
       rerun: (taskId: string, repoId: string, choice: SetupRetry) =>
         operations.rerunRepoSetup(taskId, repoId, choice),
       cancel: (taskId: string, repoId: string) => operations.cancelRepoSetup(taskId, repoId),
+      restore: (taskId: string) => operations.restoreWaitingSetup(taskId),
     }),
     [operations]
   );

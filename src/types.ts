@@ -69,6 +69,8 @@ export interface Task {
   agent?: AgentId;
   /** Automation that created the task; the task list can hide such tasks. */
   automationId?: string;
+  /** Repositories whose setup waits for the user's review; absent when none does. */
+  setupWaiting?: string[];
   createdAt: string;
 }
 
