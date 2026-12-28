@@ -7,7 +7,8 @@ import { Operations, CreateTaskInput } from "./operations";
 import { openEditorForWorktree } from "./openEditor";
 import { archiveTaskNote, ensureTaskNote } from "./notes";
 import { LinearService } from "./linear";
-import { normalizeTasks } from "../utils";
+import { restorePinnedPlace, restoreTaskPin } from "./taskPins";
+import { compareTaskPins, normalizeTasks } from "../utils";
 import { taskNoteFileName } from "./notes";
 import { closeTaskSessions } from "./taskSessions";
 import { DetectedStep, dismissTaskSetup, getTaskSetup } from "./taskSetup";
@@ -1765,6 +1766,49 @@ describe("pinned tasks", () => {
     expect(operations.getState().tasks.map((item) => item.id)).toEqual(["t1", "t2", "other"]);
     expect(operations.task("t1").pinOrder).toBeUndefined();
     expect(save).toHaveBeenCalled();
+  });
+
+  describe("undoing", () => {
+    const pinned = () => {
+      const { operations } = fixture(
+        ["a", "b", "c"].map((id, pinOrder) => ({ ...task, id, pinOrder }))
+      );
+      return {
+        operations,
+        actions: {
+          setPinned: operations.setTaskPinned.bind(operations),
+          reorderPinned: operations.reorderPinnedTasks.bind(operations),
+        },
+        order: () =>
+          operations
+            .getState()
+            .tasks.filter((item) => item.pinOrder !== undefined)
+            .sort(compareTaskPins)
+            .map((item) => item.id),
+      };
+    };
+
+    it.each(["a", "b", "c"])("pins %s back in its place", async (id) => {
+      const { operations, actions, order } = pinned();
+      const before = operations.getState().tasks;
+      await operations.setTaskPinned(id, false);
+      await restoreTaskPin(before.find((item) => item.id === id)!, before, actions);
+      expect(order()).toEqual(["a", "b", "c"]);
+    });
+
+    it.each([
+      ["a", "b"],
+      ["a", "c"],
+      ["b", "a"],
+      ["c", "a"],
+    ])("moves %s back after dropping it on %s", async (id, targetId) => {
+      const { operations, actions, order } = pinned();
+      const before = operations.getState().tasks;
+      await operations.reorderPinnedTasks(id, targetId);
+      expect(order()).not.toEqual(["a", "b", "c"]);
+      await restorePinnedPlace(id, targetId, before, actions);
+      expect(order()).toEqual(["a", "b", "c"]);
+    });
   });
 
   it("snoozes a task until an instant and unsnoozes it keeping its pin", async () => {

@@ -22,12 +22,17 @@ pub struct ShortcutBinding {
     in_text: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
+#[cfg_attr(
+    windows,
+    allow(dead_code, reason = "Windows has no native menu to apply")
+)]
 pub struct ShortcutMenuState {
     bindings: Vec<ShortcutBinding>,
     capturing: bool,
     context: String,
     editing: bool,
+    web_handles_undo: bool,
 }
 
 const NATIVE_ACTIONS: [&str; 7] = [
@@ -76,39 +81,45 @@ fn accelerator(binding: &ShortcutBinding) -> Result<String, String> {
 /// On Windows a native menu would become a menu bar inside the window, and the shortcuts it
 /// carries are already handled by the web UI, so no menu is installed there.
 #[cfg(windows)]
-fn apply_menu(
-    _app: &tauri::AppHandle,
-    _bindings: &[ShortcutBinding],
-    _capturing: bool,
-    _context: &str,
-    _editing: bool,
-) -> Result<(), String> {
+fn apply_menu(_app: &tauri::AppHandle, _state: &ShortcutMenuState) -> Result<(), String> {
     Ok(())
 }
 
 #[cfg(not(windows))]
-fn apply_menu(
-    app: &tauri::AppHandle,
-    bindings: &[ShortcutBinding],
-    capturing: bool,
-    context: &str,
-    editing: bool,
-) -> Result<(), String> {
+fn apply_menu(app: &tauri::AppHandle, state: &ShortcutMenuState) -> Result<(), String> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+    let ShortcutMenuState {
+        bindings,
+        context,
+        capturing,
+        editing,
+        web_handles_undo,
+    } = state;
+    let (capturing, editing) = (*capturing, *editing);
     let menu = if capturing {
         Menu::new(app)
     } else {
         Menu::default(app)
     }
     .map_err(|e| e.to_string())?;
-    let close_window_text = PredefinedMenuItem::close_window(app, None)
-        .and_then(|item| item.text())
+    let mut removed = vec![PredefinedMenuItem::close_window(app, None)];
+    if *web_handles_undo {
+        // Without Undo, AppKit gives its shortcut to Redo.
+        removed.extend([
+            PredefinedMenuItem::undo(app, None),
+            PredefinedMenuItem::redo(app, None),
+        ]);
+    }
+    let removed_texts = removed
+        .into_iter()
+        .map(|item| item.and_then(|item| item.text()))
+        .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
     for item in menu.items().map_err(|e| e.to_string())? {
         if let Some(submenu) = item.as_submenu() {
             for item in submenu.items().map_err(|e| e.to_string())? {
                 if let Some(predefined) = item.as_predefined_menuitem() {
-                    if predefined.text().map_err(|e| e.to_string())? == close_window_text {
+                    if removed_texts.contains(&predefined.text().map_err(|e| e.to_string())?) {
                         submenu.remove(predefined).map_err(|e| e.to_string())?;
                     }
                 }
@@ -190,14 +201,12 @@ pub fn set_shortcut_menu(
             .map_err(|e| format!("Cannot assign native shortcut: {e}"))?;
         }
     }
-    apply_menu(
-        &app,
-        &bindings,
-        state.capturing,
-        &state.context,
-        state.editing,
-    )?;
-    state.bindings = bindings;
+    let next = ShortcutMenuState {
+        bindings,
+        ..state.clone()
+    };
+    apply_menu(&app, &next)?;
+    *state = next;
     Ok(())
 }
 
@@ -208,8 +217,12 @@ pub fn set_shortcut_capture(
     state: tauri::State<'_, Mutex<ShortcutMenuState>>,
 ) -> Result<(), String> {
     let mut state = state.lock().map_err(|e| e.to_string())?;
-    apply_menu(&app, &state.bindings, active, &state.context, state.editing)?;
-    state.capturing = active;
+    let next = ShortcutMenuState {
+        capturing: active,
+        ..state.clone()
+    };
+    apply_menu(&app, &next)?;
+    *state = next;
     Ok(())
 }
 
@@ -218,6 +231,7 @@ pub fn set_shortcut_context(
     app: tauri::AppHandle,
     context: String,
     editing: bool,
+    web_handles_undo: bool,
     state: tauri::State<'_, Mutex<ShortcutMenuState>>,
 ) -> Result<(), String> {
     if !matches!(
@@ -227,18 +241,24 @@ pub fn set_shortcut_context(
         return Err("Unknown shortcut context".into());
     }
     let mut state = state.lock().map_err(|e| e.to_string())?;
-    apply_menu(&app, &state.bindings, state.capturing, &context, editing)?;
-    state.context = context;
-    state.editing = editing;
+    let next = ShortcutMenuState {
+        context,
+        editing,
+        web_handles_undo,
+        ..state.clone()
+    };
+    apply_menu(&app, &next)?;
+    *state = next;
     Ok(())
 }
 
 pub fn setup(app: &tauri::App) -> tauri::Result<()> {
-    app.manage(Mutex::new(ShortcutMenuState {
+    let state = ShortcutMenuState {
         context: "list".into(),
         ..Default::default()
-    }));
-    apply_menu(app.handle(), &[], false, "list", false).map_err(std::io::Error::other)?;
+    };
+    apply_menu(app.handle(), &state).map_err(std::io::Error::other)?;
+    app.manage(Mutex::new(state));
     app.on_menu_event(|app, event| forward_menu_action(app, event.id().as_ref()));
     Ok(())
 }

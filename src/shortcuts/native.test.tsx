@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, renderHook, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, renderHook, waitFor } from "@testing-library/react";
+import { WorktreeListToast } from "../components/worktree/WorktreeListToast";
 import { invoke } from "@tauri-apps/api/core";
 import {
   isShortcutCaptureActive,
@@ -118,6 +119,7 @@ it("updates native editing state when entering and leaving a text field", async 
     expect(invoke).toHaveBeenLastCalledWith("set_shortcut_context", {
       context: "list",
       editing: true,
+      webHandlesUndo: false,
     })
   );
   input.blur();
@@ -125,7 +127,37 @@ it("updates native editing state when entering and leaving a text field", async 
     expect(invoke).toHaveBeenLastCalledWith("set_shortcut_context", {
       context: "list",
       editing: false,
+      webHandlesUndo: false,
     })
   );
   input.remove();
+});
+
+it("takes undo from the native menu only while the web offers it outside text fields", async () => {
+  const lastUndoHandling = () =>
+    vi
+      .mocked(invoke)
+      .mock.calls.filter(([command]) => command === "set_shortcut_context")
+      .map(([, args]) => (args as { webHandlesUndo: boolean }).webHandlesUndo)
+      .at(-1);
+  renderHook(() => useShortcutActions({}));
+  const toast = render(<WorktreeListToast toast={{ message: "Pinned" }} />);
+  await waitFor(() => expect(lastUndoHandling()).toBe(false));
+  toast.rerender(
+    <WorktreeListToast
+      toast={{ message: "Pinned", action: { label: "Undo", run: () => undefined } }}
+    />
+  );
+  await waitFor(() => expect(lastUndoHandling()).toBe(true));
+  const input = document.body.appendChild(document.createElement("input"));
+  input.focus();
+  await waitFor(() => expect(lastUndoHandling()).toBe(false));
+  input.remove();
+  await waitFor(() => expect(lastUndoHandling()).toBe(true));
+  const dialog = render(<div role="dialog" />);
+  await waitFor(() => expect(lastUndoHandling()).toBe(false));
+  dialog.unmount();
+  await waitFor(() => expect(lastUndoHandling()).toBe(true));
+  toast.unmount();
+  await waitFor(() => expect(lastUndoHandling()).toBe(false));
 });

@@ -230,6 +230,72 @@ fn assert_menu_items_navigate_the_main_view(app: &tauri::App, main: tauri::Webvi
 }
 
 #[cfg(target_os = "macos")]
+fn listen_to_keys(view: &tauri::Webview) {
+    view.with_webview(|platform| unsafe {
+        use objc2::{msg_send, runtime::AnyClass, runtime::AnyObject};
+        let view = &*platform.inner().cast::<AnyObject>();
+        let html: *mut AnyObject = msg_send![
+            AnyClass::get(c"NSString").unwrap(),
+            stringWithUTF8String: c"<title>ready</title><input autofocus>".as_ptr()
+        ];
+        let _: *mut AnyObject =
+            msg_send![view, loadHTMLString: html, baseURL: std::ptr::null_mut::<AnyObject>()];
+    })
+    .unwrap();
+    wait_title(view, "ready");
+    view.eval("document.addEventListener('keydown', (event) => { event.preventDefault(); document.title = 'key:' + event.key; }); document.title = 'listening';").unwrap();
+    wait_title(view, "listening");
+}
+
+#[cfg(target_os = "macos")]
+fn menu_consumes_undo(app: &tauri::App) -> bool {
+    use objc2::{msg_send, runtime::AnyClass, runtime::AnyObject};
+
+    let consumed = objc2::rc::autoreleasepool(|_| unsafe {
+        let application: *mut AnyObject =
+            msg_send![AnyClass::get(c"NSApplication").unwrap(), sharedApplication];
+        let menu: *mut AnyObject = msg_send![application, mainMenu];
+        msg_send![menu, performKeyEquivalent: key_event("z", 1 << 20, 6)]
+    });
+    let undo = PredefinedMenuItem::undo(app, None).unwrap().text().unwrap();
+    let items = app.menu().unwrap().items().unwrap();
+    assert_eq!(predefined_items(items).contains(&undo), consumed);
+    consumed
+}
+
+#[cfg(target_os = "macos")]
+fn assert_undo_reaches_the_main_view_only_when_it_handles_it(
+    app: &tauri::App,
+    main: &tauri::Webview,
+) {
+    let set_web_handles_undo = |handles| {
+        native_tests::set_shortcut_context(
+            app.handle().clone(),
+            "task".into(),
+            false,
+            handles,
+            app.state(),
+        )
+        .unwrap();
+    };
+    assert!(menu_consumes_undo(app));
+    set_web_handles_undo(true);
+    assert!(!menu_consumes_undo(app));
+    main.set_focus().unwrap();
+    listen_to_keys(main);
+    main.with_webview(|platform| unsafe {
+        let view = &*platform.inner().cast::<objc2::runtime::AnyObject>();
+        objc2::rc::autoreleasepool(|_| {
+            let _: () = objc2::msg_send![view, keyDown: key_event("z", 1 << 20, 6)];
+        });
+    })
+    .unwrap();
+    wait_title(main, "key:z");
+    set_web_handles_undo(false);
+    assert!(menu_consumes_undo(app));
+}
+
+#[cfg(target_os = "macos")]
 fn main() {
     let mut context = native_tests::context();
     let app_data = std::env::temp_dir().join(format!("wtm-menu-{}", std::process::id()));
@@ -289,8 +355,14 @@ fn main() {
             assert_eq!(predefined_items(items), expected);
         }
     }
-    native_tests::set_shortcut_context(app.handle().clone(), "list".into(), true, app.state())
-        .unwrap();
+    native_tests::set_shortcut_context(
+        app.handle().clone(),
+        "list".into(),
+        true,
+        false,
+        app.state(),
+    )
+    .unwrap();
     let menu = app.menu().unwrap();
     let items = menu.items().unwrap();
     let tasks = items.last().unwrap().as_submenu().unwrap();
@@ -323,23 +395,15 @@ fn main() {
     let editor = created_editor.view.webview.clone();
     editor.show().unwrap();
     editor.set_focus().unwrap();
-    editor
-        .with_webview(|platform| unsafe {
-            use objc2::{msg_send, runtime::AnyClass, runtime::AnyObject};
-            let view = &*platform.inner().cast::<AnyObject>();
-            let html: *mut AnyObject = msg_send![
-                AnyClass::get(c"NSString").unwrap(),
-                stringWithUTF8String: c"<title>ready</title><input autofocus>".as_ptr()
-            ];
-            let _: *mut AnyObject =
-                msg_send![view, loadHTMLString: html, baseURL: std::ptr::null_mut::<AnyObject>()];
-        })
-        .unwrap();
-    wait_title(&editor, "ready");
-    editor.eval("document.addEventListener('keydown', (event) => { event.preventDefault(); document.title = 'key:' + event.key; }); document.title = 'listening';").unwrap();
-    wait_title(&editor, "listening");
-    native_tests::set_shortcut_context(app.handle().clone(), "task".into(), false, app.state())
-        .unwrap();
+    listen_to_keys(&editor);
+    native_tests::set_shortcut_context(
+        app.handle().clone(),
+        "task".into(),
+        false,
+        false,
+        app.state(),
+    )
+    .unwrap();
     assert_key_routing(&main, "z", 1 << 20, 6, false);
     assert_key_routing(&editor, "k", 1 << 20, 40, false);
     for (key, key_code) in [("c", 8), ("v", 9), ("x", 7)] {
@@ -383,6 +447,7 @@ fn main() {
     drop(created_editor);
     assert_key_routing(&editor, "z", 1 << 20, 6, false);
     native_tests::native_test_failed_view_cleanup(&editor);
+    assert_undo_reaches_the_main_view_only_when_it_handles_it(&app, &main);
     native_tests::native_test_lifecycle(app.handle());
     assert_menu_items_navigate_the_main_view(&app, create_view("main"));
     main.close().unwrap();

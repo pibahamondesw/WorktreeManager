@@ -14,6 +14,13 @@ afterEach(() => {
   Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
 });
 
+it("undoes list changes with Ctrl+Z on Windows", () => {
+  const undo = vi.fn();
+  renderHook(() => useShortcutActions({ "list.undo": { handler: undo } }));
+  fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+  expect(undo).toHaveBeenCalledOnce();
+});
+
 it("runs native accelerators through the DOM on Windows, which has no app menu", () => {
   const back = vi.fn();
   renderHook(() => useShortcutActions({ "native.back": { handler: back } }));

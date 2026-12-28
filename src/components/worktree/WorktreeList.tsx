@@ -9,6 +9,7 @@ import { useNow } from "../../hooks/useNow";
 import { useAutoShelve } from "../../hooks/useAutoShelve";
 import { useAutoDeleteFinished } from "../../hooks/useAutoDeleteFinished";
 import { AutoShelveSettings, restoreTaskShelf } from "../../services/taskShelf";
+import { restorePinnedPlace, restoreTaskPin } from "../../services/taskPins";
 import { snoozeDateLabel } from "../../services/snooze";
 import { AUTO_DELETE_OPTIONS, AutoDeleteSettings } from "../../services/finishedCleanup";
 import { matchesProject, NO_PROJECT, projectName } from "../../search/projects";
@@ -371,7 +372,12 @@ export function WorktreeList({
   const { ring, ringTask, clearRing } = useRevealRing();
   const reorder = useMouseReorder((source, target) => {
     void onPinnedTasksReordered(source, target)
-      .then(() => setSelectedTaskId(null))
+      .then(() => {
+        setSelectedTaskId(null);
+        offerUndo("Pinned tasks reordered", () =>
+          restorePinnedPlace(source, target, allTasks, taskActions)
+        );
+      })
       .catch((error) => showToast(String(error)));
   });
   const listRef = useRef<HTMLDivElement>(null);
@@ -536,25 +542,34 @@ export function WorktreeList({
     taskOpen: openTask !== null,
   });
 
-  const offerUndo = (task: Task, message: string) =>
+  const offerUndo = (message: string, undo: () => Promise<void>) =>
     showUndoToast(message, () => {
-      restoreTaskShelf(task, taskActions, Date.now()).catch((error) => showToast(String(error)));
+      undo().catch((error) => showToast(String(error)));
     });
+
+  const offerShelfUndo = (task: Task, message: string) =>
+    offerUndo(message, () => restoreTaskShelf(task, taskActions, Date.now()));
+
+  const togglePinned = async (task: Task) => {
+    const pinning = task.pinOrder === undefined;
+    await onTaskPinned(task.id, pinning);
+    offerUndo(pinning ? "Pinned" : "Unpinned", () => restoreTaskPin(task, allTasks, taskActions));
+  };
 
   const toggleShelved = async (task: Task) => {
     const shelving = task.shelvedAt === undefined;
     await onTaskShelved(task.id, shelving);
-    if (shelving) offerUndo(task, "Moved to Finished");
+    offerShelfUndo(task, shelving ? "Moved to Finished" : "Moved to active");
   };
 
   const snoozeTaskUntil = async (task: Task, until: string | null) => {
     await onTaskSnoozed(task.id, until);
-    if (until !== null) offerUndo(task, `Snoozed until ${snoozeDateLabel(until)}`);
+    offerShelfUndo(task, until === null ? "Unsnoozed" : `Snoozed until ${snoozeDateLabel(until)}`);
   };
 
   const latest = useRef({
     deleteTask,
-    onTaskPinned,
+    togglePinned,
     toggleShelved,
     snoozeTaskUntil,
     onTaskAutoShelveChanged,
@@ -567,7 +582,7 @@ export function WorktreeList({
   useLayoutEffect(() => {
     latest.current = {
       deleteTask,
-      onTaskPinned,
+      togglePinned,
       toggleShelved,
       snoozeTaskUntil,
       onTaskAutoShelveChanged,
@@ -589,7 +604,7 @@ export function WorktreeList({
       delete: (id, options) => latest.current.deleteTask(id, options),
       togglePin: (task) => {
         void latest.current
-          .onTaskPinned(task.id, task.pinOrder === undefined)
+          .togglePinned(task)
           .then(() => setSelectedTaskId(null))
           .catch((error) => latest.current.showToast(String(error)));
       },

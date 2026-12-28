@@ -1,3 +1,5 @@
+import { IS_WINDOWS } from "../platform";
+
 export type Modifier = "meta" | "ctrl" | "alt" | "shift";
 export type Shortcut = { key: string; modifiers: Modifier[] };
 export type ShortcutOverrides = Record<string, Shortcut[]>;
@@ -122,6 +124,14 @@ export const bindings: Binding[] = [
   binding("list.delete", "Delete task", "Tasks", ["list"], primary("d")),
   binding("list.branch", "Copy branch name", "Tasks", ["list"], primary("b")),
   binding("list.path", "Copy worktree paths", "Tasks", ["list"], primary("c", "shift")),
+  binding(
+    "list.undo",
+    "Undo last list change",
+    "Tasks",
+    app,
+    [shortcut("z", IS_WINDOWS ? "ctrl" : "meta")],
+    { editable: false }
+  ),
   binding(
     "palette.linear",
     "Open selected Linear issue",
