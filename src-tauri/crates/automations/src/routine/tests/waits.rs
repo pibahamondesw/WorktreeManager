@@ -80,7 +80,7 @@ impl Harness {
         self.rearm(self.restarted(), run_id)
     }
 
-    fn rearm(&self, restarted: RoutineExecutor, run_id: &str) -> RoutineExecutor {
+    pub(super) fn rearm(&self, restarted: RoutineExecutor, run_id: &str) -> RoutineExecutor {
         thread::sleep(Duration::from_millis(5));
         let automation = Automation::of(&self.definition());
         self.scheduler(&restarted)

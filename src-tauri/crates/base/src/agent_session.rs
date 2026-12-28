@@ -28,6 +28,8 @@ pub enum TurnEnd {
 pub enum BlockKind {
     SignedOut,
     UsageLimit,
+    /// The service cannot be reached or is failing. Only GitHub reports it.
+    Unreachable,
 }
 
 /// Why an agent cannot take any turn until its owner signs in or its limit renews.

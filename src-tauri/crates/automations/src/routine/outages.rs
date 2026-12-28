@@ -1,16 +1,17 @@
-//! Steps whose agent is out of service: the attempt waits without spending its retries, its active
-//! time or the run's deadline, and goes on once a short turn of the agent works again.
+//! Steps whose agent, or GitHub, is out of service: the attempt waits without spending its retries,
+//! its active time or the run's deadline, and goes on once a short turn of the agent, or a query to
+//! GitHub, works again.
 
 use std::fs;
 use std::thread;
 use std::time::Duration;
 
 use super::super::definition::{AgentSettings, AgentStep, AutomationDefinition};
-use super::super::outages::{Outage, Refusal};
+use super::super::outages::{github_block, Outage, Refusal};
 use super::super::pipeline::{Execution, StepRequest};
 use super::super::store::events::{ArmedWait, RunEvent};
 use super::waits::now_ms;
-use super::{agents, ended_report, ItemSteps, ResolvedTask, RoutineExecutor, SessionLaunch};
+use super::{agents, ItemSteps, ResolvedTask, RoutineExecutor, SessionLaunch};
 use wtm_base::agent_session::{AgentBlock, TurnEnd};
 
 const CHECK_PROMPT: &str = "Reply with exactly: OK";
@@ -62,7 +63,13 @@ impl RoutineExecutor {
     }
 
     fn check_outage(&self, outage: &Outage) -> Result<(), String> {
-        let end = self.holds_work(outage).then(|| self.check_turn(outage));
+        let end = self.holds_work(outage).then(|| {
+            if outage.is_github() {
+                self.check_github()
+            } else {
+                self.check_turn(outage)
+            }
+        });
         if self.halted() {
             return Ok(());
         }
@@ -88,6 +95,17 @@ impl RoutineExecutor {
                 .is_ok_and(|state| state.enabled);
             enabled || parked.keys().any(|(owner, _, _)| owner == automation)
         })
+    }
+
+    fn check_github(&self) -> TurnEnd {
+        let error = self.forge.check().err();
+        match error.as_ref().and_then(github_block) {
+            Some(block) => TurnEnd::Blocked(block),
+            None => TurnEnd::Completed {
+                reply: None,
+                error: error.map(String::from),
+            },
+        }
     }
 
     fn check_turn(&self, outage: &Outage) -> TurnEnd {
@@ -146,24 +164,26 @@ impl ItemSteps<'_> {
         Some(self.rest_until_back(request, &outage))
     }
 
+    /// Rests a step its agent, or GitHub, refused; `None` when that cannot be recorded, so the step
+    /// fails instead.
     pub(super) fn refused(
         &mut self,
         request: &StepRequest,
-        step: &AgentStep,
-        block: AgentBlock,
-    ) -> Execution {
+        agent: &AgentSettings,
+        block: &AgentBlock,
+    ) -> Option<Execution> {
         let reported = self.executor.report_outage(&Refusal {
-            agent: &step.agent,
-            block: &block,
+            agent,
+            block,
             automation: &self.request.automation,
             run_id: &self.request.run_id,
         });
         match reported {
-            Ok(outage) => self.rest_until_back(request, &outage),
+            Ok(outage) => Some(self.rest_until_back(request, &outage)),
             Err(error) => {
-                let agent = &step.agent.id;
+                let agent = &agent.id;
                 log::warn!("Agent {agent} is not recorded as out: {error}");
-                Execution::Finished(ended_report(TurnEnd::Blocked(block)))
+                None
             }
         }
     }

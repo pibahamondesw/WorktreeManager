@@ -274,7 +274,7 @@ pub struct ArmedWait {
     /// The run a `call` attempt started and waits on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call: Option<CalledRun>,
-    /// The agent out of service an agent attempt waits for.
+    /// The agent out of service an agent attempt waits for, or `github` for a publish attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_out: Option<String>,
 }

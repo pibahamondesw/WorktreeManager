@@ -131,22 +131,28 @@ export function inboxEntries(
   return [...byKey.values()].sort((a, b) => b.at - a.at);
 }
 
-/** One entry per agent out of service, however many runs wait for it, until it is back. */
+const OUTAGE_TITLES: Record<AgentOutage["kind"], string> = {
+  signed_out: "is signed out",
+  usage_limit: "reached its usage limit",
+  unreachable: "is not responding",
+};
+
+/** One entry per agent, or GitHub, out of service, however many runs wait for it, until it is back. */
 function outageEntry(outage: AgentOutage): InboxEntry {
   const { agent, agent_label: label, automations, message } = outage;
-  const signedOut = outage.kind === "signed_out";
   const at = (ms: number) => new Date(ms).toLocaleString();
-  const remedy = signedOut
-    ? "Sign in again"
-    : outage.renews_at_ms
-      ? `Its limit renews ${at(outage.renews_at_ms)}`
-      : `Checked again ${at(outage.next_check_ms)}`;
+  const remedy =
+    outage.kind === "signed_out"
+      ? "Sign in again"
+      : outage.renews_at_ms
+        ? `Its limit renews ${at(outage.renews_at_ms)}`
+        : `Checked again ${at(outage.next_check_ms)}`;
   return {
     key: `agent_out:${agent}:${outage.since_ms}`,
     automation: automations[0],
     runId: outage.run_id,
     kind: "agent_out",
-    title: signedOut ? `${label} is signed out` : `${label} reached its usage limit`,
+    title: `${label} ${OUTAGE_TITLES[outage.kind]}`,
     detail: clip(`${remedy}; held back until then: ${automations.join(", ")} · ${message}`),
     at: outage.since_ms,
     test: false,

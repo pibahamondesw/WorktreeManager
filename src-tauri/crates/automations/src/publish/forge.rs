@@ -8,12 +8,18 @@ use serde_json::Value;
 
 use super::{Forge, NewPullRequest, PullRequest};
 use wtm_base::git::git_command;
-use wtm_base::github::{run_gh_launch, GithubError};
+use wtm_base::github::{run_gh_launch, run_process, GithubError};
 use wtm_base::login_shell::LoginShell;
 use wtm_base::process::tail;
 use wtm_base::pty::run_headless;
 
 const HEADLESS_SESSION: &str = "automation-publish";
+/// What git says when `origin` rejects a push or a hook stops it, rather than GitHub being out.
+const PUSH_REFUSED: &str = "failed to push some refs";
+/// The rejection that is GitHub's own failure.
+const REMOTE_FAILED: &str = "(Internal Server Error)";
+const CHECK_QUERY: &str = "query=query { viewer { login } }";
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const PR_FIELDS: &str = "number,url,title,body,isDraft";
 
 pub struct CliForge {
@@ -79,7 +85,23 @@ impl Forge for CliForge {
         self.git(worktree, &["rev-parse", "HEAD"])
     }
 
-    fn remote_head(&self, worktree: &Path, branch: &str) -> Result<Option<String>, String> {
+    fn check(&self) -> Result<(), GithubError> {
+        let args = [
+            "api",
+            "graphql",
+            "--hostname",
+            "github.com",
+            "-f",
+            CHECK_QUERY,
+        ];
+        let launch = LoginShell::program(&self.gh, args).envs(self.env.iter().cloned());
+        run_gh_launch(&launch, |command| {
+            run_process(command, &[], CHECK_TIMEOUT, false)
+        })
+        .map(drop)
+    }
+
+    fn remote_head(&self, worktree: &Path, branch: &str) -> Result<Option<String>, GithubError> {
         let reference = format!("refs/heads/{branch}");
         let output = self
             .login("git", &["ls-remote", "origin", &reference], worktree)
@@ -87,7 +109,8 @@ impl Forge for CliForge {
             .map_err(|e| format!("git ls-remote: {e}"))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("git ls-remote: {}", stderr.trim()));
+            let message = format!("git ls-remote: {}", stderr.trim());
+            return Err(GithubError::transient(message));
         }
         let listed = String::from_utf8_lossy(&output.stdout);
         Ok(listed.split_whitespace().next().map(String::from))
@@ -100,7 +123,7 @@ impl Forge for CliForge {
         lease: Option<&str>,
         env: &[(String, String)],
         timeout: Duration,
-    ) -> Result<(), String> {
+    ) -> Result<(), GithubError> {
         let refspec = format!("HEAD:refs/heads/{branch}");
         let lease = lease.map(|commit| format!("--force-with-lease=refs/heads/{branch}:{commit}"));
         let mut args = vec!["push", "--set-upstream"];
@@ -112,9 +135,18 @@ impl Forge for CliForge {
             .terminal();
         let exit = run_headless(&spec, HEADLESS_SESSION, Some(timeout))?;
         match (exit.timed_out, exit.code) {
-            (true, _) => Err(format!("git push timed out: {}", tail(&exit.output))),
+            (true, _) => Err(format!("git push timed out: {}", tail(&exit.output)).into()),
             (false, Some(0)) => Ok(()),
-            _ => Err(format!("git push failed: {}", tail(exit.output.trim()))),
+            _ => {
+                let message = format!("git push failed: {}", tail(exit.output.trim()));
+                let refused =
+                    exit.output.contains(PUSH_REFUSED) && !exit.output.contains(REMOTE_FAILED);
+                Err(if refused {
+                    message.into()
+                } else {
+                    GithubError::transient(message)
+                })
+            }
         }
     }
 

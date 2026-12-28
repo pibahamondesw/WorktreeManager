@@ -449,6 +449,13 @@ describe("agents out of service", () => {
     expect(signedOut.title).toBe("Claude Code is signed out");
     expect(signedOut.detail).toContain("Sign in again");
   });
+
+  it("say that GitHub is not responding and when it is checked again", () => {
+    const github = { agent: "github", agent_label: "GitHub", kind: "unreachable" } as const;
+    const [entry] = inboxEntries([], [outage(github)]);
+    expect(entry).toMatchObject({ key: "agent_out:github:5", title: "GitHub is not responding" });
+    expect(entry.detail).toContain(`Checked again ${at(6000)}`);
+  });
 });
 
 describe("freshEntries", () => {
