@@ -17,6 +17,7 @@
   --color-warning: #f59e0b;
   --color-danger: #ef4444;
   --color-danger-hover: #dc2626;
+  --color-merged: color-mix(in srgb, #a855f7 65%, var(--color-text-primary));
   --color-agent-claude: #d97757;
   --color-agent-codex: #5b8def;
   --color-agent-opencode: #3eb5a4;

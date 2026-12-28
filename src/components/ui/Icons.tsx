@@ -70,6 +70,7 @@ import {
 import { createElement } from "react";
 import { agentPresentation } from "../../services/agents";
 import { AgentId } from "../../types";
+import { PULL_REQUEST_STATE_COLORS, PullRequestDisplayState } from "./pullRequestState";
 
 interface IconProps {
   size?: number;
@@ -169,17 +170,12 @@ export function FitWidthIcon({ size = 14, className = "" }: IconProps) {
   );
 }
 
-export type PullRequestDisplayState = "open" | "draft" | "merged" | "closed" | "conflicts";
-
-const PULL_REQUEST_STATE_GLYPHS: Record<
-  PullRequestDisplayState,
-  { Glyph: LucideIcon; className: string }
-> = {
-  open: { Glyph: GitPullRequest, className: "text-success" },
-  draft: { Glyph: GitPullRequestDraft, className: "text-text-muted" },
-  merged: { Glyph: GitMerge, className: "text-accent" },
-  closed: { Glyph: GitPullRequestClosed, className: "text-danger" },
-  conflicts: { Glyph: TriangleExclamationPoint, className: "text-warning" },
+const PULL_REQUEST_STATE_GLYPHS: Record<PullRequestDisplayState, LucideIcon> = {
+  open: GitPullRequest,
+  draft: GitPullRequestDraft,
+  merged: GitMerge,
+  closed: GitPullRequestClosed,
+  conflicts: TriangleExclamationPoint,
 };
 
 export function PullRequestStateIcon({
@@ -187,11 +183,11 @@ export function PullRequestStateIcon({
   size = 12,
   className = "",
 }: IconProps & { state: PullRequestDisplayState }) {
-  const { Glyph, className: stateClassName } = PULL_REQUEST_STATE_GLYPHS[state];
+  const Glyph = PULL_REQUEST_STATE_GLYPHS[state];
   return (
     <Glyph
       size={remSize(size)}
-      className={`${stateClassName} ${className}`}
+      className={`${PULL_REQUEST_STATE_COLORS[state]} ${className}`}
       aria-hidden="true"
       data-state={state}
     />
