@@ -6732,7 +6732,6 @@ dependencies = [
  "dunce",
  "jiff",
  "jsonc-parser",
- "jsonschema",
  "keyring",
  "libc",
  "log",
@@ -6741,14 +6740,12 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "reqwest",
- "rusqlite",
  "rustls",
  "rustls-platform-verifier",
  "serde",
  "serde_json",
  "sha1",
  "sha2",
- "similar",
  "sysinfo",
  "tauri",
  "tauri-build",
@@ -6766,7 +6763,7 @@ dependencies = [
  "windows-sys 0.61.2",
  "wtm-automations",
  "wtm-base",
- "zstd",
+ "wtm-chat",
 ]
 
 [[package]]
@@ -6852,6 +6849,31 @@ dependencies = [
  "uds_windows",
  "uuid",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "wtm-chat"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "jiff",
+ "jsonschema",
+ "libc",
+ "log",
+ "md5",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "similar",
+ "tauri",
+ "tauri-plugin-store",
+ "tokio",
+ "toml 0.9.12+spec-1.1.0",
+ "uuid",
+ "wtm-base",
+ "zstd",
 ]
 
 [[package]]

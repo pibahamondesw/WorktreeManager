@@ -25,7 +25,7 @@ fn context() -> tauri::Context {
 }
 
 pub fn run() {
-    commands::chat::codex::set_app_version(env!("CARGO_PKG_VERSION"));
+    commands::chat::set_app_version(env!("CARGO_PKG_VERSION"));
     tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_opener::init())

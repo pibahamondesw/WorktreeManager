@@ -2,7 +2,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub use wtm_base::validation::{is_valid_branch_name, resolve_file, resolve_markdown_file};
+pub use wtm_base::validation::{is_valid_branch_name, resolve_file};
 
 use super::git::{git_command, git_worktree_list};
 

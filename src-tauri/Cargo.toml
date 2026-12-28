@@ -9,8 +9,8 @@ edition = "2021"
 rust-version = "1.77.2"
 
 [workspace]
-members = ["crates/automations", "crates/base"]
-default-members = [".", "crates/automations", "crates/base"]
+members = ["crates/automations", "crates/base", "crates/chat"]
+default-members = [".", "crates/automations", "crates/base", "crates/chat"]
 
 [lib]
 name = "app_lib"
@@ -25,11 +25,13 @@ tauri-build = { version = "2", features = [] }
 
 [dev-dependencies]
 wtm-base = { version = "0.0.0", path = "crates/base", features = ["test-support"] }
+wtm-chat = { version = "0.0.0", path = "crates/chat", features = ["test-support"] }
 tauri = { version = "2", features = ["test"] }
 
 [dependencies]
 wtm-automations = { version = "0.0.0", path = "crates/automations" }
 wtm-base = { version = "0.0.0", path = "crates/base" }
+wtm-chat = { version = "0.0.0", path = "crates/chat" }
 serde_json = "1"
 md5 = "0.8"
 dunce = "1"
@@ -53,13 +55,9 @@ rustls-platform-verifier = "0.6"
 sha2 = "0.10"
 base64 = "0.22"
 toml = "0.9"
-similar = "2.7"
 jsonc-parser = { version = "0.34", features = ["serde"] }
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
-jsonschema = { version = "0.33.0", default-features = false }
 sysinfo = { version = "0.36.1", default-features = false, features = ["system"] }
-rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }
-zstd = { version = "0.14.5", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 sha1 = "0.10"
