@@ -258,8 +258,9 @@ impl CircleciTriggers {
         resolved.as_ref().ok().cloned()
     }
 
-    /// The pipelines of the last hours that have not settled, with their workflows, and the jobs
-    /// of the workflows that stopped after `since` or, when job triggers listen, still run.
+    /// The pipelines of the last hours that have not settled and match a listener, with their
+    /// workflows, and the jobs of the workflows that stopped after `since` or, when a job trigger
+    /// matches the pipeline, still run.
     fn read(
         &mut self,
         slug: &str,
@@ -272,7 +273,6 @@ impl CircleciTriggers {
                 .iter()
                 .flat_map(|(listener, _)| &listener.definition.trigger.circleci_events)
         };
-        let job_triggers = triggers().any(|trigger| trigger.kind.is_job());
         let me = if triggers().any(|trigger| trigger.author.as_deref() == Some(CIRCLECI_OWNER)) {
             Some(self.reader.me()?)
         } else {
@@ -284,6 +284,21 @@ impl CircleciTriggers {
             .pipelines(slug, now - SignedDuration::from_hours(LOOKBACK_HOURS))?;
         let mut pipelines = Vec::new();
         for pipeline in listed.iter().filter(|p| !settled.contains(&p.id)) {
+            let mut matching = watched
+                .iter()
+                .flat_map(|(listener, _)| {
+                    listener
+                        .definition
+                        .trigger
+                        .circleci_events
+                        .iter()
+                        .filter(|trigger| matches_pipeline(trigger, listener, slug, pipeline, &me))
+                })
+                .peekable();
+            if matching.peek().is_none() {
+                continue;
+            }
+            let job_triggers = matching.any(|trigger| trigger.kind.is_job());
             let mut workflows = Vec::new();
             for workflow in self.reader.workflows(&pipeline.id)? {
                 let terminal = TERMINAL.contains(&workflow.status.as_str());
@@ -546,27 +561,34 @@ fn matches(
     outcome: &Outcome,
     me: &Option<String>,
 ) -> bool {
-    let pipeline = outcome.pipeline;
     trigger.kind.is_job() == outcome.job.is_some()
         && (!trigger.kind.only_failures() || outcome.failed())
-        && match &trigger.project {
-            Some(project) => project.eq_ignore_ascii_case(slug),
-            None => listener.repo.is_some(),
-        }
-        && trigger.branch.as_ref().map_or(true, |wanted| {
-            pipeline
-                .vcs
-                .branch
-                .as_deref()
-                .is_some_and(|branch| branch_matches(wanted, branch))
-        })
-        && trigger.author.as_ref().map_or(true, |wanted| {
-            let wanted = match wanted.as_str() {
-                CIRCLECI_OWNER => me.as_deref().unwrap_or_default(),
-                login => login,
-            };
-            !wanted.is_empty() && wanted.eq_ignore_ascii_case(&pipeline.trigger.actor)
-        })
+        && matches_pipeline(trigger, listener, slug, outcome.pipeline, me)
+}
+
+fn matches_pipeline(
+    trigger: &CircleciEventTrigger,
+    listener: &Listener,
+    slug: &str,
+    pipeline: &Pipeline,
+    me: &Option<String>,
+) -> bool {
+    (match &trigger.project {
+        Some(project) => project.eq_ignore_ascii_case(slug),
+        None => listener.repo.is_some(),
+    }) && trigger.branch.as_ref().map_or(true, |wanted| {
+        pipeline
+            .vcs
+            .branch
+            .as_deref()
+            .is_some_and(|branch| branch_matches(wanted, branch))
+    }) && trigger.author.as_ref().map_or(true, |wanted| {
+        let wanted = match wanted.as_str() {
+            CIRCLECI_OWNER => me.as_deref().unwrap_or_default(),
+            login => login,
+        };
+        !wanted.is_empty() && wanted.eq_ignore_ascii_case(&pipeline.trigger.actor)
+    })
 }
 
 /// `wanted` is the branch, or a prefix of it ending in `*`.
