@@ -9,19 +9,28 @@ mod isolation {
     use std::time::Duration;
 
     use app_lib::native_tests;
-    use base64::Engine;
     use serde_json::json;
     use tauri::utils::assets::{AssetKey, AssetsIter, CspHash};
     use tauri::Manager;
 
     const DEADLINE: Duration = Duration::from_secs(60);
-    /// Brings the URL close to the 64 KB that wry accepts.
-    const PADDING: usize = 40_000;
+    /// Well over the 64 KB that wry accepts in a URL.
+    const PADDING: usize = 1_000_000;
 
     const MAIN_SCRIPT: &str = r#"
+const page = fetch("/page.txt").then((response) => response.text());
+let escapes = 0;
 addEventListener("message", async (event) => {
+  if (event.data === "wtm-preview:escape") {
+    escapes += 1;
+    return;
+  }
+  if (event.data === "wtm-preview:ready") {
+    frame.contentWindow.postMessage(await page, "*");
+    return;
+  }
   await window.__TAURI_INTERNALS__.invoke("app_command");
-  await window.__TAURI_INTERNALS__.invoke("report", { frame: event.data });
+  await window.__TAURI_INTERNALS__.invoke("report", { frame: { ...event.data, escapes } });
 });
 const frame = document.createElement("iframe");
 frame.setAttribute("sandbox", "allow-scripts");
@@ -31,6 +40,9 @@ document.body.append(frame);
 "#;
 
     const HOSTILE_PAGE: &str = r#"<script>
+const app = window.parent;
+const parent = "the page can redeclare the names the bootstrap uses";
+const showPage = parent;
 const seen = [];
 const record = (target, name) => {
   const original = target[name];
@@ -62,26 +74,33 @@ attempt(() => { window.__TAURI_INTERNALS__.invoke("stolen").catch(() => {}); });
 postForged();
 location.hash = "x".repeat(70_000);
 postForged();
+dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+const escapeForwarded = new Promise((resolve) => setTimeout(resolve));
 const request = (url) =>
   fetch(url, { method: "POST", body: "{}", headers: { "Tauri-Invoke-Key": "forged" } })
     .then(() => "answered", () => "blocked");
-Promise.all([request("http://ipc.localhost/stolen"), request("ipc://localhost/stolen")]).then(
-  (requests) => parent.postMessage({
+const requests = Promise.all([request("http://ipc.localhost/stolen"), request("ipc://localhost/stolen")]);
+Promise.all([requests, escapeForwarded]).then(
+  ([requests]) => app.postMessage({
     bridge: typeof window.__TAURI_INTERNALS__?.postMessage,
-    parentDocument: attempt(() => parent.document),
-    parentBridge: attempt(() => parent.__TAURI_INTERNALS__),
+    parentDocument: attempt(() => app.document),
+    parentBridge: attempt(() => app.__TAURI_INTERNALS__),
     requests,
     key: seen.some((value) => value.includes("Tauri-Invoke-Key") || /__TAURI_INVOKE_KEY__":"(?!forged)/.test(value)),
   }, "*")
 );
 </script>"#;
 
-    struct Page(String);
+    struct Assets {
+        index: String,
+        page: String,
+    }
 
-    impl tauri::Assets<tauri::Wry> for Page {
+    impl tauri::Assets<tauri::Wry> for Assets {
         fn get(&self, key: &AssetKey) -> Option<Cow<'_, [u8]>> {
             match key.as_ref() {
-                "/index.html" => Some(Cow::Borrowed(self.0.as_bytes())),
+                "/index.html" => Some(Cow::Borrowed(self.index.as_bytes())),
+                "/page.txt" => Some(Cow::Borrowed(self.page.as_bytes())),
                 "/main.js" => Some(Cow::Borrowed(MAIN_SCRIPT.as_bytes())),
                 _ => None,
             }
@@ -97,22 +116,23 @@ Promise.all([request("http://ipc.localhost/stolen"), request("ipc://localhost/st
     }
 
     fn preview_url() -> String {
-        let page = format!("{HOSTILE_PAGE}<!--{}-->", "x".repeat(PADDING));
-        let page = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(page);
         let scheme = native_tests::HTML_PREVIEW_SCHEME;
         if cfg!(windows) {
-            format!("http://{scheme}.localhost/#{page}")
+            format!("http://{scheme}.localhost/")
         } else {
-            format!("{scheme}://localhost/#{page}")
+            format!("{scheme}://localhost/")
         }
     }
 
     fn context() -> tauri::Context {
         let mut context = native_tests::context();
         let preview = preview_url();
-        context.set_assets(Box::new(Page(format!(
-            r#"<!doctype html><html data-preview="{preview}"><body><script src="/main.js"></script></body></html>"#
-        ))));
+        context.set_assets(Box::new(Assets {
+            index: format!(
+                r#"<!doctype html><html data-preview="{preview}"><body><script src="/main.js"></script></body></html>"#
+            ),
+            page: format!("<!--{}-->{HOSTILE_PAGE}", "x".repeat(PADDING)),
+        }));
         let config = context.config_mut();
         config.build.dev_url = None;
         config.app.windows.clear();
@@ -181,6 +201,7 @@ Promise.all([request("http://ipc.localhost/stolen"), request("ipc://localhost/st
                 "parentBridge": "SecurityError",
                 "requests": ["blocked", "blocked"],
                 "key": false,
+                "escapes": 1,
             })
         );
         assert_eq!(*calls.lock().unwrap(), ["app_command", "report"]);
