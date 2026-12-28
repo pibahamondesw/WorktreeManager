@@ -55,7 +55,7 @@ Terms follow Compose's `CONTEXT.md` where both products have the concept. The ma
 
 Per automation, under the app data directory, owned by the run store (WOR-247):
 
-- `automations/<name>/state.json`: `enabled`, `pause_reason`, `next_run_at`, `consecutive_failures`, `cursor`, decisions, `archived` (who archived it and when), typed operator overrides (caps, batch size), permission grants, and the hash of the last loaded definition.
+- `automations/<name>/state.json`: `enabled`, `pause_reason`, `next_run_at`, `consecutive_failures`, `cursor`, decisions, `archived` (who archived it and when), typed operator overrides (caps, batch size), the `variables` the owner changed, permission grants, and the hash of the last loaded definition.
 - `automations/<name>/runs/<run_id>/events.jsonl`: append-only event log. Run, item and step state is derived by reducing it.
 - `automations/<name>/runs/<run_id>/payload.json`: the trigger payload, when the run carried one. A Test run without a payload reuses the newest one, or with `--task` the newest of a run in that task.
 
@@ -79,7 +79,7 @@ A newly discovered automation starts paused with reason `new`; the user enables 
 - YAML 1.2. Keys are `snake_case`. Unknown keys are validation errors, except keys starting with `x-`, which are ignored.
 - Every validation error carries the file path, the field path (`steps[2].on_fail.goto`) and a message. The UI and CLI share the validator.
 - **Durations** are strings matching `^[0-9]+(s|m|h|d)$` (`90s`, `45m`, `2h`, `7d`).
-- **Templates**: `{var}` placeholders, `{{` and `}}` for literal braces. Allowed only in fields documented as templated. Variables: `{automation}`, `{run.id}`, `{run.short_id}`, `{run.scheduled_for}`, `{item.id}`, `{item.branch}` (the item id as one branch name component: the id itself when it is only letters, digits, `-`, `_` and inner single dots, does not start with `-` and does not end in `.lock`; otherwise a slug with every other character, including `/`, replaced by `-`, suffixed with a short hash of the id so distinct ids never share a branch), `{item.version}`, `{item.title}`, `{item.data.<key>}`, `{tracker.issue}` (identifier such as `ENG-123`), `{task.id}`, `{task.branch}`, `{pr.number}`, `{pr.url}`, and in steps `{steps.<id>.result}` and `{steps.<id>.result.<key>…}` (see [Step outputs](#step-outputs)). An unknown variable is a validation error; a variable without a value at run time fails the step, except in an approval's `title` and `detail` (below).
+- **Templates**: `{var}` placeholders, `{{` and `}}` for literal braces. Allowed only in fields documented as templated. Variables: `{automation}`, `{run.id}`, `{run.short_id}`, `{run.scheduled_for}`, `{item.id}`, `{item.branch}` (the item id as one branch name component: the id itself when it is only letters, digits, `-`, `_` and inner single dots, does not start with `-` and does not end in `.lock`; otherwise a slug with every other character, including `/`, replaced by `-`, suffixed with a short hash of the id so distinct ids never share a branch), `{item.version}`, `{item.title}`, `{item.data.<key>}`, `{tracker.issue}` (identifier such as `ENG-123`), `{task.id}`, `{task.branch}`, `{pr.number}`, `{pr.url}`, `{vars.<name>}` (see [Variables](#variables)), and in steps `{steps.<id>.result}` and `{steps.<id>.result.<key>…}` (see [Step outputs](#step-outputs)). An unknown variable is a validation error; a variable without a value at run time fails the step, except in an approval's `title` and `detail` (below).
 - **Workspace and repository references** accept a name or an id and are resolved at load time; a missing workspace or repository is a validation error.
 
 ### Top-level fields
@@ -101,6 +101,7 @@ A newly discovered automation starts paused with reason `new`; the user enables 
 | `authorization` | object  | `{allow: [], deny: []}`    | See [Authorization](#authorization).                                                                      |
 | `report`        | object  | see below                  | See [Report](#report).                                                                                    |
 | `completion`    | object  | none                       | See [Completion](#completion).                                                                            |
+| `variables`     | map     | none                       | Values the owner changes without editing the file. See [Variables](#variables).                           |
 | `inputs`        | map     | none                       | Present ⇒ other automations may call it. See [`call`](#call).                                             |
 | `output`        | step id | the step that completed it | The step whose output a call gets. See [`call`](#call).                                                   |
 
@@ -219,6 +220,48 @@ With `source: slack`, the app reads Slack in two ways, both from the app process
 - Each automation keeps as `slack_cursor` in `state.json`, per followed channel and for mentions, the Slack timestamp after which polled messages fire, and the owner's latest reactions it has seen (up to 500) with the user they belong to. The first poll after enabling, after a channel is added to a trigger, after a reaction trigger can match the owner's reactions again or after a token of another user is saved, only records them, and pausing drops them, so activity before enabling or while paused never fires. Each poll moves a channel's timestamp to 5 minutes before the poll, and the mentions timestamp to 15 minutes before it, since Slack's search indexes messages a few minutes late; messages seen twice fire once, by their trigger key. After the app was closed, messages of the last 24 hours fire on reopening.
 - A poll reads the channel's messages since the oldest timestamp (up to 5 pages of 200, the newest first). With `thread: replies` or `any`, it reads the last 24 hours instead (within the same 1000 messages) and the replies of the threads with new ones, so replies to threads started more than 24 hours ago, or before the channel's latest 1000 messages, do not fire. Mentions are read newest first until one is older than the oldest timestamp, up to 5 pages of 100. Reactions are read latest first until a page brings none unseen, up to 3 pages of 100; Slack does not document their order, so a reaction to an old message after many others may be missed.
 - A missing token or a failed request fires nothing and is logged without the token; the next poll of that channel, or of the mentions or reactions, backs off. A failed `auth.test` backs off every channel, and holds back the socket's events for a minute. A mention or reaction in a channel Slack will not describe (`conversations.info` fails, for example after leaving it) is skipped and logged, so it does not hold back the others.
+
+### Variables
+
+`variables` declares the values the owner may change without editing the definition, each with a type and a default:
+
+```yaml
+variables:
+  parallel:
+    type: integer
+    default: 2
+    min: 1
+    max: 8
+    description: Queue entries worked on at once
+  tone:
+    type: string
+    default: brief
+    options: [brief, detailed]
+concurrency:
+  max_runs: "{vars.parallel}"
+pools:
+  active: "{vars.parallel}"
+steps:
+  - id: review
+    agent:
+      prompt: Review the change and write a {vars.tone} summary.
+```
+
+| Field         | Type                               | Default  | Rule                                                                         |
+| ------------- | ---------------------------------- | -------- | ---------------------------------------------------------------------------- |
+| `type`        | `integer` \| `string` \| `boolean` | required | The type of the default and of every value set.                              |
+| `default`     | value of `type`                    | required | Used while the owner has not set another. Strings have ≤ 2,000 characters.   |
+| `description` | string                             | none     | Shown next to the variable.                                                  |
+| `min`, `max`  | integer                            | none     | Integers only. A variable used as a limit accepts at least `1` in any case.  |
+| `options`     | list of strings                    | any text | Strings only: the values it accepts.                                         |
+
+- **Names** follow the rule of step ids. A reference to a variable that is not declared is a validation error. In a definition without `variables`, `{vars.<name>}` in the body is plain text.
+- **In templates**, `{vars.<name>}` works in every templated field and in the `prompt` of an agent step. The value is trusted text from the owner, so a prompt takes it as written, and braces inside it are not expanded again. The Markdown body, `selector.agent.prompt` and a step's `model`, `effort`, `skill` and `label` do not take variables; a reference there is a validation error.
+- **In limits**, `concurrency.max_runs`, `pools.active`, `pools.open_prs` and integer lease pools take exactly `"{vars.<name>}"`, with an integer variable. `selector.max_new_items` and valued pools do not.
+- **Changing one**: the Variables tab of the automation or `wtm automation set <name> <variable> <value>` (`--value <value>` for one that starts with a dash); Reset or `--default` goes back to the default, and `wtm automation variables <name>` lists them with their value, default and use. The file is never rewritten. The value is kept in `variables` of `state.json` with who set it (`user` or `cli`) and when.
+- **When it applies**: a run keeps to its end the values the owner had set when it started, recorded in its `claimed` event and shown in the run detail (an item that goes on with an edited definition takes its new defaults for the rest); later runs, Test runs included, take the new ones. Limits on how many runs or items are active read the current value each time something wants to start. Lowering one stops nothing in progress, and raising one starts nothing by itself: the added slots fill as the triggers fire or with Run now. With `trigger.capacity`, each run that ends still starts one.
+- A campaign's operator overrides (see [Pools](#pools)) win over the variables of the same limits.
+- When an edited definition no longer accepts the value set, for example after lowering `max`, its default applies and the Variables tab says so.
 
 ### Concurrency
 
@@ -516,7 +559,7 @@ fi
 
 #### Queue in a routine
 
-With `trigger.capacity: true`, a routine with `concurrency.max_runs: N` works its queue in up to N runs at once without waiting for its next slot: when a run ends and frees a slot, the routine starts another, with run source `capacity`, if it is enabled and the slot is still free. Each run picks one entry in its first step and may work on it for days: a run on a `wait` keeps its slot. Its other triggers start the queue; each run that ends starts the next:
+With `trigger.capacity: true`, a routine with `concurrency.max_runs: N` works its queue in up to N runs at once without waiting for its next slot: when a run ends and frees a slot, the routine starts another, with run source `capacity`, if it is enabled and the slot is still free. To change `N` without editing the file, take it from a [variable](#variables). Each run picks one entry in its first step and may work on it for days: a run on a `wait` keeps its slot. Its other triggers start the queue; each run that ends starts the next:
 
 ```yaml
 trigger:
