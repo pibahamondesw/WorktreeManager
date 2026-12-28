@@ -11,6 +11,7 @@ esac
 
 toolchain=1.93.1
 report_dir=coverage/rust/$platform
+packages="${RUST_PACKAGES:---workspace}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/worktreemanager-target}"
 export CARGO_LLVM_COV_TARGET_DIR="${CARGO_LLVM_COV_TARGET_DIR:-$CARGO_TARGET_DIR/llvm-cov-pilot}"
 export CARGO_TARGET_DIR="$CARGO_LLVM_COV_TARGET_DIR"
@@ -33,14 +34,21 @@ test_status=0
   eval "$coverage_env"
   /usr/bin/time -p -o "$report_dir/instrumented-build.txt" \
     rustup run "$toolchain" cargo test --locked --manifest-path src-tauri/Cargo.toml \
-      --tests --no-run --message-format=json-render-diagnostics \
+      $packages --tests --no-run --message-format=json-render-diagnostics \
       > "$report_dir/build.jsonl" || exit $?
   /usr/bin/time -p -o "$report_dir/instrumented-test.txt" \
-    python3 - "$report_dir/build.jsonl" <<'PY'
+    python3 - "$report_dir/build.jsonl" $packages <<'PY'
 import json
 import subprocess
 import sys
 
+UNIT_TESTS = {
+    "worktree-manager": "app_lib",
+    "wtm-automations": "wtm_automations",
+    "wtm-base": "wtm_base",
+    "wtm-chat": "wtm_chat",
+}
+packages = UNIT_TESTS if "--workspace" in sys.argv else [name for name in sys.argv[2:] if name != "--package"]
 executables = {}
 with open(sys.argv[1]) as messages:
     for line in messages:
@@ -53,7 +61,7 @@ with open(sys.argv[1]) as messages:
         if message["profile"]["test"] or target["kind"] == ["test"]:
             executables[target["name"]] = message["executable"]
 
-missing = {"app_lib", "wtm_automations", "wtm_base", "wtm_chat"} - executables.keys()
+missing = {UNIT_TESTS[package] for package in packages} - executables.keys()
 if missing:
     sys.exit(f"Expected the unit test executables of {', '.join(sorted(missing))}")
 

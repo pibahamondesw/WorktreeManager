@@ -174,6 +174,7 @@ describe("Rust coverage pipeline", () => {
         "--locked",
         "--manifest-path",
         "src-tauri/Cargo.toml",
+        "--workspace",
         "--tests",
         "--no-run",
         "--message-format=json-render-diagnostics",
@@ -282,6 +283,31 @@ describe("Rust coverage pipeline", () => {
     expect(calls().some((call) => TEST_TOOLS.includes(call.tool))).toBe(false);
   });
 
+  it("compiles and requires only the selected crates", () => {
+    const result = run({
+      RUST_PACKAGES: "--package worktree-manager --package wtm-chat",
+      MISSING_UNIT: "wtm_automations",
+    });
+    expect(result.status).toBe(0);
+    const build = calls().find((call) => call.tool === "rustup" && call.args[3] === "test");
+    expect(build?.args.slice(7, 12)).toEqual([
+      "--package",
+      "worktree-manager",
+      "--package",
+      "wtm-chat",
+      "--tests",
+    ]);
+  });
+
+  it("rejects a build without the unit tests of a selected crate", () => {
+    const result = run({
+      RUST_PACKAGES: "--package worktree-manager --package wtm-chat",
+      MISSING_UNIT: "wtm_chat",
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Expected the unit test executables of wtm_chat");
+  });
+
   it("reports every workspace crate", () => {
     expect(run().status).toBe(0);
     const reports = calls().filter((call) => call.args.includes("report"));
@@ -330,6 +356,7 @@ print("src-tauri/src/commands/new module.rs")
       "--locked",
       "--manifest-path",
       "src-tauri/Cargo.toml",
+      "--workspace",
       "--tests",
       "--no-run",
       "--message-format=json-render-diagnostics",

@@ -234,6 +234,82 @@ describe("frontend tests of a PR", () => {
   });
 });
 
+describe("Rust packages of a PR", () => {
+  const selected = (event = "pull_request") => detect(event).rust_packages;
+  const packages = (...names: string[]) => names.map((name) => `--package ${name}`).join(" ");
+
+  beforeEach(() => {
+    base = commit({
+      "src-tauri/Cargo.toml": `${versionFiles("0.1.0")["src-tauri/Cargo.toml"]}wtm-chat = { path = "crates/chat" }\nwtm-automations = { path = "crates/automations" }\n`,
+      "src-tauri/crates/base/Cargo.toml": '[package]\nname = "wtm-base"\n',
+      "src-tauri/crates/chat/Cargo.toml": '[dependencies]\nwtm-base = { path = "../base" }\n',
+      "src-tauri/crates/automations/Cargo.toml":
+        '[dependencies.wtm-base]\nversion = "0.0.0"\npath = "../base"\n',
+      "src-tauri/crates/automations/src/definition/tests.rs":
+        'const SPEC: &str = include_str!("../../../../../docs/automations.md");\nconst GUIDE: &str =\n    include_str!(\n        "../../../../../vault-kit/guide.md"\n    );\n',
+    });
+  });
+
+  it.each([
+    ["the app", ["src-tauri/src/git.rs"], ["worktree-manager"]],
+    ["a file embedded in the app", ["vault-kit/README.md"], ["worktree-manager"]],
+    ["chat", ["src-tauri/crates/chat/src/lib.rs"], ["worktree-manager", "wtm-chat"]],
+    ["a file automations embeds", ["docs/automations.md"], ["worktree-manager", "wtm-automations"]],
+    [
+      "a file of the vault kit automations embeds",
+      ["vault-kit/guide.md"],
+      ["worktree-manager", "wtm-automations"],
+    ],
+    [
+      "chat and automations",
+      ["src-tauri/crates/chat/src/lib.rs", "src-tauri/crates/automations/src/call/mod.rs"],
+      ["worktree-manager", "wtm-automations", "wtm-chat"],
+    ],
+    [
+      "the crate every other one uses",
+      ["src-tauri/crates/base/src/git.rs"],
+      ["worktree-manager", "wtm-automations", "wtm-base", "wtm-chat"],
+    ],
+    [
+      "a crate and files of other areas",
+      ["src-tauri/crates/chat/src/lib.rs", "src/App.tsx", "README.md"],
+      ["worktree-manager", "wtm-chat"],
+    ],
+  ])("selects %s and the crates that depend on it", (_, paths, expected) => {
+    commit(Object.fromEntries(paths.map((path) => [path, "changed\n"])));
+    expect(selected()).toBe(packages(...expected));
+  });
+
+  it.each([
+    "src-tauri/Cargo.lock",
+    "src-tauri/crates/chat/Cargo.toml",
+    "src-tauri/build.rs",
+    "scripts/rust-coverage.sh",
+    ".github/workflows/ci.yml",
+    ".github/workflows/macos.yml",
+    ".circleci/config.yml",
+    "scripts/ci-changes.py",
+  ])("selects every crate when %s changes", (path) => {
+    commit({ [path]: "changed\n", "src-tauri/crates/chat/src/lib.rs": "pub fn changed() {}\n" });
+    expect(selected()).toBe("--workspace");
+  });
+
+  it("selects the crate of a deleted file", () => {
+    base = commit({ "src-tauri/crates/chat/src/old.rs": "pub fn old() {}\n" });
+    git("rm", "-q", "src-tauri/crates/chat/src/old.rs");
+    commit({});
+    expect(selected()).toBe(packages("worktree-manager", "wtm-chat"));
+  });
+
+  it("selects every crate in a release, on main and every night", () => {
+    commit({ "src-tauri/crates/chat/src/lib.rs": "pub fn changed() {}\n" });
+    expect(selected("push")).toBe("--workspace");
+    expect(selected("schedule")).toBe("--workspace");
+    commit({ "src-tauri/tauri.conf.json": versionFiles("0.2.0")["src-tauri/tauri.conf.json"] });
+    expect(selected()).toBe("--workspace");
+  });
+});
+
 describe("CI areas of main", () => {
   function squashRelease(subject: string, extra: Record<string, string> = {}) {
     git("switch", "-q", "-c", "release");

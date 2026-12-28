@@ -23,6 +23,11 @@ jobs:
           name: Fetch main for the coverage diff
           command: git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
       - run:
+          name: Select the changed crates and those that depend on them
+          command: |
+            packages=$(python3 scripts/ci-changes.py pull_request "$COVERAGE_BASE" | sed -n 's/^rust_packages=//p')
+            echo "export RUST_PACKAGES='$packages'" | tee -a "$BASH_ENV"
+      - run:
           name: Install pinned Rust, Clippy and LLVM tools
           command: |
             if ! command -v rustup > /dev/null; then

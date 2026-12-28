@@ -23,6 +23,7 @@ jobs:
       frontend: ${{ steps.areas.outputs.frontend }}
       frontend_tests: ${{ steps.areas.outputs.frontend_tests }}
       rust: ${{ steps.areas.outputs.rust }}
+      rust_packages: ${{ steps.areas.outputs.rust_packages }}
       macos: ${{ steps.areas.outputs.macos }}
       windows: ${{ steps.areas.outputs.windows }}
       sast: ${{ steps.areas.outputs.sast }}
@@ -321,8 +322,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Files flagged by scripts/macos-changes.py are excluded here and gated by the macOS job.
-      - name: Run every Rust test and measure coverage
+      # scripts/ci-changes.py picks the changed crates and those that depend on them, or all crates.
+      - name: Run the tests of the selected crates and measure coverage
         env:
+          RUST_PACKAGES: ${{ needs.changes.outputs.rust_packages }}
           COVERAGE_BASE: ${{ needs.changes.outputs.base }}
         run: sh scripts/rust-coverage.sh
 

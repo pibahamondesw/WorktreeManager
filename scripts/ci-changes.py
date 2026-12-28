@@ -2,6 +2,7 @@ import argparse
 import fnmatch
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -34,6 +35,15 @@ RUST = (
     "scripts/change_files.py",
     CI_WORKFLOW,
 )
+APP_CRATE = "worktree-manager"
+# The app's tests read the whole vault kit. A Rust input that belongs to no crate affects all of them.
+APP_SOURCES = ("src-tauri/src/*", "src-tauri/tests/*", "vault-kit/*")
+CRATE_SOURCES = re.compile(r"src-tauri/crates/([^/]+)/src/")
+EMBEDDED_FILE = re.compile(r'\binclude_(?:str|bytes)!\(\s*"([^"]+)"')
+# These start no Rust job by themselves, but change how one runs.
+RUST_SELECTION = ("scripts/ci-changes.py", ".github/workflows/macos.yml", ".circleci/config.yml")
+PATH_DEPENDENCY = re.compile(r'\bpath\s*=\s*"([^"]+)"')
+ALL_PACKAGES = "--workspace"
 WINDOWS = ("src-tauri/*", "src/platform.ts", "src/platform.test.ts", "src/*.windows.*", CI_WORKFLOW)
 SAST = ("src/*", "src-tauri/src/*", "src-tauri/crates/*", ".semgrep/*", CI_WORKFLOW)
 WORKFLOW_SECURITY = (".github/workflows/*", ".github/actions/*", ".zizmor/*")
@@ -154,6 +164,53 @@ def select_frontend_tests(event, base, paths):
     return json.dumps(sorted(selected))
 
 
+def owning_crates(path):
+    if matches(path, APP_SOURCES):
+        return {APP_CRATE}
+    source = CRATE_SOURCES.match(path)
+    return {f"wtm-{source.group(1)}"} if source else set()
+
+
+def embedding_crates():
+    """Crates that embed each file, keyed by the file's path."""
+    crates = {}
+    for source in Path("src-tauri").glob("crates/*/src/**/*.rs"):
+        for embedded in EMBEDDED_FILE.findall(source.read_text(errors="replace")):
+            path = posixpath.normpath(posixpath.join(source.parent.as_posix(), embedded))
+            crates.setdefault(path, set()).update(owning_crates(source.as_posix()))
+    return crates
+
+
+def crate_dependencies():
+    manifests = {APP_CRATE: Path("src-tauri/Cargo.toml")}
+    manifests |= {f"wtm-{path.parent.name}": path for path in Path("src-tauri/crates").glob("*/Cargo.toml")}
+    return {
+        crate: {f"wtm-{Path(path).name}" for path in PATH_DEPENDENCY.findall(manifest.read_text())}
+        for crate, manifest in manifests.items()
+    }
+
+
+def with_dependents(crates, dependencies):
+    selected = set(crates)
+    while added := {crate for crate, uses in dependencies.items() if uses & selected} - selected:
+        selected |= added
+    return selected
+
+
+def select_rust_packages(event, base, paths):
+    """Cargo arguments with the changed crates and those that depend on them, or ALL_PACKAGES."""
+    if event != "pull_request" or publishes_release(base):
+        return ALL_PACKAGES
+    embedded = embedding_crates()
+    inputs = [path for path in paths if matches(path, (*RUST, *RUST_SELECTION))]
+    crates = [owning_crates(path) | embedded.get(path, set()) for path in inputs]
+    dependencies = crate_dependencies()
+    changed = set().union(*crates)
+    if not crates or not all(crates) or not changed <= dependencies.keys():
+        return ALL_PACKAGES
+    return " ".join(f"--package {crate}" for crate in sorted(with_dependents(changed, dependencies)))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("event", choices=("pull_request", "push", "schedule"))
@@ -170,6 +227,7 @@ def main():
     }
     print(f"base={base}")
     print(f"frontend_tests={select_frontend_tests(args.event, base, paths)}")
+    print(f"rust_packages={select_rust_packages(args.event, base, paths)}")
     for name, value in outputs.items():
         print(f"{name}={str(value).lower()}")
 
