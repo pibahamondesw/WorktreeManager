@@ -286,6 +286,23 @@ describe("operator settings", () => {
     ).toEqual([null, null, null]);
   });
 
+  it("shows the limits a changed variable sets while the definition accepts it", () => {
+    const withVariable = definition({
+      variables: { parallel: { min: 1, max: 5 }, prs: { min: 1, max: null } },
+      limitVariables: { "pools.active": "parallel", "pools.open_prs": "prs" },
+    });
+    const set = (value: number) => ({ value, by: "user" as const, at: "2026-11-04T10:00:00Z" });
+    const shown = (parallel: number, prs: number) =>
+      effectiveLimits(withVariable, {
+        ...state({}),
+        variables: { parallel: set(parallel), prs: set(prs) },
+      }).map(({ value }) => value);
+
+    expect(shown(4, 9)).toEqual([4, 9, 2]);
+    expect(shown(6, 9)).toEqual([1, 9, 2]);
+    expect(effectiveLimits(withVariable, null).map(({ value }) => value)).toEqual([1, 3, 2]);
+  });
+
   it("names the pace: continuous unless Next granted items", () => {
     expect(paceLabel(currentPace(null))).toBe("Continuous");
     const next = (remaining: number) =>

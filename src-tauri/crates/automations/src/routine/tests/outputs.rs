@@ -75,7 +75,7 @@ fn commands_fail_when_the_outputs_file_cannot_be_written() {
     let scratch = Scratch::new();
     let context = TaskCommands::new(
         &scratch.0,
-        vec![("automation", "demo".to_string())],
+        vec![("automation".into(), "demo".into())],
         &task("t1"),
         &titled_item(None),
         StepLeases {

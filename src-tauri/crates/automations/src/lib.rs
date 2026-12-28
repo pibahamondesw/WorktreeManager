@@ -14,5 +14,6 @@ pub mod routine;
 pub mod scheduler;
 pub mod selector;
 pub mod store;
+pub mod variables;
 pub mod wait;
 pub mod watchers;

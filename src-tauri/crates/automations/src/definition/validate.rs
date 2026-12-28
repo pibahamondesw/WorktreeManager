@@ -22,6 +22,7 @@ use super::item_source::{item_source, AgentSource};
 use super::linear_trigger::linear_event_trigger;
 use super::slack_trigger::slack_event_trigger;
 use super::step_outputs::check_output_references;
+use super::variables::{check_variable_references, declared_names, resolve_limits, variables};
 use super::{
     AgentSettings, AgentStep, AppEventKind, ApprovalDefault, ApprovalStep, Authorization,
     AutomationDefinition, Bind, Budgets, Capacity, CatchUp, ChatOpenEffect, CommandStep,
@@ -126,6 +127,17 @@ pub(super) fn definition(
         );
         return None;
     }
+    report.variables = declared_names(frontmatter);
+    let mut variables = match frontmatter.get("variables") {
+        None | Some(Value::Null) => Some(BTreeMap::new()),
+        Some(value) => variables(report, value, "variables"),
+    };
+    let (frontmatter, limit_variables) = resolve_limits(
+        report,
+        frontmatter,
+        variables.get_or_insert_with(BTreeMap::new),
+    );
+    let frontmatter = &frontmatter;
     let mut fields = Fields::of(report, frontmatter, "")?;
     let schema = fields.require(report, "schema", schema_version);
     let name = fields.require(report, "name", |report, value, field| {
@@ -195,11 +207,13 @@ pub(super) fn definition(
     });
     let inputs = fields.optional(report, "inputs", inputs);
     let output = fields.optional(report, "output", string);
+    fields.get("variables");
     fields.finish(report);
     if let Some(Some(output)) = &output {
         check_output(report, output, steps.as_deref());
     }
     check_instructions(report, instructions, steps.as_deref());
+    check_variable_references(report, frontmatter, instructions);
     check_output_references(report, frontmatter, steps.as_deref());
     if let Some(steps) = &steps {
         let campaign = matches!(selector, Some(Some(_)));
@@ -246,6 +260,8 @@ pub(super) fn definition(
         completion: completion?,
         inputs: inputs?,
         output: output?,
+        variables: variables?,
+        limit_variables,
         instructions: instructions.into(),
         hash,
         folder: context.folder.to_path_buf(),

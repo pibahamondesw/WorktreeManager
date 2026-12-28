@@ -894,7 +894,7 @@ fn the_app_scheduler_survives_an_unreadable_automations_directory() {
     fs::write(&not_a_dir, "").unwrap();
     let app = app(&scratch.0, &not_a_dir);
 
-    assert!(scheduled(app.handle()).is_empty());
+    assert!(scheduled(app.handle(), &scratch.store()).is_empty());
 }
 
 #[derive(Default)]

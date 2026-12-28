@@ -94,9 +94,8 @@ fn dispatch<'a>(
             payload: Some(payload.clone()),
             now,
         };
-        let automation = Automation::of(definition);
-        match fire_trigger(store, executor, definition, fired, |active| {
-            task_capacity_skip(&automation, active, &event.task.id)
+        match fire_trigger(store, executor, definition, fired, |automation, active| {
+            task_capacity_skip(automation, active, &event.task.id)
         }) {
             Ok(fired) => runs.push(EventRun {
                 automation: definition.name.clone(),

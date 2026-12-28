@@ -53,6 +53,7 @@ pub fn pass_limits(
     test: bool,
 ) -> Limits {
     let overrides = &state.overrides;
+    let changed = state.changed_variables();
     let granted = match overrides.pace.as_ref().map(|pace| pace.value) {
         Some(Pace::Next { remaining }) if !test => Some(remaining),
         _ => None,
@@ -64,8 +65,10 @@ pub fn pass_limits(
             .and_then(|selector| selector.max_new_items)
     });
     Limits {
-        max_active: value(&overrides.max_active).unwrap_or(definition.pools.active),
-        max_open_prs: value(&overrides.max_open_prs).unwrap_or(definition.pools.open_prs),
+        max_active: value(&overrides.max_active)
+            .unwrap_or_else(|| definition.active_pool(&changed)),
+        max_open_prs: value(&overrides.max_open_prs)
+            .unwrap_or_else(|| definition.open_prs_pool(&changed)),
         max_new_items: [batch_size, granted].into_iter().flatten().min(),
         granted,
     }

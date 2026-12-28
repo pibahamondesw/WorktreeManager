@@ -58,7 +58,7 @@ pub(super) struct ItemScope {
 impl ItemScope {
     pub fn new(
         run_dir: &Path,
-        run_variables: Vec<(&'static str, String)>,
+        run_variables: Vec<(String, String)>,
         task: &ResolvedTask,
         item: &Item,
     ) -> Self {
@@ -67,7 +67,7 @@ impl ItemScope {
         let value = |name: &str| {
             run_variables
                 .iter()
-                .find(|(variable, _)| *variable == name)
+                .find(|(variable, _)| variable == name)
                 .map(|(_, value)| value.clone())
                 .unwrap_or_default()
         };
@@ -85,10 +85,7 @@ impl ItemScope {
         ]
         .map(|(name, value)| (name.to_string(), value))
         .to_vec();
-        let mut variables: Vec<(String, String)> = run_variables
-            .into_iter()
-            .map(|(name, value)| (name.to_string(), value))
-            .collect();
+        let mut variables = run_variables;
         variables.extend(item_variables(item));
         if !task.is_scratch() {
             variables.extend([
@@ -153,7 +150,7 @@ impl TaskCommands {
     /// Writes the item's data where `WTM_ITEM_DATA` points.
     pub fn new(
         run_dir: &Path,
-        run_variables: Vec<(&'static str, String)>,
+        run_variables: Vec<(String, String)>,
         task: &ResolvedTask,
         item: &Item,
         leases: StepLeases,
@@ -254,7 +251,7 @@ impl CommandContext for TaskCommands {
     }
 }
 
-fn item_variables(item: &Item) -> Vec<(String, String)> {
+pub(super) fn item_variables(item: &Item) -> Vec<(String, String)> {
     let mut variables = vec![
         ("item.id".into(), item.id.clone()),
         ("item.branch".into(), item_branch(&item.id)),

@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager, Runtime};
 
 use super::instants::rfc3339;
+use super::variables::Values;
 use events::{parse_log, reduce, ItemState, LoggedEvent, RunEvent, RunState, RunTrigger};
 
 const EVENTS_FILE: &str = "events.jsonl";
@@ -168,6 +169,9 @@ pub struct AutomationState {
     pub last_toggle: Option<Toggle>,
     #[serde(skip_serializing_if = "Overrides::is_empty")]
     pub overrides: Overrides,
+    /// Values set in place of the defaults of the definition's variables, by name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub variables: BTreeMap<String, Override<serde_json::Value>>,
     /// Oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub decisions: Vec<Decision>,
@@ -225,10 +229,20 @@ impl Default for AutomationState {
             slack_cursor: None,
             last_toggle: None,
             overrides: Overrides::default(),
+            variables: BTreeMap::new(),
             decisions: Vec::new(),
             archived: None,
             other: serde_json::Map::new(),
         }
+    }
+}
+
+impl AutomationState {
+    pub fn changed_variables(&self) -> Values {
+        self.variables
+            .iter()
+            .map(|(name, set)| (name.clone(), set.value.clone()))
+            .collect()
     }
 }
 
@@ -253,6 +267,14 @@ pub struct RunStore {
 pub struct AutomationWriter {
     dir: PathBuf,
     _lock: File,
+}
+
+fn read_state(dir: &Path) -> Result<AutomationState, String> {
+    match fs::read(dir.join("state.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("state.json: {e}")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(AutomationState::default()),
+        Err(error) => Err(format!("state.json: {error}")),
+    }
 }
 
 impl RunStore {
@@ -280,11 +302,7 @@ impl RunStore {
     }
 
     pub fn state(&self, name: &str) -> Result<AutomationState, String> {
-        match fs::read(self.automation_dir(name)?.join("state.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("state.json: {e}")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(AutomationState::default()),
-            Err(error) => Err(format!("state.json: {error}")),
-        }
+        read_state(&self.automation_dir(name)?)
     }
 
     /// Newest first. `before` is the `next_before` of the previous page.
@@ -460,13 +478,18 @@ impl RunStore {
 }
 
 impl AutomationWriter {
+    fn state(&self) -> Result<AutomationState, String> {
+        read_state(&self.dir)
+    }
+
     pub fn save_state(&self, state: &AutomationState) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(state).map_err(|e| e.to_string())?;
         write_atomically(&self.dir.join("state.json"), &bytes).map_err(|e| e.to_string())
     }
 
     /// Records a firing once per `trigger_key` and per `scheduled_for`; firing again returns the
-    /// run that already holds either key. Test runs are never deduplicated.
+    /// run that already holds either key. Test runs are never deduplicated. The run keeps the
+    /// variables changed by now, whatever is set later.
     pub fn claim(&self, trigger: RunTrigger) -> Result<Claim, String> {
         let keys = if trigger.test {
             Vec::new()
@@ -486,7 +509,11 @@ impl AutomationWriter {
         for key in &keys {
             write_atomically(key, id.as_bytes()).map_err(|e| e.to_string())?;
         }
-        let line = line(&logged(&RunEvent::Claimed(trigger)))?;
+        let claimed = RunEvent::Claimed {
+            trigger,
+            variables: self.state()?.changed_variables(),
+        };
+        let line = line(&logged(&claimed))?;
         write_atomically(&self.events_path(&id), line.as_bytes()).map_err(|e| e.to_string())?;
         Ok(Claim::Created(id))
     }

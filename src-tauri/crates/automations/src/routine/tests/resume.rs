@@ -40,7 +40,7 @@ impl Harness {
             Arc::new(restarted.clone()),
         );
         thread::sleep(Duration::from_millis(5));
-        scheduler.recover_interrupted(&[Automation::of(&definition)]);
+        scheduler.recover_interrupted(&[Automation::of(&definition, &Default::default())]);
         wait_until(|| !restarted.owns(&request.run_id));
         restarted
     }

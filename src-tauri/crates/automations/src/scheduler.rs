@@ -120,13 +120,15 @@ pub struct Automation {
 }
 
 impl Automation {
-    pub fn of(definition: &AutomationDefinition) -> Self {
+    /// The limits are those of the variables changed in `state`.
+    pub fn of(definition: &AutomationDefinition, state: &AutomationState) -> Self {
+        let changed = state.changed_variables();
         Self {
             name: definition.name.clone(),
             definition_hash: definition.hash.clone(),
             schedule: definition.trigger.schedule.as_ref().and_then(Slots::of),
-            max_runs: definition.concurrency.max_runs,
-            active_pool: definition.pools.active,
+            max_runs: definition.max_runs(&changed),
+            active_pool: definition.active_pool(&changed),
             run_deadline: SignedDuration::from_secs(definition.budgets.run_deadline_secs as i64),
         }
     }
@@ -734,12 +736,15 @@ pub(super) fn stagger(name: &str) -> SignedDuration {
     SignedDuration::from_secs((seed % (MAX_STAGGER_SECS + 1)) as i64)
 }
 
-fn scheduled<R: Runtime>(app: &AppHandle<R>) -> Vec<Automation> {
+fn scheduled<R: Runtime>(app: &AppHandle<R>, store: &RunStore) -> Vec<Automation> {
     match definition::load_current(app) {
         Ok(entries) => entries
             .iter()
             .filter_map(|entry| entry.definition.as_ref())
-            .map(Automation::of)
+            .map(|definition| {
+                let state = store.state(&definition.name).unwrap_or_default();
+                Automation::of(definition, &state)
+            })
             .collect(),
         Err(error) => {
             log::warn!("Scheduler could not load the automations: {error}");
@@ -755,9 +760,11 @@ pub fn start_scheduler<R: Runtime>(
 ) -> Result<(), String> {
     let mut scheduler = Scheduler::new(RunStore::of(&app)?, SystemClock, executor);
     thread::spawn(move || {
-        scheduler.recover_interrupted(&scheduled(&app));
+        let automations = scheduled(&app, &scheduler.store);
+        scheduler.recover_interrupted(&automations);
         loop {
-            scheduler.tick(&scheduled(&app));
+            let automations = scheduled(&app, &scheduler.store);
+            scheduler.tick(&automations);
             thread::sleep(TICK);
         }
     });

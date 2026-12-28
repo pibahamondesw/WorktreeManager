@@ -82,7 +82,7 @@ impl Harness {
 
     fn rearm(&self, restarted: RoutineExecutor, run_id: &str) -> RoutineExecutor {
         thread::sleep(Duration::from_millis(5));
-        let automation = Automation::of(&self.definition());
+        let automation = Automation::of(&self.definition(), &Default::default());
         self.scheduler(&restarted)
             .recover_interrupted(&[automation]);
         wait_until(|| !restarted.owns(run_id));
@@ -214,7 +214,7 @@ fn a_time_wait_keeps_waiting_across_a_restart_and_ends_on_a_tick_once_due() {
     assert_eq!(count(&events, arms), 1);
 
     thread::sleep(Duration::from_millis(1_100));
-    let automation = Automation::of(&harness.definition());
+    let automation = Automation::of(&harness.definition(), &Default::default());
     harness.scheduler(&restarted).tick(&[automation]);
     settles(&harness, &run.id, RunStatus::Completed);
     let run = harness.state(&run.id);

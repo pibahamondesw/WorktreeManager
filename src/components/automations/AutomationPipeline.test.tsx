@@ -816,3 +816,14 @@ it("shows the token usage of the run on screen", async () => {
   fireEvent.keyDown(document, { key: "Escape" });
   expect(screen.queryByRole("dialog", { name: "Token usage" })).toBeNull();
 });
+
+it("shows the variables a run started with changed", async () => {
+  vi.mocked(invoke).mockResolvedValue({
+    runs: [run("1761800000001-aaaaaaaa", { variables: { parallel: 3, notify: false } })],
+    next_before: null,
+  });
+  render(<AutomationPipeline name="demo" steps={STEPS} onChanged={vi.fn()} />);
+  expect(
+    await screen.findByText("Variables set when it started parallel=3, notify=false")
+  ).toBeInTheDocument();
+});

@@ -83,7 +83,8 @@ pub fn start_run(
         task_id,
     };
     let (Claim::Created(run_id) | Claim::Existing(run_id)) = writer.claim(trigger)?;
-    let skip = capacity_skip(&Automation::of(definition), &active);
+    let state = store.state(name)?;
+    let skip = capacity_skip(&Automation::of(definition, &state), &active);
     let request = run_request(definition, run_id, test, now);
     launch(writer, executor, request, skip, payload)
 }
@@ -177,8 +178,9 @@ pub fn refill_routine(
     let name = &definition.name;
     let writer = store.writer(name)?;
     let active = active_runs(store, name)?;
-    let skip = capacity_skip(&Automation::of(definition), &active);
-    if !store.state(name)?.enabled || skip.is_some() {
+    let state = store.state(name)?;
+    let skip = capacity_skip(&Automation::of(definition, &state), &active);
+    if !state.enabled || skip.is_some() {
         return Ok(None);
     }
     let ended_at = ended.ended_at_ms.unwrap_or_default();
@@ -276,7 +278,8 @@ pub fn resume(
     archive::ensure_unarchived(store, &definition.name)?;
     let mut state = store.state(&definition.name)?;
     if !state.enabled {
-        reschedule(&mut state, &Automation::of(definition), now);
+        let automation = Automation::of(definition, &state);
+        reschedule(&mut state, &automation, now);
         state.last_toggle = Some(Toggle::now(true, by, reason));
         writer.save_state(&state)?;
     }

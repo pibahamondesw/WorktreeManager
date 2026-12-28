@@ -44,9 +44,7 @@ pub fn fire(
         payload,
         now,
     };
-    fire_trigger(store, executor, definition, fired, |active| {
-        capacity_skip(&Automation::of(definition), active)
-    })
+    fire_trigger(store, executor, definition, fired, capacity_skip)
 }
 
 /// A trigger firing with the untrusted data it carries.
@@ -57,14 +55,14 @@ pub(super) struct Fired {
 }
 
 /// Claims the run for the trigger key and launches it, unless the key already fired or the
-/// automation is archived. A paused automation records it skipped, as does `capacity` given the
-/// active runs.
+/// automation is archived. A paused automation records it skipped, as does `capacity` given its
+/// limits in force and the active runs.
 pub(super) fn fire_trigger(
     store: &RunStore,
     executor: &dyn Executor,
     definition: &AutomationDefinition,
     fired: Fired,
-    capacity: impl FnOnce(&[RunState]) -> Option<SkipReason>,
+    capacity: impl FnOnce(&Automation, &[RunState]) -> Option<SkipReason>,
 ) -> Result<FiredRun, String> {
     let name = &definition.name;
     let writer = store.writer(name)?;
@@ -74,8 +72,9 @@ pub(super) fn fire_trigger(
         Claim::Existing(run_id) => return existing(store, name, &run_id),
         Claim::Created(run_id) => run_id,
     };
-    let skip = if store.state(name)?.enabled {
-        capacity(&active)
+    let state = store.state(name)?;
+    let skip = if state.enabled {
+        capacity(&Automation::of(definition, &state), &active)
     } else {
         Some(SkipReason::Paused)
     };

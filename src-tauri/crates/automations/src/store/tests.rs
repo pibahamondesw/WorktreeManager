@@ -29,6 +29,13 @@ impl Drop for Scratch {
     }
 }
 
+fn claimed(trigger: RunTrigger) -> RunEvent {
+    RunEvent::Claimed {
+        trigger,
+        variables: Default::default(),
+    }
+}
+
 fn trigger(key: &str) -> RunTrigger {
     RunTrigger {
         source: RunSource::Manual,
@@ -92,7 +99,7 @@ fn reduces_a_run_through_its_lifecycle() {
     let run = reduce(
         "r",
         [
-            at(1, RunEvent::Claimed(trigger("manual:1"))),
+            at(1, claimed(trigger("manual:1"))),
             at(2, RunEvent::Started),
             at(3, RunEvent::Interrupted),
             at(4, RunEvent::Resumed),
@@ -115,9 +122,9 @@ fn ignores_transitions_out_of_order_or_after_a_terminal_status() {
     let run = reduce(
         "r",
         [
-            at(1, RunEvent::Claimed(trigger("manual:1"))),
+            at(1, claimed(trigger("manual:1"))),
             at(2, RunEvent::Resumed),
-            at(3, RunEvent::Claimed(trigger("manual:2"))),
+            at(3, claimed(trigger("manual:2"))),
             at(
                 4,
                 RunEvent::Failed {
@@ -323,7 +330,7 @@ fn runs_record_their_task_and_the_session_of_each_agent_attempt() {
     let run = reduce(
         "r1",
         [
-            at(1, RunEvent::Claimed(trigger("manual:1"))),
+            at(1, claimed(trigger("manual:1"))),
             at(
                 2,
                 RunEvent::TaskResolved {
@@ -955,10 +962,7 @@ fn a_run_reads_back_its_log_and_its_payload() {
         .map(|logged| logged.event)
         .collect();
 
-    assert_eq!(
-        events,
-        [RunEvent::Claimed(trigger("manual:1")), RunEvent::Started]
-    );
+    assert_eq!(events, [claimed(trigger("manual:1")), RunEvent::Started]);
     assert_eq!(
         store.payload("demo", &id).unwrap(),
         Some(json!({ "pr": 7 }))

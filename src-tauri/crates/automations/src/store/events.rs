@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::Actor;
+use crate::variables::Values;
 use wtm_base::agents::permission::UnattendedMode;
 
 /// The item of the events a selection pass's agent records: none, as no item id is empty.
@@ -20,7 +21,13 @@ pub struct LoggedEvent {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RunEvent {
-    Claimed(RunTrigger),
+    Claimed {
+        #[serde(flatten)]
+        trigger: RunTrigger,
+        /// The variables the owner had changed, which the run works with to its end.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        variables: Values,
+    },
     Skipped {
         reason: SkipReason,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -505,6 +512,9 @@ pub enum Verdict {
 pub struct RunState {
     pub id: String,
     pub trigger: Option<RunTrigger>,
+    /// The variables changed when it was claimed, by name; the others have their default.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub variables: Values,
     pub status: RunStatus,
     pub skip_reason: Option<SkipReason>,
     pub missed_slots: Option<MissedSlots>,
@@ -710,6 +720,7 @@ pub fn reduce(id: &str, events: impl IntoIterator<Item = LoggedEvent>) -> RunSta
     let mut run = RunState {
         id: id.to_string(),
         trigger: None,
+        variables: Values::new(),
         status: RunStatus::Starting,
         skip_reason: None,
         missed_slots: None,
@@ -760,8 +771,9 @@ impl RunState {
 
     fn apply(&mut self, LoggedEvent { at_ms, event }: LoggedEvent) {
         match event {
-            RunEvent::Claimed(trigger) => {
+            RunEvent::Claimed { trigger, variables } => {
                 if self.trigger.is_none() {
+                    self.variables = variables;
                     self.trigger = Some(trigger);
                     self.claimed_at_ms = Some(at_ms);
                 }

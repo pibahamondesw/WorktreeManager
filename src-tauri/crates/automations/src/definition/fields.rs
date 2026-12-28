@@ -1,5 +1,6 @@
 use serde_json::{Map, Value};
 
+use super::variables::{undeclared, PREFIX as VARIABLE_PREFIX};
 use super::{DefinitionIssue, IssueKind};
 use crate::instants::parse_rfc3339;
 use crate::outputs::output_reference;
@@ -25,6 +26,8 @@ pub(super) struct Report {
     file: String,
     pub errors: Vec<DefinitionIssue>,
     pub warnings: Vec<DefinitionIssue>,
+    /// The names of the variables the file declares, which its templates may use.
+    pub variables: Vec<String>,
 }
 
 impl Report {
@@ -33,7 +36,12 @@ impl Report {
             file,
             errors: Vec::new(),
             warnings: Vec::new(),
+            variables: Vec::new(),
         }
+    }
+
+    pub fn declares_variable(&self, name: &str) -> bool {
+        self.variables.iter().any(|declared| declared == name)
     }
 
     pub fn error(&mut self, kind: IssueKind, field: &str, message: impl Into<String>) {
@@ -306,7 +314,7 @@ pub(super) fn is_instant(text: &str) -> bool {
     parse_rfc3339(text).is_some()
 }
 
-fn template_problem(text: &str) -> Option<String> {
+fn template_problem(report: &Report, text: &str) -> Option<String> {
     let mut rest = text;
     while let Some(position) = rest.find(['{', '}']) {
         let tail = &rest[position..];
@@ -321,7 +329,11 @@ fn template_problem(text: &str) -> Option<String> {
             return Some("has an unclosed {; write {{ for a literal brace".into());
         };
         let variable = &tail[1..end];
-        if !is_template_variable(variable) {
+        if let Some(name) = variable.strip_prefix(VARIABLE_PREFIX) {
+            if !report.declares_variable(name) {
+                return Some(undeclared(name));
+            }
+        } else if !is_template_variable(variable) {
             return Some(format!("uses the unknown variable {{{variable}}}"));
         }
         rest = &tail[end + 1..];
@@ -379,7 +391,7 @@ fn is_template_variable(name: &str) -> bool {
 
 pub(super) fn template(report: &mut Report, value: &Value, field: &str) -> Option<String> {
     let text = string(report, value, field)?;
-    if let Some(problem) = template_problem(&text) {
+    if let Some(problem) = template_problem(report, &text) {
         report.error(IssueKind::Invalid, field, problem);
         return None;
     }

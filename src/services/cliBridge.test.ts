@@ -739,6 +739,24 @@ it("lists campaign items and applies operator verbs for the CLI", async () => {
   expect(invokeCommand).toHaveBeenCalledTimes(calls);
 });
 
+it("lists, sets and resets automation variables for the CLI", async () => {
+  await call("automation.variables", { name: "queue" });
+  expect(invokeCommand).toHaveBeenLastCalledWith("automation_variables", { name: "queue" });
+  for (const value of ["3", "", null]) {
+    await call("automation.set", { name: "queue", variable: "parallel", value });
+    expect(invokeCommand).toHaveBeenLastCalledWith("automation_set_variable", {
+      name: "queue",
+      by: "cli",
+      variable: "parallel",
+      value,
+    });
+  }
+  for (const params of [{ value: 3 }, {}])
+    expect(
+      await call("automation.set", { name: "queue", variable: "parallel", ...params })
+    ).toMatchObject({ ok: false, error: { code: "invalid_params" } });
+});
+
 it("records, lists and revokes decisions for the CLI", async () => {
   invokeCommand.mockResolvedValueOnce({ steered: 1 });
   expect(

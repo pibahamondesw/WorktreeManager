@@ -15,7 +15,7 @@ A condensed v1 summary for authors. The contract, with every rule and default, i
 - The folder name equals `name`. Paths in the definition are relative to the folder and may not leave it.
 - The body is trusted instructions included in every agent step (≤ 15,000 characters). It may be empty only if every agent step has a `prompt` or `skill`.
 - Keys are `snake_case`; unknown keys are errors except `x-…`. Durations: `90s`, `45m`, `2h`, `7d`.
-- Templates (`{var}`, only in fields marked templated): `{automation}`, `{run.id}`, `{run.short_id}`, `{run.scheduled_for}`, `{item.id}`, `{item.version}`, `{item.title}`, `{item.data.<key>}`, `{tracker.issue}`, `{task.id}`, `{task.branch}`, `{pr.number}`, `{pr.url}`, and in steps `{steps.<id>.result…}`.
+- Templates (`{var}`, only in fields marked templated): `{automation}`, `{run.id}`, `{run.short_id}`, `{run.scheduled_for}`, `{item.id}`, `{item.version}`, `{item.title}`, `{item.data.<key>}`, `{tracker.issue}`, `{task.id}`, `{task.branch}`, `{pr.number}`, `{pr.url}`, `{vars.<name>}`, and in steps `{steps.<id>.result…}`.
 - Machine state (enabled, runs, cursors, decisions) lives in app data, never in the file. A new automation starts paused.
 - Archive a finished automation with `wtm automation archive <name>` (`--force` when other automations mention it) and restore it with `unarchive`. Its folder stays in place and its runs stay readable; it is refused while runs are active or items are in progress, waiting or taken over, and no trigger, run or `call` reaches it while archived.
 
@@ -38,8 +38,17 @@ A condensed v1 summary for authors. The contract, with every rule and default, i
 | `authorization` | `{allow: [], deny: []}`                                  | Verbs; `caps` per verb (default 20 per item).                                  |
 | `report`        | `{inbox: on_findings, archive_noop: true, notify: true}` | When runs reach the Inbox.                                                     |
 | `completion`    | none                                                     | `selector_empty`, `stop_after`, `max_runs`.                                    |
+| `variables`     | none                                                     | Values the owner changes without editing the file. See below.                  |
 | `inputs`        | none                                                     | Present ⇒ callable: `{<name>: {required, description}}`.                       |
 | `output`        | the step that completed it                               | The step whose output a call gets.                                             |
+
+## Variables
+
+`variables: {<name>: {type: integer | string | boolean, default, description, min, max, options}}` declares what the owner may change without editing the file (`min`/`max` for integers, `options` for strings). Use it for a queue's parallelism or a text they tune often.
+
+- `{vars.<name>}` works in templated fields and in step prompts, but not in the body, `selector.agent.prompt` or a step's `model`, `effort`, `skill` and `label`.
+- `concurrency.max_runs`, `pools.active`, `pools.open_prs` and integer lease pools take exactly `"{vars.<name>}"` with an integer variable.
+- The owner changes it in the Variables tab or with `wtm automation set <name> <variable> <value>` (`--default` goes back); `wtm automation variables <name>` lists them. New runs take the change, while runs in progress keep their values. Raising a limit starts nothing by itself: the slots fill as triggers fire or with Run now.
 
 ## Routine or campaign
 

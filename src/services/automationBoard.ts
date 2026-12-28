@@ -170,14 +170,28 @@ function itemTarget(steps: PipelineStep[], item: RunItem): ConversationTarget | 
   return { taskId: item.task_id, agent, conversationId };
 }
 
+/** The value set for the variable of a limit, while the definition still accepts it. */
+function changedLimit(
+  { variables, limitVariables }: AutomationDefinition,
+  state: AutomationState | null,
+  field: string
+): number | null {
+  const name = limitVariables?.[field];
+  const variable = name && variables?.[name];
+  const value = name && state?.variables?.[name]?.value;
+  if (!variable || typeof value !== "number") return null;
+  return value >= (variable.min ?? 1) && value <= (variable.max ?? Infinity) ? value : null;
+}
+
 /** The definition's limits, each replaced by the operator's override when there is one. */
 export function effectiveLimits(
   definition: AutomationDefinition,
   state: AutomationState | null
 ): EffectiveLimit[] {
   const defaults: Record<Limit, number | null> = {
-    max_active: definition.pools?.active ?? null,
-    max_open_prs: definition.pools?.openPrs ?? null,
+    max_active: changedLimit(definition, state, "pools.active") ?? definition.pools?.active ?? null,
+    max_open_prs:
+      changedLimit(definition, state, "pools.open_prs") ?? definition.pools?.openPrs ?? null,
     batch_size: definition.selector?.maxNewItems ?? null,
   };
   return (Object.keys(LIMIT_LABELS) as Limit[]).map((limit) => {

@@ -333,6 +333,13 @@ function limitValue(value: unknown): number | null {
   return value;
 }
 
+/** Kept as written, since an empty text is a value; null goes back to the default. */
+function variableText(value: unknown): string | null {
+  if (value !== null && typeof value !== "string")
+    throw new OperationError("invalid_params", "value must be a string or null.");
+  return value;
+}
+
 function payloadObject(value: unknown): Record<string, unknown> | null {
   if (value === undefined) return null;
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -577,6 +584,8 @@ export async function dispatchCliBridge(
       "automation.next": ["name"],
       "automation.continuous": ["name"],
       "automation.limit": ["name", "limit", "value"],
+      "automation.variables": ["name"],
+      "automation.set": ["name", "variable", "value"],
       "automation.decide": ["name", "text"],
       "automation.decisions": ["name"],
       "automation.revoke": ["name", "id"],
@@ -912,6 +921,17 @@ export async function dispatchCliBridge(
           by: "cli",
           limit: text(params.limit),
           value: limitValue(params.value),
+        });
+        break;
+      case "automation.variables":
+        result = await invokeAutomations("automation_variables", { name: text(params.name) });
+        break;
+      case "automation.set":
+        result = await invokeAutomations("automation_set_variable", {
+          name: text(params.name),
+          by: "cli",
+          variable: text(params.variable),
+          value: variableText(params.value),
         });
         break;
       case "automation.decide":

@@ -17,6 +17,7 @@ mod selector_agent;
 mod slack_trigger;
 mod step_outputs;
 mod task_create;
+mod variables;
 
 const TARGET: &str = "target:\n  workspace: Acme\n  repos: [app]\n";
 const AGENT: &str = "agent: { id: claude }\n";

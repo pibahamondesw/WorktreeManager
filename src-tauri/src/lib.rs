@@ -143,6 +143,8 @@ pub fn run() {
                 commands::automations::operator::automation_next,
                 commands::automations::operator::automation_continuous,
                 commands::automations::operator::automation_set_limit,
+                commands::automations::variables::automation_variables,
+                commands::automations::variables::automation_set_variable,
                 commands::automations::decisions::automation_decide,
                 commands::automations::decisions::automation_revoke_decision,
                 commands::automations::actions::fire::automation_fire,
