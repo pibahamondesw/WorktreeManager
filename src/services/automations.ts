@@ -43,6 +43,10 @@ export interface AutomationDefinition {
     existingTask: string | null;
   };
   report?: ReportPolicy;
+  budgets?: {
+    /** Estimated US dollars an item may cost; null sets no limit. */
+    costUsd: number | null;
+  };
   /** Present in campaigns. */
   selector?: { maxNewItems: number | null } | null;
   pools?: { active: number; openPrs: number };
@@ -327,6 +331,8 @@ export interface AutomationItem {
   steps: StepAttempt[];
   /** `goto` rounds taken, by counter. */
   counters?: Record<string, number>;
+  /** Times the owner continued it past its cost limit; missing when never. */
+  cost_resets?: number;
   /** The item's own task, in campaigns. */
   task_id?: string | null;
   /** Missing until a step defines the item, and in runs recorded before it. */
@@ -519,6 +525,12 @@ const HUMAN_TAKEOVER = "human_takeover";
 export const isTakenOver = (item: AutomationItem) =>
   item.status === "paused" && item.cause === HUMAN_TAKEOVER;
 
+/** The cause of an item blocked because it spent its `cost_usd` budget. */
+const COST_BUDGET = "budget:cost_usd";
+
+export const isAtCostLimit = (item: AutomationItem) =>
+  item.status === "blocked" && item.cause === COST_BUDGET;
+
 export type ItemAction = "take_over" | "hand_back" | "retry";
 
 const OPEN_ITEM_STATUSES = ["queued", "active", "waiting"];
@@ -644,6 +656,12 @@ async function summarize(entry: AutomationEntry): Promise<AutomationSummary> {
 const ACTIVE_RUN_STATUSES: RunStatus[] = ["starting", "running", "interrupted"];
 
 export const isRunActive = (run: AutomationRun) => ACTIVE_RUN_STATUSES.includes(run.status);
+
+/** A campaign's run ends when it dispatches its items, which go on. */
+export const isRunWorking = (run: AutomationRun) =>
+  isRunActive(run) ||
+  (run.outcome === "dispatched" &&
+    run.items.some((item) => OPEN_ITEM_STATUSES.includes(item.status)));
 
 export function automationStatus({ entry, state, latestRun }: AutomationSummary): AutomationStatus {
   if (entry.archived) return "archived";

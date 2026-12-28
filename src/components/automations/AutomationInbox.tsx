@@ -2,6 +2,7 @@ import { KeyboardEvent, useEffect, useRef, useState } from "react";
 import { InboxItem, InboxKind, unreadCount } from "../../services/automationInbox";
 import { ApprovalAnswer } from "../../services/automations";
 import { AutomationApproval } from "./AutomationApproval";
+import { AutomationCostLimit } from "./AutomationCostLimit";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { SlackEventsOffNotice } from "./SlackEventsOffNotice";
@@ -19,6 +20,7 @@ const KIND_BADGES: Record<
   permission: { label: "Permission", variant: "warning" },
   approval: { label: "Approval", variant: "accent" },
   taken_over: { label: "Taken over", variant: "warning" },
+  cost_limit: { label: "Cost limit", variant: "warning" },
   agent_out: { label: "On hold", variant: "warning" },
   noop: { label: "No-op", variant: "default" },
   completed: { label: "Completed", variant: "success" },
@@ -34,6 +36,8 @@ interface AutomationInboxProps {
   onSetArchived: (keys: string[], archived: boolean) => void;
   /** Answers a pending approval entry. */
   onAnswer?: (item: InboxItem, answer: ApprovalAnswer) => Promise<unknown>;
+  /** Continues an entry's item stopped at its cost limit. */
+  onContinue?: (item: InboxItem) => Promise<unknown>;
   /** The app's tasks; an entry whose task is not among them opens its run. */
   taskIds?: ReadonlySet<string>;
   /** The entry to focus on mount, after the modal places its own focus. */
@@ -49,6 +53,7 @@ export function AutomationInbox({
   onSetRead,
   onSetArchived,
   onAnswer,
+  onContinue,
   taskIds,
   focusKey,
   slackEventsOff = false,
@@ -160,6 +165,7 @@ export function AutomationInbox({
                 onSetRead={(read) => onSetRead([item.key], read)}
                 onSetArchived={(archived) => onSetArchived([item.key], archived)}
                 onAnswer={onAnswer && ((answer) => onAnswer(item, answer))}
+                onContinue={onContinue && (() => onContinue(item))}
               />
             ))}
           </ul>
@@ -178,6 +184,7 @@ interface InboxRowProps {
   onSetRead: (read: boolean) => void;
   onSetArchived: (archived: boolean) => void;
   onAnswer?: (answer: ApprovalAnswer) => Promise<unknown>;
+  onContinue?: () => Promise<unknown>;
 }
 
 function InboxRow({
@@ -189,6 +196,7 @@ function InboxRow({
   onSetRead,
   onSetArchived,
   onAnswer,
+  onContinue,
 }: InboxRowProps) {
   const badge = KIND_BADGES[item.kind];
   const meta = [
@@ -262,6 +270,14 @@ function InboxRow({
       </div>
       {pending && item.approval && onAnswer && (
         <AutomationApproval title={item.title} request={item.approval} onAnswer={onAnswer} />
+      )}
+      {item.costLimit && !item.archived && onContinue && (
+        <AutomationCostLimit
+          title={item.title}
+          stop={item.costLimit}
+          onContinue={onContinue}
+          onLeaveStopped={() => onSetArchived(true)}
+        />
       )}
     </li>
   );

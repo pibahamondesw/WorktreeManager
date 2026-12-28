@@ -143,6 +143,7 @@ export function AutomationDetail({
               initialRunId={runId}
               steps={entry.definition.steps}
               repos={entry.definition.target?.repos}
+              costLimit={entry.definition.budgets?.costUsd}
               onChanged={changed}
             />
           ) : (
