@@ -287,6 +287,9 @@ describe("labels", () => {
       ["Due", at(1000)],
       ["Times out", at(2000)],
     ]);
+    expect(waitFacts({ ...armed, wait: { wake_at_ms: 1000, agent_out: "claude" } })).toEqual([
+      ["Limit renews", at(1000)],
+    ]);
     expect(waitFacts({ ...armed, wait: {}, signal: { sha: "abc" } })).toEqual([
       ["Signal", '{"sha":"abc"}'],
     ]);

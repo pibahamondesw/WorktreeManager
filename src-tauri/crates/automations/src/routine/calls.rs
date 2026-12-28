@@ -188,16 +188,18 @@ fn called_run(history: &[LoggedEvent], request: &StepRequest) -> Option<CalledRu
 /// How the call ends now, if it does: its run ended, it timed out or its run is gone.
 pub(super) fn call_ended(store: &RunStore, log: &WaitLog, now_ms: u64) -> Option<Ended> {
     let armed = log.armed.clone().unwrap_or_default();
+    let mut held_ms = 0;
     let ended = armed
         .call
         .as_ref()
         .map_or(Ok(None), |called| {
             let run = store.run(&called.automation, &called.run_id)?;
+            held_ms = store.held_ms(&run, now_ms);
             let history = store.events(&called.automation, &called.run_id)?;
             Ok(call::outcome(called, &run, &history))
         })
         .unwrap_or_else(|error: String| Some(failure(format!("call_lost: {error}"))));
-    let timed_out = armed.timeout_at_ms.is_some_and(|at| now_ms >= at);
+    let timed_out = armed.timeout_at_ms.is_some_and(|at| now_ms >= at + held_ms);
     match ended {
         None if timed_out => Some(failure(TIMEOUT.into())),
         ended => ended,

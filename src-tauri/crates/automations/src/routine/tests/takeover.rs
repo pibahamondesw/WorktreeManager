@@ -13,7 +13,7 @@ steps:
     command: [/bin/sh, -c, 'exit 1']
 ";
 
-fn only_item(run_id: &str) -> ItemRef<'_> {
+pub(super) fn only_item(run_id: &str) -> ItemRef<'_> {
     ItemRef { run_id, item: None }
 }
 
@@ -31,7 +31,7 @@ impl Harness {
         self.scratch.store().run("demo", run_id).unwrap()
     }
 
-    fn take_over(&self, run_id: &str, wait: Duration) -> Result<ItemControl, String> {
+    pub(super) fn take_over(&self, run_id: &str, wait: Duration) -> Result<ItemControl, String> {
         intervene::take_over(
             &self.scratch.store(),
             &self.executor,
@@ -41,7 +41,11 @@ impl Harness {
         )
     }
 
-    fn hand_back(&self, run_id: &str, note: Option<&str>) -> Result<ItemControl, String> {
+    pub(super) fn hand_back(
+        &self,
+        run_id: &str,
+        note: Option<&str>,
+    ) -> Result<ItemControl, String> {
         intervene::hand_back(
             &self.scratch.store(),
             &self.executor,

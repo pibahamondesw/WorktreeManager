@@ -24,10 +24,26 @@ use output::HeldOutput;
 use permissions::{Ask, Asked, Asker};
 pub use transcript::replayed_items;
 use transcript::Transcript;
+use wtm_base::agent_session::BlockKind;
 
 const PROTOCOL_VERSION: u64 = 1;
 const METHOD_NOT_FOUND: i64 = -32601;
 const AUTH_REQUIRED: i64 = -32000;
+const USAGE_LIMITS: [&str; 7] = [
+    "usage limit",
+    "usage-exhausted",
+    "rate limit",
+    "insufficient credits",
+    "insufficient balance",
+    "insufficient_quota",
+    "exceeded your current quota",
+];
+const SIGNED_OUT: [&str; 4] = [
+    "invalid api key",
+    "incorrect api key",
+    "unauthorized",
+    "authentication required",
+];
 const NOT_READY: &str = "The agent is not ready yet";
 const COMPACTED: &str = "Context compacted";
 
@@ -676,6 +692,9 @@ impl AcpProvider {
             self.controls.sign_in = true;
             out.controls(&self.controls);
         }
+        if matches!(call, Call::OpenSession | Call::Prompt(_)) {
+            out.blocked = refusal(&message["error"]);
+        }
         let error = self.error_text(&message["error"]);
         let result = &message["result"];
         match (call, error) {
@@ -1039,6 +1058,23 @@ pub fn initialize_params() -> Value {
             "terminal": false,
         },
     })
+}
+
+/// Why the agent's provider refused to work. ACP only has a code for a missing sign-in, so the
+/// other refusals are told by what the error says.
+fn refusal(error: &Value) -> Option<BlockKind> {
+    if error["code"] == AUTH_REQUIRED {
+        return Some(BlockKind::SignedOut);
+    }
+    let said = format!("{} {}", error["message"], error["data"]).to_lowercase();
+    let says = |phrases: &[&str]| phrases.iter().any(|phrase| said.contains(phrase));
+    if says(&USAGE_LIMITS) {
+        Some(BlockKind::UsageLimit)
+    } else if says(&SIGNED_OUT) {
+        Some(BlockKind::SignedOut)
+    } else {
+        None
+    }
 }
 
 fn fail(out: &mut ProviderOutput, message: String) {

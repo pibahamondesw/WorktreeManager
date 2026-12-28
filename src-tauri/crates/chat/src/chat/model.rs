@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agents::permission::PendingDefault;
+use wtm_base::agent_session::BlockKind;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -691,6 +692,9 @@ pub struct ChatSnapshot {
     /// The last turn was stopped before it finished.
     #[serde(skip)]
     pub interrupted: bool,
+    /// Why the agent's service refused the last turn, or the session itself.
+    #[serde(skip)]
+    pub blocked: Option<BlockKind>,
 }
 
 impl ChatSnapshot {
@@ -709,6 +713,7 @@ impl ChatSnapshot {
             background_agents: false,
             background_work: false,
             interrupted: false,
+            blocked: None,
         }
     }
 
@@ -729,6 +734,10 @@ impl ChatSnapshot {
 
     pub fn has_error(&self) -> bool {
         self.turn_error().is_some()
+    }
+
+    pub fn error_message(&self) -> Option<&str> {
+        self.turn_error().map(|item| item.text.as_str())
     }
 
     /// When the usage limit that ended the current turn renews, if one did.
@@ -813,6 +822,8 @@ pub struct ProviderOutput {
     pub completes_turn: bool,
     /// The turn it completes was stopped before it finished.
     pub interrupted: bool,
+    /// The agent's service refused the turn it completes, or the session.
+    pub blocked: Option<BlockKind>,
     /// Whether background subagents keep the session working after its turn ends.
     pub background_agents: Option<bool>,
     /// Whether background work other than subagents runs, which doesn't keep the turn going.

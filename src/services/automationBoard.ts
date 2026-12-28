@@ -143,7 +143,8 @@ export function activeTime(steps: PipelineStep[], item: RunItem, now: number): n
   return item.steps
     .filter((attempt) => counted.has(attempt.step))
     .reduce((total, attempt) => {
-      const open = running && attempt.opened_at_ms ? Math.max(0, now - attempt.opened_at_ms) : 0;
+      const runs = running && attempt.status !== "waiting";
+      const open = runs && attempt.opened_at_ms ? Math.max(0, now - attempt.opened_at_ms) : 0;
       return total + (attempt.elapsed_ms ?? 0) + open;
     }, 0);
 }

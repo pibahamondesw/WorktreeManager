@@ -53,7 +53,7 @@ impl RoutineExecutor {
         request: &RunRequest,
         payload: Option<&Value>,
     ) -> Result<(), String> {
-        let items = self.selection_pass(definition, request);
+        let items = self.selection_pass(definition, request, payload.is_some());
         let missed_release = self
             .refills_pending
             .lock()
@@ -79,11 +79,14 @@ impl RoutineExecutor {
         Ok(())
     }
 
-    /// Selects the run's new items and completes it; none when it may not take any.
+    /// Selects the run's new items and completes it; none when it may not take any. While an agent
+    /// it needs is out of service the pass waits for the refill that follows, unless it brings an
+    /// event no later pass would see.
     fn selection_pass(
         &self,
         definition: &AutomationDefinition,
         request: &RunRequest,
+        brings_event: bool,
     ) -> Result<Vec<Candidate>, String> {
         let name = &request.automation;
         let run = self.store.run(name, &request.run_id)?;
@@ -93,9 +96,16 @@ impl RoutineExecutor {
         let settings = definition.selector.as_ref().ok_or("not a campaign")?;
         let limits = pass_limits(definition, &self.store.state(name)?, request.test);
         let recorded = recorded_selection(&run);
-        if recorded.is_none() && limits.exhausted() {
+        let capped = limits.exhausted().then_some(SkipReason::Capped);
+        let agent_out = || {
+            let waits = !request.test && !brings_event;
+            let outage = waits.then(|| self.outage_of(definition)).flatten();
+            outage.map(|outage| outage.skip_reason())
+        };
+        let skip = capped.or_else(agent_out).filter(|_| recorded.is_none());
+        if let Some(reason) = skip {
             let skipped = RunEvent::Skipped {
-                reason: SkipReason::Capped,
+                reason,
                 missed: None,
             };
             self.store.writer(name)?.append(&request.run_id, &skipped)?;

@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use wtm_base::agent_session::BlockKind;
 use wtm_base::test_support::write_executable;
 
 use super::*;
@@ -499,6 +500,7 @@ fn a_session_refused_for_lack_of_sign_in_says_how_to_sign_in() {
             message: format!("Authentication required. {SIGN_IN}")
         }]
     );
+    assert_eq!(refused.blocked, Some(BlockKind::SignedOut));
     assert!(refused.events.iter().any(|event| matches!(
         event,
         ChatEvent::Controls { controls } if controls.sign_in

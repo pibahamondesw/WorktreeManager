@@ -253,6 +253,12 @@ describe("activeTime", () => {
     expect(activeTime(STEPS, item("a", { status: "active", steps }), 40_000)).toBe(91_000);
     expect(activeTime(STEPS, item("a", { status: "blocked", steps }), 40_000)).toBe(61_000);
     expect(activeTime(STEPS, item("a", { steps: [attempt("implement")] }), 0)).toBe(0);
+    const held = attempt("implement", {
+      status: "waiting",
+      elapsed_ms: 1_000,
+      opened_at_ms: 10_000,
+    });
+    expect(activeTime(STEPS, item("a", { status: "active", steps: [held] }), 40_000)).toBe(1_000);
   });
 });
 

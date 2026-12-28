@@ -16,6 +16,7 @@ use super::model::*;
 use super::sent_images;
 use super::shell;
 use crate::agents::permission::PendingDefault;
+use wtm_base::agent_session::BlockKind;
 
 const UNSUPPORTED: i64 = -32601;
 const REVIEW_UNSUPPORTED: &str = "This Codex version doesn't support /review; update codex-cli";
@@ -699,6 +700,7 @@ impl CodexProvider {
             },
             Call::Account => {
                 if result["account"].is_null() && result["requiresOpenaiAuth"] == true {
+                    out.blocked = Some(BlockKind::SignedOut);
                     fail(
                         out,
                         "Codex is not signed in. Run `codex login` in a terminal, then restart the chat."
@@ -1019,6 +1021,7 @@ impl CodexProvider {
                 self.busy = false;
                 self.retrying = false;
                 let error = &params["turn"]["error"];
+                out.blocked = refusal(error);
                 if let Some(message) = error["message"].as_str() {
                     let item = self
                         .error_item(message)
@@ -1793,6 +1796,22 @@ pub(crate) fn window_label(minutes: Option<u64>) -> String {
     }
 }
 
+/// Why Codex's service refused the turn. Its error names the kind, alone or with details.
+fn refusal(error: &Value) -> Option<BlockKind> {
+    let info = &error["codexErrorInfo"];
+    let details = info.as_object().and_then(|info| info.keys().next());
+    match info.as_str().or(details.map(String::as_str))? {
+        "unauthorized" => Some(BlockKind::SignedOut),
+        "usageLimitExceeded"
+        | "rateLimitExceeded"
+        | "apiKeySpendLimitExceeded"
+        | "projectSpendLimitExceeded"
+        | "organizationSpendLimitExceeded"
+        | "gatewaySpendLimitExceeded" => Some(BlockKind::UsageLimit),
+        _ => None,
+    }
+}
+
 fn fail(out: &mut ProviderOutput, message: String) {
     out.status(ChatStatus::Failed { message });
 }
@@ -2391,6 +2410,7 @@ mod tests {
         );
         assert!(out.writes.is_empty());
         assert!(matches!(snapshot.status, ChatStatus::Failed { .. }));
+        assert_eq!(out.blocked, Some(BlockKind::SignedOut));
     }
 
     #[test]
@@ -4001,6 +4021,26 @@ mod tests {
             .map(|w| (w.label.as_str(), w.used_percent))
             .collect();
         assert_eq!(windows, [("5-hour limit", 30.0), ("Weekly limit", 44.0)]);
+    }
+
+    #[test]
+    fn a_turn_tells_whether_the_service_refused_it() {
+        let blocked = |info: Value| {
+            let (mut provider, mut snapshot) = resumed();
+            let completed = json!({ "method": "turn/completed", "params": { "threadId": "th1", "turn": {
+                "id": "t1", "status": "failed", "error": { "message": "Refused", "codexErrorInfo": info },
+            } } });
+            feed(&mut provider, &mut snapshot, completed).blocked
+        };
+        let limited = Some(BlockKind::UsageLimit);
+        assert_eq!(blocked(json!("organizationSpendLimitExceeded")), limited);
+        assert_eq!(
+            blocked(json!({ "usageLimitExceeded": { "resetsAt": 1 } })),
+            limited
+        );
+        assert_eq!(blocked(json!("unauthorized")), Some(BlockKind::SignedOut));
+        assert_eq!(blocked(json!("serverOverloaded")), None);
+        assert_eq!(blocked(Value::Null), None);
     }
 
     #[test]

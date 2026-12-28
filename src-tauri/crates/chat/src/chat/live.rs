@@ -100,6 +100,7 @@ impl LiveSink {
             background_agents: snapshot.background_agents,
             background_work: snapshot.background_work,
             interrupted: snapshot.interrupted,
+            blocked: snapshot.blocked,
         }
     }
 

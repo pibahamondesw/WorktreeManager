@@ -17,6 +17,7 @@ use super::preferences::ModelSelection;
 use super::sent_images;
 use super::shell;
 use crate::agents::permission::PendingDefault;
+use wtm_base::agent_session::BlockKind;
 
 const ASK_USER_TOOL: &str = "AskUserQuestion";
 const TODO_TOOL: &str = "TodoWrite";
@@ -68,6 +69,8 @@ pub struct ClaudeProvider {
     last_event_usage_request: Option<Instant>,
     /// When the usage limit that refused the turn in progress renews, in unix seconds.
     limit_resets_at: Option<i64>,
+    /// Why Claude's service refused the turn in progress.
+    blocked: Option<BlockKind>,
     /// Background subagents still run, per the last `background_tasks_changed`.
     background_agents: bool,
     /// Other background work, such as commands, still runs, per the last `background_tasks_changed`.
@@ -198,6 +201,7 @@ impl ClaudeProvider {
             usage_in_flight: false,
             last_event_usage_request: None,
             limit_resets_at: None,
+            blocked: None,
             background_agents: false,
             background_work: false,
             agent_calls: HashMap::new(),
@@ -894,6 +898,7 @@ impl ChatProvider for ClaudeProvider {
             Some("assistant") => {
                 let parent = message["parent_tool_use_id"].as_str();
                 if parent.is_none() {
+                    self.blocked = refusal(&message["error"]);
                     self.track_todos(&message["message"], out);
                 }
                 let run = parent.filter(|id| is_agent_run(&snapshot.items, id));
@@ -977,6 +982,8 @@ impl ChatProvider for ClaudeProvider {
                 let interrupted = interrupted_result(&message);
                 out.completes_turn = true;
                 out.interrupted = interrupted;
+                let refused = self.blocked.take();
+                out.blocked = refused.filter(|_| message["is_error"] == true && !interrupted);
                 out.denials.extend(permission_denials(&message));
                 out.background_agents = Some(self.background_agents);
                 out.background_work = Some(self.background_work);
@@ -1441,6 +1448,15 @@ fn api_retry(message: &Value) -> ApiRetry {
 }
 
 /// When the usage limit that refused a request renews, from the `rate_limit_info` reporting it.
+/// Why Claude Code's service refused the turn, from the `error` of the message it ends with.
+fn refusal(error: &Value) -> Option<BlockKind> {
+    match error.as_str()? {
+        "authentication_failed" | "oauth_org_not_allowed" => Some(BlockKind::SignedOut),
+        "rate_limit" | "billing_error" => Some(BlockKind::UsageLimit),
+        _ => None,
+    }
+}
+
 fn rejected_until(info: &Value) -> Option<i64> {
     match info["status"].as_str() {
         Some("rejected") => info["resetsAt"].as_i64(),
@@ -4033,6 +4049,26 @@ mod tests {
         });
         feed(&mut provider, &mut snapshot, reported);
         assert_eq!(resets_at(&snapshot), Some(1_790_900_000));
+    }
+
+    #[test]
+    fn a_turn_tells_whether_the_service_refused_it() {
+        let blocked = |error: Value, is_error: bool| {
+            let (mut provider, mut snapshot) = started();
+            let said = json!({ "type": "assistant", "error": error, "message": { "id": "m1", "content": [] } });
+            feed(&mut provider, &mut snapshot, said);
+            let ended = json!({ "type": "result", "is_error": is_error, "result": "Stopped" });
+            feed(&mut provider, &mut snapshot, ended).blocked
+        };
+        let signed_out = Some(BlockKind::SignedOut);
+        assert_eq!(blocked(json!("authentication_failed"), true), signed_out);
+        assert_eq!(
+            blocked(json!("billing_error"), true),
+            Some(BlockKind::UsageLimit)
+        );
+        assert_eq!(blocked(json!("rate_limit"), false), None);
+        assert_eq!(blocked(json!("server_error"), true), None);
+        assert_eq!(blocked(Value::Null, true), None);
     }
 
     #[test]

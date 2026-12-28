@@ -13,6 +13,7 @@ mod defined;
 mod leases;
 mod live_turns;
 mod missing_task;
+mod outages;
 mod prompt;
 mod result;
 mod resume;
@@ -39,6 +40,7 @@ use super::definition::{
     Step, StepKind, StepTask, Target, TaskMode,
 };
 use super::instants::rfc3339;
+use super::outages::MAX_CAUSE_CHARS;
 use super::outputs::attempt_result;
 use super::pipeline::{
     drive, Execution, ItemMachine, Pipeline, RunLog, StepExecutor, StepReport, StepRequest,
@@ -66,7 +68,7 @@ use prompt::{Briefing, PriorStep, PromptInput};
 use takeover::Takeovers;
 pub use takeover::HUMAN_TAKEOVER;
 pub(super) use waits::is_waiting_routine;
-use wtm_base::agent_session::{truncate_to, AutomationItem, SettledRequest, TurnEnd};
+use wtm_base::agent_session::{truncate_to, AgentBlock, AutomationItem, SettledRequest, TurnEnd};
 use wtm_base::agents::permission::{Grant, UnattendedMode};
 
 const ROUTINE_ITEM: &str = "routine";
@@ -238,6 +240,8 @@ pub struct RoutineExecutor {
     watchers: Watchers,
     live_turns: LiveTurns,
     takeovers: Takeovers,
+    /// Agents out of service being checked now.
+    checking: Arc<Mutex<HashSet<String>>>,
     /// Automations whose freed slot a selection pass in flight held back.
     refills_pending: Arc<Mutex<HashSet<String>>>,
 }
@@ -278,6 +282,7 @@ impl Executor for RoutineExecutor {
     }
 
     fn wake_waiting(&self) {
+        self.check_outages();
         self.wake_ready();
         self.refill_pending();
     }
@@ -340,6 +345,7 @@ impl RoutineExecutor {
             adoption: Arc::default(),
             watchers: watchers::registry(Arc::new(CliWatchForge::default())),
             takeovers: Takeovers::default(),
+            checking: Arc::default(),
             refills_pending: Arc::default(),
         }
     }
@@ -421,7 +427,7 @@ impl RoutineExecutor {
             return self.finish(request, Ending::Failed(FailureReason::DefinitionChanged));
         };
         self.keep(&definition);
-        if agent_ids(&definition).any(|agent| !self.sessions.available(agent)) {
+        if agents(&definition).any(|agent| !self.sessions.available(&agent.id)) {
             return self.finish(request, Ending::Failed(FailureReason::AgentUnavailable));
         }
         if definition.selector.is_some() {
@@ -472,7 +478,7 @@ impl RoutineExecutor {
             missing_task: None,
             item: &item,
             history: &[],
-            deadline: run_deadline(&definition, request),
+            deadline: run_deadline(&definition, request, 0),
         };
         self.finish_routine(&drive)
     }
@@ -514,7 +520,7 @@ impl RoutineExecutor {
 
     /// The definition the run drives its items with: the file when it still has the hash the run
     /// pins, which a request for it from before it adopted another may not, else the text kept for
-    /// a run an item of which was retried.
+    /// a run an item of which was retried or waits for an agent out of service.
     fn pinned(&self, request: &RunRequest, run: &RunState) -> Option<AutomationDefinition> {
         let name = &request.automation;
         let hash = run.pinned_hash().unwrap_or(&request.definition_hash);
@@ -522,7 +528,9 @@ impl RoutineExecutor {
         if let Some(definition) = current.filter(|definition| definition.hash == hash) {
             return Some(definition);
         }
-        run.retried_hash.as_ref()?;
+        if run.retried_hash.is_none() && !run.waits_for_agent() {
+            return None;
+        }
         let text = self.store.kept_definition(name, hash).ok()??;
         self.definitions
             .kept(name, &text)
@@ -935,6 +943,11 @@ impl<'a> ItemSteps<'a> {
             self.deadline_passed = true;
             return Execution::Parked;
         };
+        if let StepKind::Agent(step) = &request.step.kind {
+            if let Some(execution) = self.held_back(request, step) {
+                return execution;
+            }
+        }
         if request.step.capacity == Capacity::Release {
             self.commands.context().leases().release_active();
         }
@@ -943,12 +956,12 @@ impl<'a> ItemSteps<'a> {
             kind => match self.commands.context().hold_leases(request) {
                 Err(error) => Execution::Finished(failed(ProcessEnd::Crashed, error)),
                 Ok(leases) => match kind {
-                    StepKind::Agent(step) => Execution::Finished(self.agent_turn(
-                        request,
-                        step,
-                        remaining,
-                        leases.env.clone(),
-                    )),
+                    StepKind::Agent(step) => self
+                        .agent_turn(request, step, remaining, leases.env.clone())
+                        .map_or_else(
+                            |block| self.refused(request, step, block),
+                            Execution::Finished,
+                        ),
                     StepKind::Publish(effects) => self.publish(request, effects, &leases.env),
                     StepKind::Call(call) => self.call(request, call),
                     _ => self.wait(request),
@@ -963,7 +976,7 @@ impl<'a> ItemSteps<'a> {
         step: &AgentStep,
         remaining: Duration,
         env: Vec<(String, String)>,
-    ) -> StepReport {
+    ) -> Result<StepReport, AgentBlock> {
         let timeout = request
             .step
             .timeout_secs
@@ -976,15 +989,20 @@ impl<'a> ItemSteps<'a> {
             .transpose()
         {
             Ok(schema) => schema,
-            Err(error) => return failed(ProcessEnd::Crashed, format!("result_schema: {error}")),
+            Err(error) => {
+                return Ok(failed(
+                    ProcessEnd::Crashed,
+                    format!("result_schema: {error}"),
+                ))
+            }
         };
         let outputs = self.commands.context().outputs();
         if let Some(missing) = prompt::missing_output(step.prompt.as_deref(), outputs) {
-            return failed(ProcessEnd::Crashed, missing);
+            return Ok(failed(ProcessEnd::Crashed, missing));
         }
         let decisions = match self.log.store.state(&self.request.automation) {
             Ok(state) => state.decisions,
-            Err(error) => return failed(ProcessEnd::Crashed, format!("decisions: {error}")),
+            Err(error) => return Ok(failed(ProcessEnd::Crashed, format!("decisions: {error}"))),
         };
         let workplace = self.workplace(request.step);
         let grants = if workplace.is_scratch() {
@@ -1011,7 +1029,12 @@ impl<'a> ItemSteps<'a> {
         };
         let session_id = match self.session_for(request, step, &workplace, launch) {
             Ok(session_id) => session_id,
-            Err(error) => return failed(ProcessEnd::Crashed, format!("session_start: {error}")),
+            Err(error) => {
+                return Ok(failed(
+                    ProcessEnd::Crashed,
+                    format!("session_start: {error}"),
+                ))
+            }
         };
         let conversation = self.record_session(request, &session_id);
         let handback_note = self.handback_note.take();
@@ -1051,9 +1074,12 @@ impl<'a> ItemSteps<'a> {
         self.record_settled_requests(request, &session_id, step.agent.permission.mode);
         if end == TurnEnd::TimedOut && timeout == remaining {
             self.deadline_passed = true;
-            return failed(ProcessEnd::TimedOut, "deadline");
+            return Ok(failed(ProcessEnd::TimedOut, "deadline"));
         }
-        self.turn_report(request, end, step)
+        match end {
+            TurnEnd::Blocked(block) => Err(block),
+            end => Ok(self.turn_report(request, end, step)),
+        }
     }
 
     fn command(&mut self, request: &StepRequest) -> Execution {
@@ -1278,11 +1304,7 @@ impl<'a> ItemSteps<'a> {
 
     /// How the process ended is kept apart from what the turn produced.
     fn turn_report(&mut self, request: &StepRequest, end: TurnEnd, step: &AgentStep) -> StepReport {
-        let TurnEnd::Completed {
-            reply,
-            error: false,
-        } = end
-        else {
+        let TurnEnd::Completed { reply, error: None } = end else {
             return ended_report(end);
         };
         let recorded = |result| RunEvent::StepOutput {
@@ -1437,8 +1459,14 @@ fn ended_report(end: TurnEnd) -> StepReport {
             }
         }
         TurnEnd::TimedOut => failed(ProcessEnd::TimedOut, "timeout"),
-        TurnEnd::Completed { .. } => failed(ProcessEnd::TurnCompleted, "agent_error"),
+        TurnEnd::Completed { error, .. } => agent_error(error.unwrap_or_default()),
+        TurnEnd::Blocked(block) => agent_error(block.message),
     }
+}
+
+fn agent_error(message: String) -> StepReport {
+    let message = truncate_to(&message, MAX_CAUSE_CHARS);
+    failed(ProcessEnd::TurnCompleted, format!("agent_error: {message}"))
 }
 
 /// The item's title, or its id without one, followed by the step of a fresh session.
@@ -1486,16 +1514,16 @@ fn agent_steps(definition: &AutomationDefinition) -> impl Iterator<Item = &Agent
 }
 
 /// The agents of the steps and of `selector.agent`.
-fn agent_ids(definition: &AutomationDefinition) -> impl Iterator<Item = &str> {
+fn agents(definition: &AutomationDefinition) -> impl Iterator<Item = &AgentSettings> {
     let selector = definition
         .selector
         .as_ref()
         .and_then(|selector| match &selector.source {
-            ItemSource::Agent(source) => Some(source.agent.id.as_str()),
+            ItemSource::Agent(source) => Some(&source.agent),
             _ => None,
         });
     agent_steps(definition)
-        .map(|step| step.agent.id.as_str())
+        .map(|step| &step.agent)
         .chain(selector)
 }
 
@@ -1509,10 +1537,12 @@ fn granted(authorization: &Authorization) -> Vec<Grant> {
         .collect()
 }
 
-/// The run's deadline counts from when it fired.
-fn run_deadline(definition: &AutomationDefinition, request: &RunRequest) -> Instant {
-    let deadline =
-        request.fired_at + SignedDuration::from_secs(definition.budgets.run_deadline_secs as i64);
+/// The run's deadline counts from when it fired, but for the time it waited for an agent out of
+/// service.
+fn run_deadline(definition: &AutomationDefinition, request: &RunRequest, held_ms: u64) -> Instant {
+    let deadline = request.fired_at
+        + SignedDuration::from_secs(definition.budgets.run_deadline_secs as i64)
+        + SignedDuration::from_millis(held_ms as i64);
     let now = Timestamp::now();
     let remaining: Duration = deadline.duration_since(now).try_into().unwrap_or_default();
     Instant::now() + remaining

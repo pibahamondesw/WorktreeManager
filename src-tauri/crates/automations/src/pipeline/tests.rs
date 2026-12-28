@@ -343,6 +343,7 @@ fn name(value: &impl serde::Serialize) -> String {
 #[test]
 fn only_finished_or_skipped_attempts_have_a_report() {
     assert!(Execution::Parked.report().is_none());
+    assert!(Execution::HeldBack("out".into()).report().is_none());
     let skipped = Execution::Skipped(report(StepOutcome::Success));
     assert_eq!(skipped.report().unwrap().outcome, StepOutcome::Success);
 }
@@ -824,6 +825,33 @@ fn active_time_excludes_waits_and_blocks_before_the_next_step() {
         harness.moves().last().unwrap(),
         "blocked:review (budget:active_time)"
     );
+}
+
+#[test]
+fn an_attempt_held_back_keeps_its_number_and_only_its_own_time_counts() {
+    let mut harness = Harness::new(vec![agent("implement", None)]).script(
+        "implement",
+        vec![
+            (20_000, Execution::HeldBack("agent_signed_out".into())),
+            finished(5_000, report(StepOutcome::Success)),
+        ],
+    );
+    harness.budgets.active_time_secs = 60;
+
+    assert_eq!(harness.drive(), ItemStatus::Active);
+    let item = harness.item();
+    assert!(!item.waits_for_agent());
+    let attempt = &item.steps[0];
+    assert_eq!(attempt.status, StepStatus::Waiting);
+    assert_eq!(attempt.cause.as_deref(), Some("agent_signed_out"));
+
+    harness.executor.clock.set(36_000_000);
+    assert_eq!(harness.drive(), ItemStatus::Completed);
+    assert_eq!(
+        harness.executor.active_time_left,
+        [Duration::from_secs(60), Duration::from_secs(40)]
+    );
+    assert_eq!(harness.item().steps.len(), 1);
 }
 
 #[test]

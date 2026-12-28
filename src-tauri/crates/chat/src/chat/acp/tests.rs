@@ -2170,3 +2170,34 @@ fn a_replayed_prompt_leaves_out_its_schema_instructions() {
     let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
     assert_eq!(texts, ["review"]);
 }
+
+#[test]
+fn a_turn_tells_whether_the_provider_refused_it() {
+    let blocked = |error: Value| {
+        let (mut provider, mut snapshot) = ready();
+        send(&mut provider, &mut snapshot, "review");
+        let refused = json!({ "jsonrpc": "2.0", "id": 3, "error": error });
+        feed(&mut provider, &mut snapshot, refused).blocked
+    };
+    let internal = |message: &str| {
+        json!({
+            "code": -32603,
+            "message": format!("Internal error: {message}"),
+            "data": { "service": "session", "errorName": "APIError" },
+        })
+    };
+    let (signed_out, limited) = (Some(BlockKind::SignedOut), Some(BlockKind::UsageLimit));
+    let unauthenticated = json!({ "code": AUTH_REQUIRED, "message": "Sign in first" });
+    assert_eq!(blocked(unauthenticated), signed_out);
+    assert_eq!(blocked(internal("Invalid API key")), signed_out);
+    assert_eq!(blocked(internal("Insufficient credits")), limited);
+    assert_eq!(
+        blocked(json!({
+            "code": -32603,
+            "message": "Internal error",
+            "data": "You've reached your free usage limit for now",
+        })),
+        limited
+    );
+    assert_eq!(blocked(internal("Model not found")), None);
+}

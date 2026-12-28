@@ -319,6 +319,9 @@ impl Shared {
     }
 
     fn commit(&mut self, mut out: ProviderOutput, conversation: &dyn Fn(String), notify: &Notify) {
+        if out.completes_turn || out.blocked.is_some() {
+            self.snapshot.blocked = out.blocked;
+        }
         if out.completes_turn {
             self.idle_since = Some(SystemTime::now());
             self.snapshot.interrupted = out.interrupted;
@@ -342,6 +345,7 @@ impl Shared {
             self.idle_since = None;
             self.idle_compacting = out.idle_compaction;
             self.snapshot.interrupted = false;
+            self.snapshot.blocked = None;
             self.snapshot.status = ChatStatus::Busy;
             self.notify_change(before, notify);
             self.turns.start_turn();

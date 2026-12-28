@@ -1,5 +1,6 @@
 import { AgentId } from "../types";
 import {
+  AgentOutage,
   ApprovalDefault,
   AutomationEntry,
   AutomationItem,
@@ -24,7 +25,8 @@ export type InboxKind =
   | "question"
   | "permission"
   | "approval"
-  | "taken_over";
+  | "taken_over"
+  | "agent_out";
 
 /** Where an entry leads: an agent conversation in the run's task. */
 export interface ConversationTarget {
@@ -107,8 +109,11 @@ const reportPolicy = (entry: AutomationEntry) => entry.definition?.report ?? DEF
  * Everything that needs the human, newest first. An entry is keyed so a repeat (a question asked
  * again by a later run or attempt) keeps the first one and its read and archived state.
  */
-export function inboxEntries(automations: AutomationRuns[]): InboxEntry[] {
-  const byKey = new Map<string, InboxEntry>();
+export function inboxEntries(
+  automations: AutomationRuns[],
+  outages: AgentOutage[] = []
+): InboxEntry[] {
+  const byKey = new Map(outages.map(outageEntry).map((entry) => [entry.key, entry]));
   for (const { entry, runs } of automations) {
     const policy = reportPolicy(entry);
     const oldestFirst = [...runs].sort((a, b) => (a.id < b.id ? -1 : 1));
@@ -124,6 +129,31 @@ export function inboxEntries(automations: AutomationRuns[]): InboxEntry[] {
     }
   }
   return [...byKey.values()].sort((a, b) => b.at - a.at);
+}
+
+/** One entry per agent out of service, however many runs wait for it, until it is back. */
+function outageEntry(outage: AgentOutage): InboxEntry {
+  const { agent, agent_label: label, automations, message } = outage;
+  const signedOut = outage.kind === "signed_out";
+  const at = (ms: number) => new Date(ms).toLocaleString();
+  const remedy = signedOut
+    ? "Sign in again"
+    : outage.renews_at_ms
+      ? `Its limit renews ${at(outage.renews_at_ms)}`
+      : `Checked again ${at(outage.next_check_ms)}`;
+  return {
+    key: `agent_out:${agent}:${outage.since_ms}`,
+    automation: automations[0],
+    runId: outage.run_id,
+    kind: "agent_out",
+    title: signedOut ? `${label} is signed out` : `${label} reached its usage limit`,
+    detail: clip(`${remedy}; held back until then: ${automations.join(", ")} · ${message}`),
+    at: outage.since_ms,
+    test: false,
+    target: null,
+    autoArchived: false,
+    notify: true,
+  };
 }
 
 function runEntries(entry: AutomationEntry, run: AutomationRun, policy: ReportPolicy) {

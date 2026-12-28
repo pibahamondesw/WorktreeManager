@@ -3,7 +3,8 @@ use std::time::Duration;
 use super::campaign::{by_branch, item};
 use super::*;
 use crate::selector::agent::result_schema;
-use crate::store::events::{SELECTION_ITEM, SELECTOR_STEP};
+use crate::store::events::{SkipReason, SELECTION_ITEM, SELECTOR_STEP};
+use wtm_base::agent_session::BlockKind;
 
 const AGENT_CAMPAIGN: &str = "target: { workspace: Acme, repos: [rails], task: per-item }\nagent: { id: claude }\nselector:\n  agent: { skill: triage, prompt: Pick the next issues. }\n";
 
@@ -109,8 +110,8 @@ fn a_failing_selector_agent_fails_the_pass_with_its_cause() {
         ),
         (
             TurnEnd::Completed {
-                reply: Some(" overloaded \n".into()),
-                error: true,
+                reply: None,
+                error: Some(" overloaded \n".into()),
             },
             "selector agent failed: overloaded",
         ),
@@ -194,4 +195,34 @@ fn requests_the_selector_agent_made_are_the_pass_s() {
         (SELECTION_ITEM, SELECTOR_STEP, 0)
     );
     assert_eq!(request.session_id.as_deref(), Some("s1"));
+}
+
+#[test]
+fn a_pass_whose_agent_is_out_of_service_is_skipped_without_counting_a_failure() {
+    let signed_out = TurnEnd::Blocked(AgentBlock {
+        kind: BlockKind::SignedOut,
+        message: "Not logged in".into(),
+        renews_at: None,
+    });
+    let harness = agent_campaign("", FakeSessions::ending([signed_out]));
+    harness.save(enabled_with_failures(2));
+
+    let run = harness.run();
+
+    assert_eq!(run.status, RunStatus::Skipped);
+    assert_eq!(run.skip_reason, Some(SkipReason::AuthMissing));
+    assert_eq!(harness.automation().consecutive_failures, 2);
+    let outage = harness
+        .scratch
+        .store()
+        .outage(&super::outages::claude())
+        .unwrap();
+    assert_eq!(
+        (outage.message.as_str(), outage.run_id),
+        ("Not logged in", run.id)
+    );
+
+    let event = harness.run_with(false, Some(&json!({ "pr": 1 })));
+    assert_eq!(event.skip_reason, Some(SkipReason::AuthMissing));
+    assert_eq!(harness.sessions.turns.lock().unwrap().len(), 1);
 }

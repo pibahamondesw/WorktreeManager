@@ -3,7 +3,12 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { AutomationRun, AutomationSummary, listAutomationRuns } from "../services/automations";
+import {
+  AutomationRun,
+  AutomationSummary,
+  listAgentOutages,
+  listAutomationRuns,
+} from "../services/automations";
 import { loadAutomationInbox, persist } from "../services/store";
 import { useAutomationInbox } from "./useAutomationInbox";
 
@@ -12,6 +17,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(() =
 vi.mock("../services/automations", async (original) => ({
   ...(await original<typeof import("../services/automations")>()),
   listAutomationRuns: vi.fn(),
+  listAgentOutages: vi.fn(),
 }));
 vi.mock("../services/store", () => ({
   loadAutomationInbox: vi.fn(),
@@ -47,6 +53,7 @@ beforeEach(() => {
   vi.mocked(invoke).mockClear();
   vi.mocked(persist).mockClear();
   vi.mocked(listen).mockClear();
+  vi.mocked(listAgentOutages).mockResolvedValue([]);
   vi.mocked(loadAutomationInbox).mockResolvedValue({ read: ["run:demo:1"], archived: [] });
 });
 
@@ -132,4 +139,38 @@ it("starts with no marks when they cannot be read", async () => {
   vi.mocked(loadAutomationInbox).mockRejectedValue(new Error("store"));
   const { result } = renderInbox([failed("1")]);
   await waitFor(() => expect(result.current.unread).toBe(1));
+});
+
+it("notifies once that an agent is out of service and drops the entry when it is back", async () => {
+  const outage = {
+    agent: "claude",
+    agent_label: "Claude Code",
+    kind: "signed_out" as const,
+    message: "Please run /login",
+    since_ms: 5,
+    renews_at_ms: null,
+    next_check_ms: 6,
+    automations: ["demo"],
+    run_id: "9",
+  };
+  const { result, rerender } = renderInbox([]);
+  await waitFor(() => expect(result.current.bridge).toBeDefined());
+
+  vi.mocked(listAgentOutages).mockResolvedValue([outage]);
+  rerender({ automations: [summary("demo")] });
+  await waitFor(() => expect(result.current.unread).toBe(1));
+  vi.mocked(listAgentOutages).mockResolvedValue([{ ...outage, automations: ["demo", "other"] }]);
+  rerender({ automations: [summary("demo")] });
+  await waitFor(() => expect(result.current.items[0].detail).toContain("demo, other"));
+  expect(notifications()).toHaveLength(1);
+
+  vi.mocked(listAgentOutages).mockResolvedValue([]);
+  rerender({ automations: [summary("demo")] });
+  await waitFor(() => expect(result.current.items).toEqual([]));
+});
+
+it("shows the runs when the outages cannot be read", async () => {
+  vi.mocked(listAgentOutages).mockRejectedValue("unreadable");
+  const { result } = renderInbox([failed("2")]);
+  await waitFor(() => expect(result.current.items).toHaveLength(1));
 });

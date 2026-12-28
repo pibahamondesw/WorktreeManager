@@ -13,6 +13,7 @@ use super::super::store::events::{ItemStatus, LoggedEvent, RunEvent, RunStatus, 
 use super::commands::Item;
 use super::prompt::{Briefing, PriorStep};
 use super::takeover::HUMAN_TAKEOVER;
+use super::waits::now_ms;
 use super::{
     per_run_branch, run_deadline, ItemDrive, ItemSteps, ResolvedTask, RoutineExecutor, TaskFailure,
     WriterLog, ROUTINE_ITEM,
@@ -148,7 +149,7 @@ impl RoutineExecutor {
             missing_task: run.task_id.as_deref().filter(|_| task.is_none()),
             item: &item,
             history: &history,
-            deadline: run_deadline(&definition, request),
+            deadline: run_deadline(&definition, request, self.store.held_ms(&run, now_ms())),
         };
         self.finish_routine(&drive)
     }
@@ -159,6 +160,7 @@ impl ItemSteps<'_> {
     /// and the conversations its agent steps held.
     pub(super) fn resume_from(&mut self, history: &[LoggedEvent]) {
         let mut taken_over = None;
+        let mut sent_note = None;
         let mut defined = None;
         let mut definition = self.request.definition_hash.clone();
         for logged in history {
@@ -170,7 +172,7 @@ impl ItemSteps<'_> {
                     conversation_id: Some(conversation),
                     ..
                 } if *item == self.item.id => {
-                    self.handback_note = None;
+                    sent_note = self.handback_note.take().or(sent_note);
                     let worked_item = defined.as_ref().unwrap_or(self.item);
                     let briefing = Briefing::new(self.prior.len(), worked_item, &definition, None);
                     self.held_conversation(step, *attempt, conversation, briefing);
@@ -189,7 +191,12 @@ impl ItemSteps<'_> {
                     defined = Some(Item::from(item_defined));
                 }
                 RunEvent::SessionStarted { item, .. } if *item == self.item.id => {
-                    self.handback_note = None;
+                    sent_note = self.handback_note.take().or(sent_note);
+                }
+                RunEvent::WaitArmed { item, wait, .. }
+                    if *item == self.item.id && wait.agent_out.is_some() =>
+                {
+                    self.handback_note = sent_note.take().or(self.handback_note.take());
                 }
                 RunEvent::ItemStatus {
                     item,
@@ -241,6 +248,7 @@ impl ItemSteps<'_> {
                     });
                     self.last_outcome = Some(*outcome);
                     self.evidence.clear();
+                    sent_note = None;
                 }
                 _ => {}
             }

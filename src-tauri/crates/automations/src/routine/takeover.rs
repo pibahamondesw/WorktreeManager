@@ -58,16 +58,34 @@ impl Drop for ItemTurn {
 
 impl RoutineExecutor {
     /// Asks the item this process drives to pause at its step and interrupts its agent turn in
-    /// progress; `false` when this process is not driving it.
+    /// progress. One waiting for an agent out of service is driven again to pause there. `false`
+    /// when this process has neither.
     pub(super) fn request_takeover(&self, automation: &str, run_id: &str, item: &str) -> bool {
         let key = (automation.to_string(), run_id.to_string(), item.to_string());
         let driven = self.driven.lock().unwrap();
         if !driven.contains_key(&key) {
-            return false;
+            drop(driven);
+            return self.pause_waiting_for_agent(key);
         }
         if let Some(session_id) = self.takeovers.request(&key) {
             self.sessions.interrupt(&session_id);
         }
+        true
+    }
+
+    fn pause_waiting_for_agent(&self, key: DrivenItem) -> bool {
+        let (automation, run_id, item) = &key;
+        let run = self.store.run(automation, run_id);
+        let waits = run.is_ok_and(|run| {
+            let mut items = run.items.iter();
+            items.any(|state| state.id == *item && state.waits_for_agent())
+        });
+        let parked = waits.then(|| self.parked.lock().unwrap().remove(&key));
+        let Some(request) = parked.flatten() else {
+            return false;
+        };
+        self.takeovers.request(&key);
+        self.drive_items_again(request, vec![key.2]);
         true
     }
 
