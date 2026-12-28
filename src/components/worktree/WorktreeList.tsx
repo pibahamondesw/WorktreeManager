@@ -60,6 +60,7 @@ import {
 import { TaskView } from "../task/TaskView";
 import { TaskEditorContext } from "../chat/markdownPreviewContext";
 import type { SetupControls } from "../task/TaskSetupProgress";
+import { ReviewSetupModal } from "../task/ReviewSetupModal";
 import { OpenedTask, OpenTaskOptions } from "../../hooks/useOpenTask";
 import {
   CreateTaskInput,
@@ -354,6 +355,19 @@ export function WorktreeList({
   const linkTask = shownTasks.find((task) => task.id === linkTaskId && !task.linearIssueId);
   const [snoozeTaskId, setSnoozeTaskId] = useState<string | null>(null);
   const snoozeTask = shownTasks.find((task) => task.id === snoozeTaskId);
+  const [setupReview, setSetupReview] = useState<{ taskId: string; error?: string } | null>(null);
+  const reviewSetup = (taskId: string) => {
+    setSetupReview({ taskId });
+    setupControls
+      ?.restore(taskId)
+      .catch((error) =>
+        setSetupReview((current) =>
+          current?.taskId === taskId
+            ? { taskId, error: error instanceof Error ? error.message : String(error) }
+            : current
+        )
+      );
+  };
   const [showNew, setShowNew] = useState(false);
   const [deleteRequested, setDeleteRequested] = useState(false);
   const [revealNonce, setRevealNonce] = useState(0);
@@ -418,6 +432,7 @@ export function WorktreeList({
     setDeleteRequested(false);
     setLinkTaskId(null);
     setSnoozeTaskId(null);
+    setSetupReview(null);
   }, [dialogDismissals]);
 
   useEffect(() => {
@@ -528,7 +543,7 @@ export function WorktreeList({
     tasks,
     selectedTask,
     showNew,
-    searchOpen: searchOpen || !!linkTask,
+    searchOpen: searchOpen || !!linkTask || !!setupReview,
     setShowNew,
     setSelectedIndex,
     jumpToIndex: (index) => {
@@ -576,6 +591,7 @@ export function WorktreeList({
     onTaskRenamed,
     onPrReady,
     onOpenTask,
+    reviewSetup,
     showToast,
     workspaceId: workspace?.id,
   });
@@ -589,6 +605,7 @@ export function WorktreeList({
       onTaskRenamed,
       onPrReady,
       onOpenTask,
+      reviewSetup,
       showToast,
       workspaceId: workspace?.id,
     };
@@ -627,6 +644,7 @@ export function WorktreeList({
           .catch((error) => latest.current.showToast(String(error)));
       },
       linkIssue: setLinkTaskId,
+      reviewSetup: (id) => latest.current.reviewSetup(id),
       rename: (id, title) => latest.current.onTaskRenamed(id, title),
       markPrReady: hasPrReady ? (id, pr) => latest.current.onPrReady!(id, pr) : undefined,
       toast: (message) => latest.current.showToast(message),
@@ -740,6 +758,7 @@ export function WorktreeList({
                 onRenameError={showToast}
                 onSnooze={(until) => snoozeTaskUntil(openTask, until)}
                 setupControls={setupControls}
+                onReviewSetup={() => reviewSetup(openTask.id)}
                 usageReader={usageReader}
               />
             </TaskEditorContext.Provider>
@@ -869,6 +888,15 @@ export function WorktreeList({
             key={snoozeTask.id}
             onSnooze={(until) => snoozeTaskUntil(snoozeTask, until)}
             onClose={() => setSnoozeTaskId(null)}
+          />
+        )}
+        {setupReview && setupControls && (
+          <ReviewSetupModal
+            key={setupReview.taskId}
+            taskId={setupReview.taskId}
+            controls={setupControls}
+            error={setupReview.error}
+            onClose={() => setSetupReview(null)}
           />
         )}
         {linkTask && (

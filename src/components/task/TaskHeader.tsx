@@ -34,6 +34,8 @@ interface TaskHeaderProps {
   onRename?: (title: string) => Promise<unknown>;
   onRenameError?: (message: string) => void;
   usageReader?: TokenUsageReader;
+  /** Present while a setup of the task waits for review. */
+  onReviewSetup?: () => void;
 }
 
 const statusLabel: Record<SessionStatus["kind"], { text: string; dot: string }> = {
@@ -65,6 +67,7 @@ export function TaskHeader({
   onRename,
   onRenameError,
   usageReader,
+  onReviewSetup,
 }: TaskHeaderProps) {
   const [linkError, setLinkError] = useState<string | null>(null);
   const issueUrl = task.linearIssueIdentifier
@@ -180,6 +183,15 @@ export function TaskHeader({
           </span>
         )}
         <span className="ml-auto flex items-center gap-1.5 text-xs text-text-muted flex-shrink-0 whitespace-nowrap">
+          {onReviewSetup && (
+            <button
+              type="button"
+              onClick={onReviewSetup}
+              className="px-1.5 h-6 rounded-md text-accent hover:bg-bg-hover transition-colors cursor-pointer"
+            >
+              Review setup
+            </button>
+          )}
           {usageReader && (
             <button
               type="button"

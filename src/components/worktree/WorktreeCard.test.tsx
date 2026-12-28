@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   cleanup,
   createEvent,
@@ -28,6 +28,7 @@ import {
   clearTaskSetup,
   initializeTaskSetup,
   getTaskSetup,
+  updateSetupStep,
   updateTaskSetup,
 } from "../../services/taskSetup";
 import { useWorktreeListKeyboardShortcuts } from "../../hooks/useWorktreeListKeyboardShortcuts";
@@ -47,6 +48,7 @@ type CardProps = Omit<ComponentProps<typeof WorktreeCard>, "actions"> & {
   onSnooze?: (until: string | null) => void;
   onPickSnoozeDate?: () => void;
   onToggleAutoShelve?: () => void;
+  onReviewSetup?: (taskId: string) => void;
 };
 
 function Card({
@@ -60,6 +62,7 @@ function Card({
   onSnooze,
   onPickSnoozeDate,
   onToggleAutoShelve,
+  onReviewSetup,
   ...props
 }: CardProps) {
   const actions: TaskCardActions = {
@@ -73,6 +76,7 @@ function Card({
     toggleShelved: onToggleShelved && (() => onToggleShelved()),
     snooze: onSnooze && ((_task, until) => onSnooze(until)),
     pickSnoozeDate: onPickSnoozeDate && (() => onPickSnoozeDate()),
+    reviewSetup: onReviewSetup,
     toggleAutoShelve: onToggleAutoShelve && (() => onToggleAutoShelve()),
   };
   return <WorktreeCard {...props} actions={actions} />;
@@ -760,6 +764,44 @@ describe("WorktreeCard Finished menu entry", () => {
     expect(onToggleShelved).toHaveBeenCalledOnce();
     expect(screen.queryByText(item)).not.toBeInTheDocument();
     expect(onOpen).not.toHaveBeenCalled();
+  });
+});
+
+describe("WorktreeCard waiting setup", () => {
+  const openMenu = (setupWaiting?: string[]) => {
+    const onReviewSetup = vi.fn();
+    render(
+      <Card
+        task={{ ...task, setupWaiting }}
+        workspace={workspace}
+        vault={vault}
+        onDelete={vi.fn()}
+        repoSlugs={{}}
+        onReviewSetup={onReviewSetup}
+      />
+    );
+    fireEvent.click(screen.getByLabelText("More actions"));
+    return onReviewSetup;
+  };
+
+  it("offers to review a waiting setup from the menu and closes it", () => {
+    const onReviewSetup = openMenu(["api"]);
+    fireEvent.click(screen.getByText("Review setup"));
+    expect(onReviewSetup).toHaveBeenCalledExactlyOnceWith("t1");
+    expect(screen.queryByText("Review setup")).not.toBeInTheDocument();
+  });
+
+  it("leaves the action out once the setup runs", () => {
+    onTestFinished(() => clearTaskSetup(task.id));
+    initializeTaskSetup({ ...task, members: [{ repoId: "api", repoName: "API" }] } as Task, []);
+    updateSetupStep(task.id, "api", "script", "running", []);
+    openMenu(["api"]);
+    expect(screen.queryByText("Review setup")).not.toBeInTheDocument();
+  });
+
+  it("leaves the action out when no setup waits", () => {
+    openMenu();
+    expect(screen.queryByText("Review setup")).not.toBeInTheDocument();
   });
 });
 

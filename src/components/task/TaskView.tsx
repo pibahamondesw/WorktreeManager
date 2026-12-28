@@ -8,6 +8,7 @@ import { EmbeddedSurfacePane } from "../editor/EmbeddedSurfacePane";
 import { embeddedSurfaces } from "../editor/embeddedSurfaces";
 import { sessionRegistry } from "../../embedded/sessionTransports";
 import { useShortcutActions } from "../../shortcuts/runtime";
+import { useSetupReviewable } from "../../hooks/useSetupReviewable";
 import { SessionStatus } from "../../hooks/useTerminalSession";
 import { AgentId, GitStatus, IssueLinearInfo, Task, TaskSurface } from "../../types";
 import { TokenUsageReader } from "../../services/tokenUsage";
@@ -29,6 +30,7 @@ interface TaskViewProps {
   onRenameError?: (message: string) => void;
   onSnooze?: (until: string) => Promise<void>;
   setupControls?: SetupControls;
+  onReviewSetup?: () => void;
   usageReader?: TokenUsageReader;
 }
 
@@ -48,8 +50,10 @@ export function TaskView({
   onRenameError,
   onSnooze,
   setupControls,
+  onReviewSetup,
   usageReader,
 }: TaskViewProps) {
+  const setupReviewable = useSetupReviewable(task);
   const [switching, setSwitching] = useState(false);
   const [sessionStatus, setSessionStatus] = useState<SessionStatus>({ kind: "connecting" });
   const [closeError, setCloseError] = useState<string | null>(null);
@@ -120,6 +124,7 @@ export function TaskView({
         onRename={onRename}
         onRenameError={onRenameError}
         usageReader={usageReader}
+        onReviewSetup={setupReviewable ? onReviewSetup : undefined}
         surfaceSwitcher={
           <AgentSurfaceSwitcher
             surface={surface}

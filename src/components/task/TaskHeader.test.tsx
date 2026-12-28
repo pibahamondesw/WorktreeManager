@@ -64,6 +64,25 @@ it.each([
   expect(openUrl).toHaveBeenCalledExactlyOnceWith(url);
 });
 
+it("offers to review the setup only while one waits", () => {
+  renderHeader();
+  expect(screen.queryByRole("button", { name: "Review setup" })).not.toBeInTheDocument();
+  cleanup();
+  const onReviewSetup = vi.fn();
+  render(
+    <TaskHeader
+      task={task}
+      sessionStatus={{ kind: "running" }}
+      sidebarCollapsed={false}
+      onExpandSidebar={vi.fn()}
+      onBack={vi.fn()}
+      onReviewSetup={onReviewSetup}
+    />
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Review setup" }));
+  expect(onReviewSetup).toHaveBeenCalledOnce();
+});
+
 it("handles modified and middle clicks without navigating the webview", () => {
   renderHeader();
   const link = screen.getByRole("link", { name: "WOR-79" });

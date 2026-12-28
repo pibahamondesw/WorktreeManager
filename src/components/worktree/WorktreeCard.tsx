@@ -42,6 +42,7 @@ import { useDeletion } from "../../hooks/useDeletion";
 import { DeleteOutcomeView } from "../ui/DeleteOutcomeView";
 import { Popover } from "../ui/Popover";
 import { tooltip } from "../ui/tooltip";
+import { useSetupReviewable } from "../../hooks/useSetupReviewable";
 import { useChangeCount } from "../../hooks/useChangeCount";
 import { snoozeDateLabel } from "../../services/snooze";
 import { CopyIconButton } from "./CopyIconButton";
@@ -78,6 +79,7 @@ export interface TaskCardActions {
   pickSnoozeDate?: (task: Task) => void;
   toggleAutoShelve?: (task: Task) => void;
   linkIssue?: (taskId: string) => void;
+  reviewSetup?: (taskId: string) => void;
   rename?: (taskId: string, title: string) => Promise<unknown>;
   markPrReady?: (taskId: string, pr: PullRequestInfo) => Promise<void>;
   toast: (message: string) => void;
@@ -146,6 +148,7 @@ export const WorktreeCard = memo(function WorktreeCard({
   const prs = task.linearIssueId ? linearInfo?.prs : [];
   const [confirmDelete, setConfirmDelete] = useState(false);
   const deletion = useDeletion(task.id, (options) => actions.delete(task.id, options));
+  const setupReviewable = useSetupReviewable(task);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -532,6 +535,16 @@ export const WorktreeCard = memo(function WorktreeCard({
                 >
                   {copyPathLabel}
                 </MenuButton>
+                {setupReviewable && actions.reviewSetup && (
+                  <MenuButton
+                    onClick={() => {
+                      setMenuOpen(false);
+                      actions.reviewSetup!(task.id);
+                    }}
+                  >
+                    Review setup
+                  </MenuButton>
+                )}
                 {actions.toggleShelved && (
                   <MenuButton
                     onClick={() => {
