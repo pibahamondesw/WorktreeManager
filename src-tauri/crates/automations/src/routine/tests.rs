@@ -290,7 +290,7 @@ fn settled(tool: &str, allowed: bool) -> SettledRequest {
 fn replied(reply: &str) -> TurnEnd {
     TurnEnd::Completed {
         reply: Some(reply.into()),
-        error: false,
+        error: None,
     }
 }
 
@@ -748,7 +748,7 @@ fn a_session_that_cannot_start_fails_its_step() {
 fn blocked_items_complete_the_run_as_needing_attention() {
     let failing = TurnEnd::Completed {
         reply: None,
-        error: true,
+        error: Some("API Error: overloaded".into()),
     };
     let harness = Harness::routine(
         "steps:\n  - id: main\n    on_fail: block\n    agent: {}\n",
@@ -756,7 +756,10 @@ fn blocked_items_complete_the_run_as_needing_attention() {
     );
     let run = harness.run();
     assert_eq!(run.outcome, Some(RunOutcome::NeedsAttention));
-    assert_eq!(run.items[0].steps[0].cause.as_deref(), Some("agent_error"));
+    assert_eq!(
+        run.items[0].steps[0].cause.as_deref(),
+        Some("agent_error: API Error: overloaded")
+    );
 }
 
 fn verdict_reply(verdict: &str, findings: Value) -> TurnEnd {
@@ -1525,6 +1528,7 @@ mod decisions;
 mod defined_item;
 mod missing_task;
 mod operator;
+mod outages;
 mod outputs;
 mod resume;
 mod selector_agent;

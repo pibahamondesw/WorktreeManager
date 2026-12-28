@@ -49,6 +49,9 @@ pub enum Execution {
     Parked,
     /// An earlier result still holds, such as a bound receipt whose fingerprint matches.
     Skipped(StepReport),
+    /// The step's agent is out of service, with this cause: the attempt waits for it, keeping its
+    /// number, and runs again the next time the item is driven.
+    HeldBack(String),
     /// The owner took the item over: the attempt is canceled and the item pauses at its step
     /// with this cause.
     Paused(String),
@@ -59,7 +62,7 @@ impl Execution {
     pub fn report(&self) -> Option<&StepReport> {
         match self {
             Self::Finished(report) | Self::Skipped(report) => Some(report),
-            Self::Parked | Self::Paused(_) => None,
+            Self::Parked | Self::HeldBack(_) | Self::Paused(_) => None,
         }
     }
 }
@@ -180,7 +183,12 @@ impl<'a> ItemMachine<'a> {
                     StepStatus::Pending | StepStatus::Running | StepStatus::Waiting
                 ) {
                     self.current = Some(Attempt::Open(*attempt));
-                    self.open_since_ms = Some(logged.at_ms);
+                    let since_ms = self.open_since_ms.replace(logged.at_ms);
+                    if *status == StepStatus::Waiting && !self.waits_durably(step) {
+                        self.open_since_ms = None;
+                        let ran_ms = since_ms.map_or(0, |since| logged.at_ms.saturating_sub(since));
+                        self.charge(step, None, ran_ms);
+                    }
                     return;
                 }
                 let elapsed_ms = logged
@@ -228,6 +236,11 @@ impl<'a> ItemMachine<'a> {
         let logged = log.append(event)?;
         self.apply(&logged);
         Ok(())
+    }
+
+    fn waits_durably(&self, step_id: &str) -> bool {
+        let mut steps = self.pipeline.steps.iter();
+        steps.any(|step| step.id == step_id && rests(&step.kind))
     }
 
     fn charge(&mut self, step_id: &str, head: Option<&str>, elapsed_ms: u64) {
@@ -492,6 +505,10 @@ pub fn drive(
                         step_event(&request, StepStatus::Skipped, Some(report))
                     }
                     Execution::Parked => return Ok(machine.status),
+                    Execution::HeldBack(cause) => {
+                        machine.record(log, held_event(&request, cause))?;
+                        return Ok(machine.status);
+                    }
                     Execution::Paused(cause) => {
                         machine.record(log, canceled_event(&request, cause.clone()))?;
                         machine.paused(cause)
@@ -512,13 +529,31 @@ fn start_event(request: &StepRequest) -> RunEvent {
     step_event(request, status, None)
 }
 
+fn held_event(request: &StepRequest, cause: String) -> RunEvent {
+    caused_event(request, StepStatus::Waiting, None, cause)
+}
+
 fn canceled_event(request: &StepRequest, cause: String) -> RunEvent {
+    caused_event(
+        request,
+        StepStatus::Canceled,
+        Some(ProcessEnd::Killed),
+        cause,
+    )
+}
+
+fn caused_event(
+    request: &StepRequest,
+    status: StepStatus,
+    process_end: Option<ProcessEnd>,
+    cause: String,
+) -> RunEvent {
     RunEvent::StepStatus {
         item: request.item.to_string(),
         step: request.step.id.clone(),
         attempt: request.attempt,
-        status: StepStatus::Canceled,
-        process_end: Some(ProcessEnd::Killed),
+        status,
+        process_end,
         exit_code: None,
         outcome: None,
         stage: request.stage.map(str::to_string),

@@ -8,17 +8,35 @@ use serde_json::Value;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TurnEnd {
     /// The agent finished its turn; `reply` is its last top-level message. A turn someone stopped
-    /// counts as an `error`; one a steer cut is not finished, since the steer continues it.
+    /// ends with an `error`; one a steer cut is not finished, since the steer continues it.
     Completed {
         reply: Option<String>,
-        error: bool,
+        error: Option<String>,
     },
+    /// The agent's service refused to work, which no other turn of the agent escapes.
+    Blocked(AgentBlock),
     /// The session ended before finishing the turn.
     Ended {
         code: Option<i32>,
         message: Option<String>,
     },
     TimedOut,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockKind {
+    SignedOut,
+    UsageLimit,
+}
+
+/// Why an agent cannot take any turn until its owner signs in or its limit renews.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentBlock {
+    pub kind: BlockKind,
+    pub message: String,
+    /// When the agent says the limit renews, in unix seconds.
+    pub renews_at: Option<i64>,
 }
 
 /// A tool request an unattended session settled without anyone: denied by its rules, or resolved

@@ -244,6 +244,7 @@ pub struct RunPage {
     pub next_before: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct RunStore {
     root: PathBuf,
 }
@@ -266,6 +267,10 @@ impl RunStore {
             .app_data_dir()
             .map(|dir| Self::new(&dir))
             .map_err(|e| format!("app data dir: {e}"))
+    }
+
+    pub(super) fn root(&self) -> &Path {
+        &self.root
     }
 
     fn automation_dir(&self, name: &str) -> Result<PathBuf, String> {
@@ -307,6 +312,17 @@ impl RunStore {
             })
             .collect();
         Ok(RunPage { runs, next_before })
+    }
+
+    /// Time since its deadline counts that `run`, or a run it called, waited for an agent out of
+    /// service.
+    pub fn held_ms(&self, run: &RunState, now_ms: u64) -> u64 {
+        let called = run
+            .called_runs()
+            .filter_map(|called| self.run(&called.automation, &called.run_id).ok())
+            .filter(|called| called.claimed_at_ms >= run.started_at_ms());
+        let held_in_calls: u64 = called.map(|called| self.held_ms(&called, now_ms)).sum();
+        run.held_ms_at(now_ms) + held_in_calls
     }
 
     pub fn run(&self, name: &str, run_id: &str) -> Result<RunState, String> {
@@ -663,7 +679,7 @@ pub(super) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     fs::rename(&staged, path).inspect_err(|_| drop(fs::remove_file(&staged)))
 }
 
-fn lock_file(path: &Path) -> io::Result<File> {
+pub(super) fn lock_file(path: &Path) -> io::Result<File> {
     let file = File::options()
         .create(true)
         .truncate(false)

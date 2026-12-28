@@ -15,6 +15,7 @@ import {
   withMarks,
 } from "./automationInbox";
 import {
+  AgentOutage,
   AutomationEntry,
   AutomationRun,
   PermissionRequest,
@@ -410,6 +411,43 @@ describe("marks", () => {
     expect(marks.read[0]).toBe("k2");
     expect(marks.read.at(-1)).toBe("k1");
     expect(marks.archived).toEqual([]);
+  });
+});
+
+describe("agents out of service", () => {
+  const outage = (overrides: Partial<AgentOutage> = {}): AgentOutage => ({
+    agent: "claude",
+    agent_label: "Claude Code",
+    kind: "usage_limit",
+    message: "You've hit your limit",
+    since_ms: 5,
+    renews_at_ms: null,
+    next_check_ms: 6000,
+    automations: ["babysitter", "nightly"],
+    run_id: "9",
+    ...overrides,
+  });
+  const at = (ms: number) => new Date(ms).toLocaleString();
+
+  it("have one entry with what to do, however many automations wait", () => {
+    const entries = inboxEntries([{ entry: entry(), runs: [run("1")] }], [outage()]);
+    expect(keys(entries)).toEqual(["agent_out:claude:5", "run:babysitter:1"]);
+    expect(entries[0]).toMatchObject({
+      automation: "babysitter",
+      runId: "9",
+      kind: "agent_out",
+      title: "Claude Code reached its usage limit",
+      detail: `Checked again ${at(6000)}; held back until then: babysitter, nightly · You've hit your limit`,
+      notify: true,
+    });
+  });
+
+  it("say when the limit renews, or to sign in", () => {
+    const [limited] = inboxEntries([], [outage({ renews_at_ms: 9000 })]);
+    expect(limited.detail).toContain(`Its limit renews ${at(9000)}`);
+    const [signedOut] = inboxEntries([], [outage({ kind: "signed_out" })]);
+    expect(signedOut.title).toBe("Claude Code is signed out");
+    expect(signedOut.detail).toContain("Sign in again");
   });
 });
 

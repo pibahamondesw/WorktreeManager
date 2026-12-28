@@ -254,8 +254,13 @@ impl<C: Clock> Scheduler<C> {
     fn sweep(&mut self, automation: &Automation, now: Timestamp) -> Result<(), String> {
         let name = &automation.name;
         let executor = self.executor.clone();
-        let overdue =
-            |run: &RunState| overdue(run, automation.run_deadline, now, executor.owns(&run.id));
+        let store = self.store.clone();
+        let overdue = |run: &RunState| {
+            let held_ms = store.held_ms(run, now.as_millisecond() as u64);
+            let active_deadline =
+                automation.run_deadline + SignedDuration::from_millis(held_ms as i64);
+            overdue(run, active_deadline, now, executor.owns(&run.id))
+        };
         if !self
             .active_runs(name)?
             .iter()
@@ -429,6 +434,7 @@ fn end_interrupted(
 /// Whether the run pinned a definition other than the current one and kept none to go on with.
 fn pins_another_definition(automation: &Automation, run: &RunState) -> bool {
     run.retried_hash.is_none()
+        && !run.waits_for_agent()
         && run
             .pinned_hash()
             .is_some_and(|pinned| pinned != automation.definition_hash)
@@ -512,7 +518,7 @@ fn restartable(run: &RunState, history: &[LoggedEvent]) -> bool {
 /// when it fired, and the definition is the one a retry pinned, if any.
 pub(super) fn recorded_request(name: &str, run: &RunState) -> Option<RunRequest> {
     let trigger = run.trigger.as_ref()?;
-    let fired_at = Timestamp::from_millisecond(started_at_ms(run)? as i64).ok()?;
+    let fired_at = Timestamp::from_millisecond(run.started_at_ms()? as i64).ok()?;
     let scheduled_for = trigger
         .scheduled_for
         .as_deref()
@@ -693,7 +699,7 @@ fn overdue(
     now: Timestamp,
     owned: bool,
 ) -> Option<FailureReason> {
-    let claimed = Timestamp::from_millisecond(started_at_ms(run)? as i64).ok()?;
+    let claimed = Timestamp::from_millisecond(run.started_at_ms()? as i64).ok()?;
     let age = now.duration_since(claimed);
     if run.status == RunStatus::Starting && !owned && age >= START_TIMEOUT {
         Some(FailureReason::StartTimeout)
@@ -702,11 +708,6 @@ fn overdue(
     } else {
         None
     }
-}
-
-/// A reopened run counts its deadline from when it went on.
-fn started_at_ms(run: &RunState) -> Option<u64> {
-    run.reopened_at_ms.or(run.claimed_at_ms)
 }
 
 pub(super) fn record_failure(state: &mut AutomationState) {

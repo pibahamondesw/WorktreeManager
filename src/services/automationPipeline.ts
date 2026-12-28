@@ -223,7 +223,8 @@ export function waitFacts(attempt: StepAttempt | null): [label: string, value: s
   if (!attempt || !wait) return [];
   const at = (ms: number) => new Date(ms).toLocaleString();
   const facts: [string, string][] = [];
-  if (wait.wake_at_ms != null) facts.push(["Due", at(wait.wake_at_ms)]);
+  if (wait.wake_at_ms != null)
+    facts.push([wait.agent_out ? "Limit renews" : "Due", at(wait.wake_at_ms)]);
   if (wait.timeout_at_ms != null) facts.push(["Times out", at(wait.timeout_at_ms)]);
   if (attempt.signal != null) facts.push(["Signal", JSON.stringify(attempt.signal)]);
   const watched = watcherVerdict(attempt.result);

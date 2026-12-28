@@ -58,6 +58,9 @@ impl RoutineExecutor {
         let (step_id, attempt) = parked_on(&history, item).ok_or("it no longer waits")?;
         let step = definition.steps.iter().find(|step| step.id == step_id);
         let Some(step) = step else { return Ok(true) };
+        if let StepKind::Agent(agent) = &step.kind {
+            return Ok(self.store.outage(&agent.agent).is_none());
+        }
         let log = WaitLog::of(&history, item, &step_id, attempt);
         if let StepKind::Call(_) = step.kind {
             return Ok(log.armed.is_none() || call_ended(&self.store, &log, now_ms()).is_some());
@@ -139,6 +142,10 @@ impl RoutineExecutor {
             drop(adoption);
             return self.redrive(request, items, false);
         }
+        if run.waits_for_agent() {
+            drop(adoption);
+            return self.fail_without_definition(request, run, items);
+        }
         let routine = is_waiting_routine(run);
         if is_active(run.status) != routine {
             return Err("its definition changed".into());
@@ -187,6 +194,26 @@ impl RoutineExecutor {
             ..request.clone()
         };
         self.redrive(&request, &driven, false)
+    }
+
+    /// An item that waited for an agent goes on with the definition its run kept; without that
+    /// text it fails, for a retry to choose another.
+    fn fail_without_definition(
+        &self,
+        request: &RunRequest,
+        run: &RunState,
+        items: &[String],
+    ) -> Result<(), String> {
+        self.park_again(request, run, items);
+        let writer = self.store.writer(&request.automation)?;
+        let held = run.items.iter().filter(|item| item.waits_for_agent());
+        for item in held.filter(|item| items.contains(&item.id)) {
+            self.unpark(request, &item.id);
+            fail_item(&writer, run, item, DEFINITION_CHANGED_CAUSE)?;
+        }
+        drop(writer);
+        (self.runs_changed)(&request.automation);
+        self.finish(request, Ending::Failed(FailureReason::DefinitionChanged))
     }
 
     fn park_again(&self, request: &RunRequest, run: &RunState, items: &[String]) {

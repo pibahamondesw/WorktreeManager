@@ -551,6 +551,65 @@ fn sweeps_runs_stuck_starting_or_past_their_deadline() {
 }
 
 #[test]
+fn time_waiting_for_an_agent_does_not_count_toward_the_deadline() {
+    const HOUR_MS: u64 = 60 * 60 * 1000;
+    let event = |at_ms: u64, event: serde_json::Value| -> LoggedEvent {
+        let mut event = event;
+        event["at_ms"] = at_ms.into();
+        serde_json::from_value(event).unwrap()
+    };
+    let step = |status: &str| serde_json::json!({ "type": "step_status", "item": "routine", "step": "main", "attempt": 1, "status": status });
+    let mut log = vec![
+        event(
+            0,
+            serde_json::json!({ "type": "claimed", "source": "manual", "trigger_key": "manual:1" }),
+        ),
+        event(0, serde_json::json!({ "type": "started" })),
+        event(
+            0,
+            serde_json::json!({ "type": "item_created", "item": "routine", "version": "1" }),
+        ),
+        event(
+            0,
+            serde_json::json!({ "type": "item_status", "item": "routine", "status": "active", "phase": "main" }),
+        ),
+        event(0, step("running")),
+        event(
+            HOUR_MS,
+            serde_json::json!({ "type": "wait_armed", "item": "routine", "step": "main", "attempt": 1, "agent_out": "claude" }),
+        ),
+        event(HOUR_MS, step("waiting")),
+    ];
+    let deadline = SignedDuration::from_hours(2);
+    let failure_at = |log: &[LoggedEvent], hours: u64| {
+        let run = crate::store::events::reduce("r1", log.to_vec());
+        let now = Timestamp::from_millisecond((hours * HOUR_MS) as i64).unwrap();
+        let held = SignedDuration::from_millis(run.held_ms_at(hours * HOUR_MS) as i64);
+        overdue(&run, deadline + held, now, true)
+    };
+    assert_eq!(failure_at(&log, 48), None);
+
+    log.push(event(48 * HOUR_MS, step("running")));
+    assert_eq!(failure_at(&log, 48), None);
+    assert_eq!(failure_at(&log, 49), Some(FailureReason::Deadline));
+
+    log.push(event(49 * HOUR_MS, step("succeeded")));
+    let run = crate::store::events::reduce("r1", log.clone());
+    assert_eq!(run.items[0].steps[0].elapsed_ms, 2 * HOUR_MS);
+
+    log.push(event(
+        50 * HOUR_MS,
+        serde_json::json!({ "type": "failed", "reason": "step_failed" }),
+    ));
+    log.push(event(
+        60 * HOUR_MS,
+        serde_json::json!({ "type": "reopened" }),
+    ));
+    assert_eq!(failure_at(&log, 61), None);
+    assert_eq!(failure_at(&log, 62), Some(FailureReason::Deadline));
+}
+
+#[test]
 fn auto_pauses_after_three_failures_and_resume_skips_missed_slots() {
     let scratch = Scratch::new();
     let store = scratch.store();

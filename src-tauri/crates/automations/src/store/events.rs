@@ -274,6 +274,9 @@ pub struct ArmedWait {
     /// The run a `call` attempt started and waits on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call: Option<CalledRun>,
+    /// The agent out of service an agent attempt waits for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_out: Option<String>,
 }
 
 /// The run of another automation a `call` attempt started.
@@ -384,6 +387,8 @@ pub enum SkipReason {
     Filtered,
     Paused,
     AuthMissing,
+    /// The agent the automation needs used up its limit.
+    UsageLimit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -525,6 +530,9 @@ pub struct RunState {
     /// The `call` attempt that started the run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub called_by: Option<CallLink>,
+    /// Time its items spent waiting for an agent out of service, not counting a wait in progress.
+    #[serde(skip)]
+    pub held_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -626,6 +634,34 @@ pub fn awaits_slot(item: &ItemState) -> bool {
 }
 
 impl StepAttemptState {
+    fn agent_is_out(&self) -> bool {
+        let agent_out = self.wait.as_ref().and_then(|wait| wait.agent_out.as_ref());
+        agent_out.is_some()
+    }
+
+    fn waits_for_agent(&self) -> bool {
+        self.status == StepStatus::Waiting && self.agent_is_out()
+    }
+
+    /// How long the attempt waited for its agent, if it did; that time is none of its own.
+    fn stop_waiting_for_agent(&mut self, at_ms: u64) -> u64 {
+        if !self.waits_for_agent() {
+            return 0;
+        }
+        self.wait = None;
+        let since = self.opened_at_ms.take().unwrap_or(at_ms);
+        at_ms.saturating_sub(since)
+    }
+
+    /// Keeps the time an attempt ran before it began to wait for its agent.
+    fn stop_running(&mut self, at_ms: u64, next: StepStatus) {
+        if self.status == StepStatus::Running && next == StepStatus::Waiting && self.agent_is_out()
+        {
+            let since = self.opened_at_ms.unwrap_or(at_ms);
+            self.elapsed_ms += at_ms.saturating_sub(since);
+        }
+    }
+
     fn clock(&mut self, at_ms: u64) {
         if self.status.is_terminal() {
             let opened_at_ms = self.opened_at_ms.take().unwrap_or(at_ms);
@@ -633,6 +669,20 @@ impl StepAttemptState {
         } else {
             self.opened_at_ms = Some(at_ms);
         }
+    }
+}
+
+impl ItemState {
+    /// Whether the item rests on a step whose agent is out of service. It keeps its status, and
+    /// with it its slot, so that a campaign takes no other item meanwhile.
+    pub fn waits_for_agent(&self) -> bool {
+        self.agent_wait().is_some()
+    }
+
+    fn agent_wait(&self) -> Option<&StepAttemptState> {
+        let on_a_step = matches!(self.status, ItemStatus::Active | ItemStatus::Waiting);
+        let latest = self.steps.last().filter(|_| on_a_step)?;
+        latest.waits_for_agent().then_some(latest)
     }
 }
 
@@ -677,6 +727,7 @@ pub fn reduce(id: &str, events: impl IntoIterator<Item = LoggedEvent>) -> RunSta
         selector_session: None,
         permission_requests: Vec::new(),
         called_by: None,
+        held_ms: 0,
     };
     for logged in events {
         run.apply(logged);
@@ -685,6 +736,28 @@ pub fn reduce(id: &str, events: impl IntoIterator<Item = LoggedEvent>) -> RunSta
 }
 
 impl RunState {
+    pub fn waits_for_agent(&self) -> bool {
+        self.items.iter().any(ItemState::waits_for_agent)
+    }
+
+    /// Time its items spent waiting for an agent out of service, which its deadline leaves out.
+    pub fn held_ms_at(&self, now_ms: u64) -> u64 {
+        let waits = self.items.iter().filter_map(ItemState::agent_wait);
+        let since = waits.filter_map(|attempt| attempt.opened_at_ms).min();
+        self.held_ms + since.map_or(0, |since| now_ms.saturating_sub(since))
+    }
+
+    /// When its deadline counts from: a reopened run, from when it went on.
+    pub fn started_at_ms(&self) -> Option<u64> {
+        self.reopened_at_ms.or(self.claimed_at_ms)
+    }
+
+    /// The runs its `call` steps started.
+    pub fn called_runs(&self) -> impl Iterator<Item = &CalledRun> {
+        let attempts = self.items.iter().flat_map(|item| &item.steps);
+        attempts.filter_map(|attempt| attempt.wait.as_ref()?.call.as_ref())
+    }
+
     fn apply(&mut self, LoggedEvent { at_ms, event }: LoggedEvent) {
         match event {
             RunEvent::Claimed(trigger) => {
@@ -761,10 +834,13 @@ impl RunState {
                 cause,
                 head,
             } => {
+                let mut held_ms = 0;
                 if let Some(attempt) = self
                     .open_item(&item)
                     .and_then(|item| item.open_attempt(step, attempt))
                 {
+                    held_ms = attempt.stop_waiting_for_agent(at_ms);
+                    attempt.stop_running(at_ms, status);
                     attempt.status = status;
                     attempt.process_end = process_end;
                     attempt.exit_code = exit_code;
@@ -775,6 +851,7 @@ impl RunState {
                     attempt.head = head;
                     attempt.clock(at_ms);
                 }
+                self.held_ms += held_ms;
             }
             RunEvent::TaskResolved {
                 task_id,
@@ -980,6 +1057,7 @@ impl RunState {
             self.failure_reason = None;
             self.ended_at_ms = None;
             self.reopened_at_ms = Some(at_ms);
+            self.held_ms = 0;
         }
     }
 

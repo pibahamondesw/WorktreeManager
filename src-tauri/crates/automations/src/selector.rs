@@ -51,6 +51,8 @@ pub struct RunContext {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SelectorOutput {
+    /// The selector's agent is out of service: the pass is skipped, not failed.
+    AgentOut(SkipReason),
     Nothing {
         reason: Option<String>,
     },
@@ -171,6 +173,15 @@ pub fn select(
                 end_failed(pass, FailureReason::SelectorFailed)?;
             }
             return Ok(Selection::Failed(error));
+        }
+        Ok(SelectorOutput::AgentOut(reason)) => {
+            let skipped = RunEvent::Skipped {
+                reason,
+                missed: None,
+            };
+            let writer = pass.store.writer(pass.automation)?;
+            writer.append(pass.run_id, &skipped)?;
+            return Ok(Selection::Completed);
         }
         Ok(SelectorOutput::Nothing { .. }) => (Vec::new(), None),
         Ok(SelectorOutput::Items { items, cursor }) => (items, cursor),

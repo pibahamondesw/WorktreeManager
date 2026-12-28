@@ -121,7 +121,7 @@ fn chat_sessions_run_turns_of_a_headless_agent_with_the_step_settings() {
         end,
         TurnEnd::Completed {
             reply: Some("All green".into()),
-            error: false
+            error: None
         }
     );
     assert_eq!(
@@ -196,7 +196,7 @@ fn chat_sessions_hold_result_steps_to_their_schema_and_resume_conversations() {
         end,
         TurnEnd::Completed {
             reply: Some(r#"{"verdict":"pass"}"#.into()),
-            error: false
+            error: None
         }
     );
     let argv = scratch.argv();

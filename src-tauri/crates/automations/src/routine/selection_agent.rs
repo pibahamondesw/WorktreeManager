@@ -6,6 +6,7 @@ use std::fs;
 use std::time::Duration;
 
 use super::super::definition::AgentSource;
+use super::super::outages::Refusal;
 use super::super::pipeline::RunLog;
 use super::super::scheduler::RunRequest;
 use super::super::selector::agent::{read_result, result_schema};
@@ -30,6 +31,12 @@ pub(super) struct AgentSelector<'a> {
 
 impl Selector for AgentSelector<'_> {
     fn select(&self, input: &SelectorInput) -> Result<SelectorOutput, String> {
+        let held = self
+            .executor
+            .held_by(&self.source.agent, &self.request.automation);
+        if let Some(outage) = held {
+            return Ok(SelectorOutput::AgentOut(outage.skip_reason()));
+        }
         let workplace = self.workplace()?;
         let launch = SessionLaunch {
             agent: self.source.agent.clone(),
@@ -99,14 +106,22 @@ impl AgentSelector<'_> {
             .transpose()?;
         self.record_settled_requests(&mut log, session_id)?;
         let reply = match end {
+            TurnEnd::Completed { reply, error: None } => reply,
             TurnEnd::Completed {
                 reply,
-                error: false,
-            } => reply,
-            TurnEnd::Completed { reply, error: true } => {
-                record_reply(&mut log, reply.clone(), None)?;
-                let reason = reply.unwrap_or_default();
+                error: Some(reason),
+            } => {
+                record_reply(&mut log, reply, None)?;
                 return Err(format!("selector agent failed: {}", reason.trim()));
+            }
+            TurnEnd::Blocked(block) => {
+                let outage = executor.report_outage(&Refusal {
+                    agent: &self.source.agent,
+                    block: &block,
+                    automation,
+                    run_id: &self.request.run_id,
+                })?;
+                return Ok(SelectorOutput::AgentOut(outage.skip_reason()));
             }
             TurnEnd::Ended { message, .. } => {
                 let reason = message.unwrap_or_else(|| "without a reply".into());

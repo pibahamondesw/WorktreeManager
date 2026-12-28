@@ -136,7 +136,9 @@ fn select(
             assert_eq!(cursor, None);
             Ok(items)
         }
-        SelectorOutput::Nothing { .. } => panic!("sources always list items"),
+        SelectorOutput::Nothing { .. } | SelectorOutput::AgentOut(_) => {
+            panic!("sources always list items")
+        }
     }
 }
 

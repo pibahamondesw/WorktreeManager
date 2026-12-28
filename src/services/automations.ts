@@ -261,6 +261,24 @@ interface ArmedWait {
   detail?: string;
   /** The run of another automation a call attempt started and waits on. */
   call?: CalledRun;
+  /** The agent out of service an agent attempt waits for; `wake_at_ms` is when its limit renews. */
+  agent_out?: string;
+}
+
+/** An agent signed out or past its usage limit, which holds back every automation that needs it. */
+export interface AgentOutage {
+  agent: string;
+  agent_label: string;
+  kind: "signed_out" | "usage_limit";
+  /** What the agent said. */
+  message: string;
+  since_ms: number;
+  renews_at_ms: number | null;
+  next_check_ms: number;
+  /** What it holds back, the first one refused first. */
+  automations: string[];
+  /** The first run refused, of the first automation. */
+  run_id: string;
 }
 
 export interface CalledRun {
@@ -563,6 +581,8 @@ export interface AttemptSource {
 /** Null while the attempt has no receipt. */
 export const readStepReceipt = (source: AttemptSource, step: string, attempt: number) =>
   invoke<StepReceipt | null>("automation_step_receipt", { ...source, step, attempt });
+
+export const listAgentOutages = () => invoke<AgentOutage[]>("automation_outages");
 
 export const listAutomationRuns = (name: string, before: string | null, limit: number) =>
   invoke<AutomationRunPage>("automation_runs_list", { name, before, limit });

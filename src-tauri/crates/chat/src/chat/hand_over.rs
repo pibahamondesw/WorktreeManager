@@ -230,9 +230,10 @@ impl ChatRegistry {
 /// The reply that ended the turn: the JSON it produced when held to a schema.
 fn reply_of(end: TurnEnd, structured: bool) -> Result<Value, String> {
     match end {
-        TurnEnd::Completed { error: true, .. } => {
-            Err("The turn ended with an error; see the task's chat".into())
-        }
+        TurnEnd::Completed {
+            error: Some(error), ..
+        } => Err(format!("The turn ended with an error: {error}")),
+        TurnEnd::Blocked(block) => Err(block.message),
         TurnEnd::Completed { reply, .. } => {
             let reply = reply.unwrap_or_default();
             if !structured {
@@ -398,6 +399,7 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc;
     use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
+    use wtm_base::agent_session::{AgentBlock, BlockKind};
     use wtm_base::login_shell::remember_availability;
 
     const EXITING_AGENT: &str = "/usr/bin/false";
@@ -697,7 +699,7 @@ mod tests {
     fn a_turn_end_reads_as_the_reply_or_why_there_is_none() {
         let completed = |reply: Option<&str>| TurnEnd::Completed {
             reply: reply.map(String::from),
-            error: false,
+            error: None,
         };
         assert_eq!(
             reply_of(completed(Some("Done.")), false),
@@ -715,11 +717,22 @@ mod tests {
             reply_of(
                 TurnEnd::Completed {
                     reply: None,
-                    error: true
+                    error: Some("API Error: overloaded".into())
                 },
                 false
             ),
-            Err("The turn ended with an error; see the task's chat".into())
+            Err("The turn ended with an error: API Error: overloaded".into())
+        );
+        assert_eq!(
+            reply_of(
+                TurnEnd::Blocked(AgentBlock {
+                    kind: BlockKind::SignedOut,
+                    message: "Not logged in".into(),
+                    renews_at: None,
+                }),
+                false
+            ),
+            Err("Not logged in".into())
         );
         assert_eq!(
             reply_of(

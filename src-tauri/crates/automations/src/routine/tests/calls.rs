@@ -1,4 +1,5 @@
-use super::super::calls::check_inputs;
+use super::super::calls::{call_ended, check_inputs};
+use super::super::waits::now_ms;
 use super::campaign::{by_branch, item, wait_until, CAMPAIGN};
 use super::*;
 use crate::actions::archive;
@@ -7,7 +8,8 @@ use crate::definition::{CallStep, Input};
 use crate::scheduler::{Automation, Scheduler, SystemClock};
 use crate::store::events::{CallLink, CalledRun, LoggedEvent, StepAttemptState};
 use crate::store::Actor;
-use crate::wait::{signal, Signal};
+use crate::wait::{signal, Signal, WaitLog};
+use wtm_base::agent_session::BlockKind;
 
 const CHILD: &str = "child";
 const CHILD_TARGET: &str =
@@ -234,6 +236,34 @@ fn a_call_waits_across_a_restart_without_starting_its_routine_again() {
     let called = implement(&run).wait.as_ref().unwrap().call.clone().unwrap();
     assert_eq!(called.output.as_deref(), Some("go"));
     assert_eq!(harness.only_child().status, RunStatus::Completed);
+}
+
+#[test]
+fn a_call_whose_agent_is_out_of_service_does_not_time_out_its_caller() {
+    let limited = TurnEnd::Blocked(AgentBlock {
+        kind: BlockKind::UsageLimit,
+        message: "You've hit your limit".into(),
+        renews_at: None,
+    });
+    let harness = Harness::calling(
+        &format!("{CALL}    timeout: 1h\n"),
+        "steps:\n  - id: fix\n    agent: {}\n",
+        FakeSessions::ending([limited]),
+    );
+    let run = harness.run();
+    wait_until(|| harness.executor.parked.lock().unwrap().len() == 2);
+    let store = harness.scratch.store();
+    let history = store.events("demo", &run.id).unwrap();
+    let log = WaitLog::of(&history, ROUTINE_ITEM, "implement", 1);
+    let in_five_hours = now_ms() + 5 * 60 * 60 * 1000;
+
+    assert!(call_ended(&store, &log, in_five_hours).is_none());
+    let caller = harness.state_of_run(&run.id);
+    let held = store.held_ms(&caller, in_five_hours);
+    assert!(held > 4 * 60 * 60 * 1000);
+
+    harness.check_agent(&harness.executor);
+    harness.settled_with(&harness.executor, &run.id, completed);
 }
 
 #[test]

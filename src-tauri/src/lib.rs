@@ -156,6 +156,7 @@ pub fn run() {
                 commands::automations::actions::archive::automation_archive,
                 commands::automations::actions::archive::automation_unarchive,
                 commands::automations::command::view::automation_step_receipt,
+                commands::automations::outages::automation_outages,
                 commands::agent_alerts::agent_hooks_status,
                 commands::agent_alerts::agent_hooks_install,
                 commands::agent_alerts::agent_hooks_remove,

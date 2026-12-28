@@ -15,8 +15,9 @@ use super::{
 };
 use crate::agents::permission::{PendingDefault, PermissionPolicy};
 use crate::agents::{Agents, ChatRequest};
-use wtm_base::agent_session::{SettledRequest, TurnEnd};
+use wtm_base::agent_session::{AgentBlock, SettledRequest, TurnEnd};
 
+const TURN_STOPPED: &str = "The turn was stopped before it finished";
 const TURN_POLL: Duration = Duration::from_millis(250);
 pub(super) const START_POLL: Duration = Duration::from_millis(50);
 
@@ -166,11 +167,23 @@ impl ChatRegistry {
         match sent {
             Ok(()) => self.wait_turn(session_id, deadline),
             Err(_) if Instant::now() >= deadline => TurnEnd::TimedOut,
-            Err(message) => TurnEnd::Ended {
+            Err(message) => self.session_end(session_id).unwrap_or(TurnEnd::Ended {
                 code: None,
                 message: Some(message),
-            },
+            }),
         }
+    }
+
+    /// How a session that takes no more turns ended, which says more than why it took none.
+    fn session_end(&self, session_id: &str) -> Option<TurnEnd> {
+        self.with_session_id(session_id, |session| {
+            let snapshot = &session.shared.lock().unwrap().snapshot;
+            Ok((!snapshot.status.is_live())
+                .then(|| turn_end(snapshot))
+                .flatten())
+        })
+        .ok()
+        .flatten()
     }
 
     /// Blocks until the turn in progress ends, the session ends or `deadline` passes.
@@ -255,20 +268,41 @@ impl ChatRegistry {
 
 fn turn_end(snapshot: &ChatSnapshot) -> Option<TurnEnd> {
     match &snapshot.status {
-        ChatStatus::Idle if !snapshot.background_agents => Some(TurnEnd::Completed {
-            reply: last_reply(snapshot),
-            error: snapshot.has_error() || snapshot.interrupted,
-        }),
+        ChatStatus::Idle if !snapshot.background_agents => {
+            let error = turn_failure(snapshot);
+            let blocked = error.as_deref().and_then(|error| block(snapshot, error));
+            Some(blocked.unwrap_or_else(|| TurnEnd::Completed {
+                reply: last_reply(snapshot),
+                error,
+            }))
+        }
         ChatStatus::Exited { code } => Some(TurnEnd::Ended {
             code: *code,
             message: None,
         }),
-        ChatStatus::Failed { message } => Some(TurnEnd::Ended {
-            code: None,
-            message: Some(message.clone()),
-        }),
+        ChatStatus::Failed { message } => {
+            Some(block(snapshot, message).unwrap_or_else(|| TurnEnd::Ended {
+                code: None,
+                message: Some(message.clone()),
+            }))
+        }
         _ => None,
     }
+}
+
+fn turn_failure(snapshot: &ChatSnapshot) -> Option<String> {
+    let stopped = || snapshot.interrupted.then(|| TURN_STOPPED.to_string());
+    snapshot.error_message().map(String::from).or_else(stopped)
+}
+
+fn block(snapshot: &ChatSnapshot, message: &str) -> Option<TurnEnd> {
+    snapshot.blocked.map(|kind| {
+        TurnEnd::Blocked(AgentBlock {
+            kind,
+            message: message.to_string(),
+            renews_at: snapshot.limit_resets_at(),
+        })
+    })
 }
 
 fn settled_requests(snapshot: &ChatSnapshot) -> Vec<SettledRequest> {
@@ -318,6 +352,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::sync::Arc;
+    use wtm_base::agent_session::BlockKind;
 
     const SESSION: &str = "t1:claude";
 
@@ -387,7 +422,7 @@ mod tests {
             turn_end(&idle),
             Some(TurnEnd::Completed {
                 reply: Some("last".into()),
-                error: false
+                error: None
             })
         );
         idle.background_agents = true;
@@ -419,7 +454,7 @@ mod tests {
             registry.wait_turn(SESSION, soon()),
             TurnEnd::Completed {
                 reply: None,
-                error: false
+                error: None
             }
         );
         set_turn(&registry, "t1", "claude", true);
@@ -601,7 +636,7 @@ mod tests {
             waiter.join().unwrap(),
             TurnEnd::Completed {
                 reply: Some("Merged.".into()),
-                error: false
+                error: None
             }
         );
     }
@@ -628,7 +663,7 @@ mod tests {
             registry.wait_turn(SESSION, Instant::now() + Duration::from_secs(10)),
             TurnEnd::Completed {
                 reply: Some("Rebased.".into()),
-                error: false
+                error: None
             }
         );
     }
@@ -644,7 +679,7 @@ mod tests {
             registry.wait_turn(SESSION, soon),
             TurnEnd::Completed {
                 reply: None,
-                error: true
+                error: Some(TURN_STOPPED.into())
             }
         );
         registry.send(SESSION, "try again", &[]).unwrap();
@@ -656,7 +691,79 @@ mod tests {
             registry.wait_turn(SESSION, soon),
             TurnEnd::Completed {
                 reply: None,
-                error: false
+                error: None
+            }
+        );
+    }
+
+    fn blocked(kind: BlockKind, message: &str, renews_at: Option<i64>) -> TurnEnd {
+        TurnEnd::Blocked(AgentBlock {
+            kind,
+            message: message.into(),
+            renews_at,
+        })
+    }
+
+    #[test]
+    fn a_turn_the_service_refused_ends_blocked_and_the_next_one_clears_it() {
+        let registry = claude_registry();
+        let soon = || Instant::now() + Duration::from_secs(10);
+        registry.send(SESSION, "review the branch", &[]).unwrap();
+        for line in [
+            json!({ "type": "rate_limit_event", "rate_limit_info": { "status": "rejected", "resetsAt": 1_790_809_800 } }),
+            json!({ "type": "assistant", "error": "rate_limit", "message": { "id": "m1", "content": [{ "type": "text", "text": "You've hit your limit" }] } }),
+            json!({ "type": "result", "is_error": true, "result": "You've hit your limit" }),
+        ] {
+            agent_prints(&registry, line);
+        }
+        assert_eq!(
+            registry.wait_turn(SESSION, soon()),
+            blocked(
+                BlockKind::UsageLimit,
+                "You've hit your limit",
+                Some(1_790_809_800)
+            )
+        );
+        registry.send(SESSION, "try again", &[]).unwrap();
+        agent_prints(
+            &registry,
+            json!({ "type": "result", "is_error": true, "result": "API Error: overloaded" }),
+        );
+        assert_eq!(
+            registry.wait_turn(SESSION, soon()),
+            TurnEnd::Completed {
+                reply: Some("You've hit your limit".into()),
+                error: Some("API Error: overloaded".into())
+            }
+        );
+    }
+
+    #[test]
+    fn a_session_that_ended_before_its_turn_tells_why() {
+        let registry = live_registry();
+        let end_as = |status: ChatStatus, blocked| {
+            registry
+                .with_session_id(SESSION, |session| {
+                    let snapshot = &mut session.shared.lock().unwrap().snapshot;
+                    snapshot.status = status;
+                    snapshot.blocked = blocked;
+                    Ok(())
+                })
+                .unwrap();
+            registry.run_turn(SESSION, "review", Instant::now() + Duration::from_secs(10))
+        };
+        let failed = || ChatStatus::Failed {
+            message: "Codex is not signed in".into(),
+        };
+        assert_eq!(
+            end_as(failed(), Some(BlockKind::SignedOut)),
+            blocked(BlockKind::SignedOut, "Codex is not signed in", None)
+        );
+        assert_eq!(
+            end_as(failed(), None),
+            TurnEnd::Ended {
+                code: None,
+                message: Some("Codex is not signed in".into())
             }
         );
     }

@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { AutomationRun, AutomationSummary, listAutomationRuns } from "../services/automations";
+import {
+  AgentOutage,
+  AutomationRun,
+  AutomationSummary,
+  listAgentOutages,
+  listAutomationRuns,
+} from "../services/automations";
 import {
   EMPTY_INBOX_MARKS,
   InboxBridge,
@@ -29,9 +35,16 @@ interface LoadedRuns {
   /** Automations whose runs loaded, in the order listed. */
   loaded: string[];
   byName: Record<string, AutomationRun[]>;
+  outages: AgentOutage[];
 }
 
-const NO_RUNS: LoadedRuns = { settled: false, unavailable: [], loaded: [], byName: {} };
+const NO_RUNS: LoadedRuns = {
+  settled: false,
+  unavailable: [],
+  loaded: [],
+  byName: {},
+  outages: [],
+};
 
 function notify(item: InboxItem) {
   const target: NotificationTarget = {
@@ -71,14 +84,16 @@ export function useAutomationInbox(
   useEffect(() => {
     let current = true;
     const names = automations.map(({ entry }) => entry.name);
-    void Promise.allSettled(names.map((name) => listAutomationRuns(name, null, INBOX_RUNS))).then(
-      (results) => {
+    const loadingRuns = names.map((name) => listAutomationRuns(name, null, INBOX_RUNS));
+    void Promise.all([Promise.allSettled(loadingRuns), listAgentOutages().catch(() => [])]).then(
+      ([results, outages]) => {
         if (!current) return;
         const next: LoadedRuns = {
           settled: automationsLoaded,
           unavailable: [],
           loaded: [],
           byName: {},
+          outages,
         };
         results.forEach((result, index) => {
           if (result.status !== "fulfilled") {
@@ -100,7 +115,7 @@ export function useAutomationInbox(
     const loaded = automations
       .filter(({ entry }) => entry.name in runs.byName)
       .map(({ entry }) => ({ entry, runs: runs.byName[entry.name] }));
-    return withMarks(inboxEntries(loaded), marks ?? EMPTY_INBOX_MARKS);
+    return withMarks(inboxEntries(loaded, runs.outages), marks ?? EMPTY_INBOX_MARKS);
   }, [automations, runs, marks]);
 
   const known = useRef(new Map<string, Set<string>>());

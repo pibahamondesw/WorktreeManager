@@ -2213,7 +2213,7 @@ fn codex_headless_runs_its_first_turn(output_schema: Option<Value>, read_only: b
     fs::write(fixture.repositories.dir.join("release-thread-start"), "").unwrap();
     let end = turn.join().unwrap();
     assert!(
-        matches!(end, TurnEnd::Completed { error: false, .. }),
+        matches!(end, TurnEnd::Completed { error: None, .. }),
         "{end:?}"
     );
     fixture

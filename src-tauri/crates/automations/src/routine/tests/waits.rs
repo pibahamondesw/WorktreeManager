@@ -76,7 +76,7 @@ impl Harness {
     }
 
     /// A new app process that re-arms what the earlier one left waiting.
-    fn rearmed(&self, run_id: &str) -> RoutineExecutor {
+    pub(super) fn rearmed(&self, run_id: &str) -> RoutineExecutor {
         self.rearm(self.restarted(), run_id)
     }
 
