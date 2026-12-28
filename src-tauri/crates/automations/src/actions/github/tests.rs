@@ -138,6 +138,8 @@ struct FakeGithub {
     asked_runs: Mutex<Vec<String>>,
     runs_asked_after_snapshots: Mutex<bool>,
     resolved: Mutex<Vec<String>>,
+    /// The current name of each renamed repository, by its former one.
+    renamed: Mutex<HashMap<String, String>>,
 }
 
 impl FakeGithub {
@@ -220,6 +222,10 @@ fn only_included(mut answer: Value, variables: &Value) -> Value {
             }
         }
     }
+    let data = answer.get_mut("data").and_then(Value::as_object_mut);
+    if let Some(data) = data.filter(|_| variables["awaitingReview"] == false) {
+        data.remove("search");
+    }
     answer
 }
 
@@ -251,8 +257,21 @@ impl GithubActivity for FakeGithub {
                 .cloned()
                 .unwrap_or_else(|| answer(Vec::new())),
         };
-        last.insert(slug, answer.clone());
-        Ok(only_included(answer, &variables))
+        last.insert(slug.clone(), answer.clone());
+        let mut answer = only_included(answer, &variables);
+        if let Some(repository) = answer
+            .pointer_mut("/data/repository")
+            .and_then(Value::as_object_mut)
+        {
+            let renamed = self.renamed.lock().unwrap();
+            let current_name = renamed.get(&slug).unwrap_or(&slug);
+            repository.insert("nameWithOwner".into(), json!(current_name));
+            let search = variables["awaitingReviewSearch"].as_str().unwrap();
+            if !search.contains(&format!("repo:{current_name} ")) {
+                answer["data"]["search"] = json!({ "nodes": [] });
+            }
+        }
+        Ok(answer)
     }
 
     fn rest(&self, path: &str) -> Result<Value, GithubError> {
@@ -273,8 +292,15 @@ fn answer(pull_requests: Vec<Value>) -> Value {
     json!({ "data": {
         "rateLimit": { "remaining": 4000, "resetAt": T0 },
         "viewer": { "login": "ada" },
-        "repository": { "pullRequests": { "nodes": pull_requests } }
+        "repository": { "pullRequests": { "nodes": pull_requests } },
+        "search": { "nodes": [] }
     }})
+}
+
+fn answer_awaiting_review(pull_requests: Vec<Value>, awaiting_review: Vec<Value>) -> Value {
+    let mut answer = answer(pull_requests);
+    answer["data"]["search"]["nodes"] = json!(awaiting_review);
+    answer
 }
 
 struct Pr {
@@ -754,6 +780,138 @@ fn review_requests_assignments_and_labels_still_in_place_fire_matching_triggers(
         harness.scratch.cursors("asks")["acme/api"].since,
         "2026-11-10T12:00:24.000Z"
     );
+}
+
+const REVIEWS_FOR_ME: &str = "target: { workspace: Acme, repos: [api] }
+concurrency: { max_runs: 9 }
+pools: { active: 9 }
+trigger:
+  manual: false
+  event: [{ source: github, type: pr.review_requested }, { source: github, type: pr.updated, where: { author: any } }]
+";
+
+fn awaiting(number: u64, reviewer: &str, requests: Vec<Value>) -> Value {
+    let mut pr = pr(Pr {
+        number,
+        created_at: "2026-11-10T11:00:00Z",
+        head: "h",
+        branch: "feat/x",
+        author: Some("bob"),
+    });
+    pr["reviewRequests"] = json!({ "nodes": [{ "requestedReviewer": { "login": reviewer } }] });
+    pr["timelineItems"] = json!({ "nodes": requests });
+    pr
+}
+
+fn asks_ada(id: &str, created_at: &str) -> Value {
+    requested(id, created_at, json!({ "login": "ada" }))
+}
+
+fn reopened_after(since: &str) -> Harness {
+    let harness = Harness::new();
+    harness.scratch.define("asks", REVIEWS_FOR_ME);
+    harness
+        .scratch
+        .set_state("asks", true, &[("acme/api", cursor(since, &[]))]);
+    harness
+}
+
+#[test]
+fn requests_made_while_closed_fire_once_outside_the_latest_updated_pull_requests() {
+    let mut harness = reopened_after("2026-11-10T09:00:00Z");
+    let mut latest = ada(50, "2026-11-10T08:00:00Z", "h50", "feat/y");
+    latest["commits"] = json!({ "nodes": [] });
+    latest["updatedAt"] = json!("2026-11-10T11:30:00Z");
+    let asked = awaiting(
+        2,
+        "ada",
+        vec![
+            asks_ada("RRE1", "2026-11-10T09:10:00Z"),
+            asks_ada("RRE2", "2026-11-10T09:20:00Z"),
+            requested("RRE3", "2026-11-10T09:30:00Z", json!({ "login": "carol" })),
+        ],
+    );
+    let asked_before = awaiting(3, "ada", vec![asks_ada("RRE4", "2026-11-10T08:00:00Z")]);
+    let withdrawn = awaiting(4, "carol", vec![asks_ada("RRE5", "2026-11-10T09:20:00Z")]);
+    harness.github.answer(
+        "acme/api",
+        Ok(answer_awaiting_review(
+            vec![latest],
+            vec![asked, asked_before, withdrawn],
+        )),
+    );
+
+    assert_eq!(
+        harness.poll(0),
+        vec![fired("asks", "pr:2:review_requested:RRE2")]
+    );
+    let saved = &harness.scratch.cursors("asks")["acme/api"];
+    assert_eq!(saved.since, "2026-11-10T11:30:00.000Z");
+    assert_eq!(saved.heads.keys().collect::<Vec<_>>(), [&50]);
+    assert_eq!(harness.poll(60), Vec::new());
+}
+
+#[test]
+fn a_request_found_both_ways_fires_once() {
+    let mut harness = reopened_after(T0);
+    let asked = awaiting(2, "ada", vec![asks_ada("RRE1", "2026-11-10T12:00:10Z")]);
+    harness.github.answer(
+        "acme/api",
+        Ok(answer_awaiting_review(vec![asked.clone()], vec![asked])),
+    );
+
+    let requests: Vec<_> = harness
+        .poll(0)
+        .into_iter()
+        .filter(|(_, key, ..)| key.contains("review_requested"))
+        .collect();
+    assert_eq!(requests, vec![fired("asks", "pr:2:review_requested:RRE1")]);
+}
+
+#[test]
+fn requests_of_a_renamed_repository_are_searched_under_its_current_name() {
+    let mut harness = reopened_after("2026-11-10T09:00:00Z");
+    let renamed = ("acme/api".to_string(), "acme/core-api".to_string());
+    harness.github.renamed.lock().unwrap().extend([renamed]);
+    let asked = awaiting(2, "ada", vec![asks_ada("RRE1", "2026-11-10T09:10:00Z")]);
+    harness.github.answer(
+        "acme/api",
+        Ok(answer_awaiting_review(Vec::new(), vec![asked])),
+    );
+
+    assert_eq!(
+        harness.poll(0),
+        vec![fired("asks", "pr:2:review_requested:RRE1")]
+    );
+}
+
+#[test]
+fn a_failed_search_keeps_the_cursor_for_the_next_poll() {
+    let mut harness = reopened_after("2026-11-10T09:00:00Z");
+    let mut failed = answer(vec![ada(50, "2026-11-10T11:30:00Z", "h50", "feat/y")]);
+    failed["data"]["search"] = Value::Null;
+    harness.github.answer("acme/api", Ok(failed));
+
+    assert_eq!(harness.poll(0), Vec::new());
+    assert_eq!(
+        harness.scratch.cursors("asks")["acme/api"].since,
+        "2026-11-10T09:00:00Z"
+    );
+}
+
+#[test]
+fn only_triggers_for_the_owners_reviews_search_for_them() {
+    let mut harness = Harness::new();
+    harness.scratch.define(
+        "team",
+        "target: { workspace: Acme, repos: [api] }
+trigger:
+  event: [{ source: github, type: pr.review_requested, where: { reviewer: core } }]
+",
+    );
+    harness.scratch.set_state("team", true, &[]);
+    harness.poll(0);
+    assert!(!harness.triggers.polls["acme/api"].fields.awaiting_review);
 }
 
 const LISTENER: &str = "target: { workspace: Acme, repos: [api] }
@@ -1410,7 +1568,9 @@ trigger:
     assert_eq!(
         queries.last().unwrap(),
         &json!({
-            "owner":"acme", "name":"api", "reviews":true, "comments":true, "timeline":true
+            "owner":"acme", "name":"api", "reviews":true, "comments":true, "timeline":true,
+            "awaitingReview":true,
+            "awaitingReviewSearch":"is:open is:pr user-review-requested:@me repo:acme/api sort:updated-desc"
         })
     );
 }

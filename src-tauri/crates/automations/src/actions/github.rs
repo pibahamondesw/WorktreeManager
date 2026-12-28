@@ -50,6 +50,7 @@ struct ActivityFields {
     reviews: bool,
     comments: bool,
     timeline: bool,
+    awaiting_review: bool,
 }
 
 impl ActivityFields {
@@ -63,9 +64,11 @@ impl ActivityFields {
                 match trigger.kind {
                     GithubEventKind::ReviewReceived => fields.reviews = true,
                     GithubEventKind::Mentioned => fields.comments = true,
-                    GithubEventKind::ReviewRequested
-                    | GithubEventKind::Assigned
-                    | GithubEventKind::Labeled => fields.timeline = true,
+                    GithubEventKind::ReviewRequested => {
+                        fields.timeline = true;
+                        fields.awaiting_review |= trigger.reviewer.as_deref() == Some(GITHUB_OWNER);
+                    }
+                    GithubEventKind::Assigned | GithubEventKind::Labeled => fields.timeline = true,
                     GithubEventKind::Opened
                     | GithubEventKind::Updated
                     | GithubEventKind::CiFailed => {}
@@ -540,6 +543,22 @@ fn changes<'a>(activity: &'a Activity, cursor: &GithubCursor, own: &Own) -> Vec<
             }
         }
     }
+    for pr in activity
+        .awaiting_review
+        .iter()
+        .filter(|pr| !own.pull_request(pr))
+    {
+        let request = latest_review_request(pr, &activity.viewer)
+            .filter(|event| after(&event.created_at))
+            .filter(|event| still_in_place(pr, event).is_some())
+            .filter(|event| !changes.iter().any(|change| is_for(change, event)));
+        if let Some(event) = request {
+            changes.push(Change {
+                event: Some(event),
+                ..change(GithubEventKind::ReviewRequested, pr)
+            });
+        }
+    }
     for run in activity
         .failed_runs
         .iter()
@@ -556,6 +575,17 @@ fn changes<'a>(activity: &'a Activity, cursor: &GithubCursor, own: &Own) -> Vec<
         }
     }
     changes
+}
+
+fn latest_review_request<'a>(pr: &'a PullRequest, reviewer: &str) -> Option<&'a TimelineEvent> {
+    pr.timeline
+        .iter()
+        .filter(|event| same(reviewer, &event.requested_reviewer))
+        .max_by_key(|event| instant(&event.created_at))
+}
+
+fn is_for(change: &Change, event: &TimelineEvent) -> bool {
+    change.event.is_some_and(|known| known.id == event.id)
 }
 
 /// The kind of `event` when the pull request still has the review request, assignee or label it
