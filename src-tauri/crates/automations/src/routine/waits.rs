@@ -20,7 +20,7 @@ use super::commands::{Item, ItemScope};
 use super::defined;
 use super::{
     failed, render_partially, run_variables, DrivenItem, Ending, ItemSteps, ResolvedTask,
-    RoutineExecutor, ROUTINE_ITEM,
+    RoutineExecutor,
 };
 
 impl RoutineExecutor {
@@ -52,7 +52,7 @@ impl RoutineExecutor {
         let Some(definition) = self.pinned(request, &run) else {
             return Ok(true);
         };
-        if definition.selector.is_none() && !is_active(run.status) {
+        if run.is_routine() && !is_active(run.status) {
             return Err(format!("its run is {:?}", run.status).to_lowercase());
         }
         let history = self.store.events(automation, run_id)?;
@@ -130,9 +130,10 @@ impl RoutineExecutor {
     }
 
     /// The waiting items of a completed campaign run, or the waiting item of a running routine
-    /// run, whose definition changed adopt the current one when it is still of their kind and
-    /// has their step with the same id and kind, and re-arm their wait with it; the rest fail so
-    /// a retry can take them from their wait step, and a routine's run fails with them. The run
+    /// run, whose definition changed adopt the current one when it still has their step with the
+    /// same id and kind, and re-arm their wait with it; a campaign's items also adopt a routine,
+    /// never the reverse. The rest fail so a retry can take them from their wait step, and a
+    /// routine's run fails with them. The run
     /// pins one definition, so it adopts only once none of its items is driven on the one it
     /// pinned: until then `items` stay parked. Items woken together go on with the definition the
     /// first of them adopted.
@@ -161,19 +162,19 @@ impl RoutineExecutor {
         }
         let name = &request.automation;
         let current = self.definitions.current(name);
-        let same_kind = current.filter(|definition| definition.selector.is_none() == routine);
+        let adoptable = current.filter(|definition| !routine || definition.selector.is_none());
         let history = self.store.events(name, &run.id)?;
         let writer = self.store.writer(name)?;
         let mut adopted = Vec::new();
         for item in waiting(run) {
-            match &same_kind {
+            match &adoptable {
                 Some(definition) if keeps_its_wait(definition, &history, item) => {
                     adopted.push(item.id.clone());
                 }
                 _ => fail_item(&writer, run, item, DEFINITION_CHANGED_CAUSE)?,
             }
         }
-        let adopting = same_kind.filter(|_| !adopted.is_empty());
+        let adopting = adoptable.filter(|_| !adopted.is_empty());
         if let Some(definition) = &adopting {
             let event = RunEvent::DefinitionAdopted {
                 definition_hash: definition.hash.clone(),
@@ -383,10 +384,7 @@ impl ItemSteps<'_> {
 
 /// Whether the run is a routine's whose item rests on a wait: such a run stays active meanwhile.
 pub(in super::super) fn is_waiting_routine(run: &RunState) -> bool {
-    matches!(
-        run.items.as_slice(),
-        [item] if item.id == ROUTINE_ITEM && item.status == ItemStatus::Waiting
-    )
+    run.is_routine() && waiting(run).next().is_some()
 }
 
 fn waiting(run: &RunState) -> impl Iterator<Item = &ItemState> {

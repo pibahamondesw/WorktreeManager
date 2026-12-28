@@ -545,6 +545,9 @@ pub struct RunState {
     pub held_ms: u64,
 }
 
+/// The id of a routine's implicit item.
+pub const ROUTINE_ITEM: &str = "routine";
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SelectorSession {
     pub session_id: String,
@@ -1071,6 +1074,12 @@ impl RunState {
             self.reopened_at_ms = Some(at_ms);
             self.held_ms = 0;
         }
+    }
+
+    /// Whether the run is a routine's, by its implicit item. A campaign's run stays one after its
+    /// automation becomes a routine.
+    pub fn is_routine(&self) -> bool {
+        matches!(self.items.as_slice(), [item] if item.id == ROUTINE_ITEM)
     }
 
     /// The definition the run drives its items with now.

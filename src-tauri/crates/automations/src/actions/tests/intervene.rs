@@ -578,10 +578,11 @@ fn a_retry_names_the_item_and_leaves_the_other_items_of_its_run_alone() {
             "Other items of run {pair} are still going on its definition; retry item a on it instead"
         ))
     );
-    harness.executor.2.lock().unwrap().push(pair.clone());
+    let stopping = harness.recorded(Some(harness.hash()), &failed_at("check"));
+    harness.executor.2.lock().unwrap().push(stopping.clone());
     assert_eq!(
-        retry(&pair, Some("a")),
-        Err(format!("Run {pair} is still stopping; try again"))
+        retry(&stopping, None),
+        Err(format!("Run {stopping} is still stopping; try again"))
     );
 }
 

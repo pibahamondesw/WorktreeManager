@@ -113,7 +113,7 @@ impl RoutineExecutor {
         let history = self.store.events(name, &request.run_id)?;
         let payload = self.store.payload(name, &request.run_id)?;
         let resumed = run.items.iter().filter(|item| items.contains(&item.id));
-        if definition.selector.is_some() {
+        if !run.is_routine() {
             thread::scope(|scope| {
                 for state in resumed {
                     let (definition, payload, history) = (&definition, payload.as_ref(), &history);

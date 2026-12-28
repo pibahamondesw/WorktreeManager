@@ -380,9 +380,13 @@ impl RoutineExecutor {
         Ok((branch, Some(linked)))
     }
 
-    /// A completed item resets the failure count and a failed one counts, as runs do.
+    /// A completed item resets the failure count and a failed one counts, as runs do, until the
+    /// automation becomes a routine, whose count follows its own runs.
     fn count_item(&self, request: &RunRequest, status: ItemStatus) -> Result<(), String> {
-        if request.test || !matches!(status, ItemStatus::Completed | ItemStatus::Failed) {
+        let current = self.definitions.current(&request.automation);
+        let routine = current.is_some_and(|definition| definition.selector.is_none());
+        if routine || request.test || !matches!(status, ItemStatus::Completed | ItemStatus::Failed)
+        {
             return Ok(());
         }
         let writer = self.store.writer(&request.automation)?;

@@ -958,3 +958,12 @@ fn a_run_canceled_while_its_selector_ran_takes_no_items_and_records_no_failure()
     }
     assert_eq!(store.state(NAME).unwrap(), AutomationState::default());
 }
+
+#[test]
+fn the_id_of_a_routine_s_item_is_reserved() {
+    let output = br#"{"items":[{"id":"routine","version":"1"}]}"#;
+    assert_eq!(
+        parse_output(output).err(),
+        Some("selector item id is reserved: routine".into())
+    );
+}
