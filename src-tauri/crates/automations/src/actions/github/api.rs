@@ -1,8 +1,9 @@
 //! What GitHub event triggers read of a repository: its open pull requests, most recently
 //! updated first, with their latest reviews, comments, review requests, assignments and labels
-//! added, and its failed workflow runs; and of many repositories at once, only what tells
-//! whether their open pull requests changed. `gh` runs through the login shell as the watchers' does, so its own authentication applies, and
-//! GraphQL pauses with GitHub's rate limit as theirs does.
+//! added, those waiting for the owner's review however long ago they were updated, and its failed
+//! workflow runs; and of many repositories at once, only what tells whether their open pull
+//! requests changed. `gh` runs through the login shell as the watchers' does, so its own
+//! authentication applies, and GraphQL pauses with GitHub's rate limit as theirs does.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -18,25 +19,23 @@ use wtm_base::login_shell::LoginShell;
 
 const GH_TIMEOUT: Duration = Duration::from_secs(30);
 const QUERY: &str = r#"query AutomationTriggerPullRequests(
-  $owner: String!, $name: String!, $reviews: Boolean!, $comments: Boolean!, $timeline: Boolean!
+  $owner: String!, $name: String!, $reviews: Boolean!, $comments: Boolean!, $timeline: Boolean!,
+  $awaitingReview: Boolean!, $awaitingReviewSearch: String!
 ) {
   rateLimit { remaining resetAt }
   viewer { login }
   repository(owner: $owner, name: $name) {
+    nameWithOwner
     pullRequests(states: OPEN, first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) {
       nodes {
-        number title url isDraft createdAt updatedAt headRefName baseRefName headRefOid
-        author { login }
-        labels(first: 20) { nodes { name } }
-        assignees(first: 20) { nodes { login } }
-        reviewRequests(first: 20) { nodes { requestedReviewer { ...Requestee } } }
+        ...Described
         commits(last: 1) { nodes { commit { committedDate } } }
         reviews(last: 20) @include(if: $reviews) { nodes { databaseId state submittedAt url body author { login } } }
         comments(last: 20) @include(if: $comments) { nodes { databaseId createdAt url body author { login } } }
         timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT, ASSIGNED_EVENT, LABELED_EVENT]) @include(if: $timeline) {
           nodes {
             __typename
-            ... on ReviewRequestedEvent { id createdAt actor { login } requestedReviewer { ...Requestee } }
+            ...Requested
             ... on AssignedEvent { id createdAt actor { login } assignee { ... on Actor { login } } }
             ... on LabeledEvent { id createdAt actor { login } label { name } }
           }
@@ -44,6 +43,26 @@ const QUERY: &str = r#"query AutomationTriggerPullRequests(
       }
     }
   }
+  search(query: $awaitingReviewSearch, type: ISSUE, first: 50) @include(if: $awaitingReview) {
+    nodes {
+      ... on PullRequest {
+        ...Described
+        timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { __typename ...Requested } }
+      }
+    }
+  }
+}
+
+fragment Described on PullRequest {
+  number title url isDraft createdAt updatedAt headRefName baseRefName headRefOid
+  author { login }
+  labels(first: 20) { nodes { name } }
+  assignees(first: 20) { nodes { login } }
+  reviewRequests(first: 20) { nodes { requestedReviewer { ...Requestee } } }
+}
+
+fragment Requested on ReviewRequestedEvent {
+  id createdAt actor { login } requestedReviewer { ...Requestee }
 }
 
 fragment Requestee on RequestedReviewer {
@@ -72,6 +91,9 @@ pub struct Activity {
     /// The login `gh` acts as: the owner.
     pub viewer: String,
     pub pull_requests: Vec<PullRequest>,
+    /// Those waiting for the owner's review, which may not be among the latest updated. GitHub's
+    /// search takes a while to find new requests, so it does not replace `pull_requests`.
+    pub awaiting_review: Vec<PullRequest>,
     pub failed_runs: Vec<WorkflowRun>,
 }
 
@@ -310,7 +332,21 @@ fn numbers<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u64>, D::Er
 #[derive(Deserialize)]
 struct Data {
     viewer: Viewer,
-    repository: Option<Repository<PullRequest>>,
+    repository: Option<NamedRepository>,
+    search: Option<Search>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NamedRepository {
+    name_with_owner: String,
+    #[serde(flatten)]
+    activity: Repository<PullRequest>,
+}
+
+#[derive(Deserialize)]
+struct Search {
+    nodes: Vec<PullRequest>,
 }
 
 #[derive(Deserialize)]
@@ -388,6 +424,23 @@ impl ActivityReader {
         now_ms: u64,
         fields: super::ActivityFields,
     ) -> Result<Activity, String> {
+        let (current_name, activity) = self.read(slug, slug, now_ms, fields)?;
+        // Searches, unlike `repository`, find nothing under the former name of a renamed one.
+        if fields.awaiting_review && !current_name.eq_ignore_ascii_case(slug) {
+            let (_, activity) = self.read(slug, &current_name, now_ms, fields)?;
+            return Ok(activity);
+        }
+        Ok(activity)
+    }
+
+    /// The current name of `slug` and its activity, searching review requests in `searched`.
+    fn read(
+        &self,
+        slug: &str,
+        searched: &str,
+        now_ms: u64,
+        fields: super::ActivityFields,
+    ) -> Result<(String, Activity), String> {
         let (owner, name) = slug
             .split_once('/')
             .ok_or_else(|| format!("{slug} is not owner/name"))?;
@@ -397,16 +450,23 @@ impl ActivityReader {
             json!({
                 "owner": owner, "name": name,
                 "reviews": fields.reviews, "comments": fields.comments, "timeline": fields.timeline,
+                "awaitingReview": fields.awaiting_review,
+                "awaitingReviewSearch": awaiting_review_search(searched),
             }),
         )?;
         self.rate_limit.observe(&answer, now_ms);
         let data = Data::deserialize(&answer["data"]).map_err(unexpected)?;
         let repository = data.repository.ok_or_else(|| no_repository(slug))?;
-        Ok(Activity {
+        if fields.awaiting_review && data.search.is_none() {
+            return Err(format!("GitHub could not search review requests of {slug}"));
+        }
+        let activity = Activity {
             viewer: data.viewer.login,
-            pull_requests: repository.pull_requests,
+            pull_requests: repository.activity.pull_requests,
+            awaiting_review: data.search.map_or_else(Vec::new, |search| search.nodes),
             failed_runs: Vec::new(),
-        })
+        };
+        Ok((repository.name_with_owner, activity))
     }
 
     /// The latest failed workflow runs of `slug` (`owner/name`).
@@ -418,6 +478,10 @@ impl ActivityReader {
         let runs = Runs::deserialize(&runs).map_err(unexpected)?;
         Ok(runs.workflow_runs)
     }
+}
+
+fn awaiting_review_search(slug: &str) -> String {
+    format!("is:open is:pr user-review-requested:@me repo:{slug} sort:updated-desc")
 }
 
 /// Asks for each of `slugs` under its [`repo_alias`].
