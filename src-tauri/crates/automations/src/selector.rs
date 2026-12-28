@@ -16,7 +16,7 @@ use serde_json::{Map, Value};
 use super::scheduler::{is_active, record_failure};
 use super::store::events::{
     awaits_slot, EffectStatus, FailureReason, ItemState, ItemStatus, RunEvent, RunOutcome,
-    RunSource, RunState, RunStatus, SkipReason,
+    RunSource, RunState, RunStatus, SkipReason, ROUTINE_ITEM,
 };
 use super::store::{Actor, PauseReason, RunStore, Toggle};
 use wtm_base::github::{GithubError, GithubFailure};
@@ -411,8 +411,9 @@ fn free_slots(runs: &[RunState], active_pool: u64) -> u64 {
     active_pool.saturating_sub(holding)
 }
 
+/// A routine's item holds none: its runs are bounded by `concurrency`.
 fn holds_slot(item: &ItemState) -> bool {
-    matches!(item.status, ItemStatus::Queued | ItemStatus::Active)
+    item.id != ROUTINE_ITEM && matches!(item.status, ItemStatus::Queued | ItemStatus::Active)
 }
 
 /// The items awaiting a slot that the items going on leave room for, as `(run, item)`, oldest run
@@ -472,6 +473,9 @@ pub fn parse_output(stdout: &[u8]) -> Result<SelectorOutput, String> {
 }
 
 fn check_candidate(item: &Candidate) -> Result<(), String> {
+    if item.id == ROUTINE_ITEM {
+        return Err(format!("selector item id is reserved: {ROUTINE_ITEM}"));
+    }
     item_problem(&item.id, &item.version, &item.data)
         .map_or(Ok(()), |problem| Err(format!("selector {problem}")))
 }

@@ -491,10 +491,9 @@ fn a_waiting_item_whose_step_changed_kind_fails_and_retries_from_it() {
 }
 
 #[test]
-fn a_waiting_item_fails_when_its_step_is_gone_or_its_automation_is_no_longer_a_campaign() {
+fn a_waiting_item_fails_when_its_step_is_gone_or_no_longer_waits() {
     for changed in [
         format!("{CAMPAIGN}steps:\n  - id: renamed\n    wait: {{ signal: deploy }}\n"),
-        format!("{TARGET}steps:\n{KEPT_WAIT}"),
         format!("{CAMPAIGN}steps:\n  - id: go\n    agent: {{}}\n"),
     ] {
         let (harness, run_id) = waiting_on_a_changed_definition(KEPT_WAIT);

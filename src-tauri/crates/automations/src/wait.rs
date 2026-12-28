@@ -424,7 +424,7 @@ pub fn signal(
     let writer = store.writer(name)?;
     let run = store.run(name, signal.run_id)?;
     let history = store.events(name, signal.run_id)?;
-    let routine_ended = definition.selector.is_none() && !is_active(run.status);
+    let routine_ended = run.is_routine() && !is_active(run.status);
     let waiting: Vec<(String, u32)> = run
         .items
         .iter()

@@ -15,7 +15,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Runtime, State};
 
-use super::super::definition::{self, AutomationDefinition, StepKind, StepTask, TaskMode};
+use super::super::definition::{self, AutomationDefinition, Step, StepKind, StepTask, TaskMode};
 use super::super::operator::pass_limits;
 use super::super::pipeline::ACTIVE_TIME_BUDGET;
 use super::super::routine::HUMAN_TAKEOVER;
@@ -137,7 +137,7 @@ pub fn hand_back(
             run.id, item.id
         ));
     }
-    let routine = definition.selector.is_none();
+    let routine = run.is_routine();
     still_stopping(executor, &run, routine)?;
     let note = note
         .map(|note| note.trim().to_string())
@@ -172,7 +172,7 @@ pub fn retry(
     let name = &chosen.name;
     let run = store.run(name, target.run_id)?;
     let item = pick(&run, target.item)?;
-    let routine = chosen.selector.is_none();
+    let routine = run.is_routine();
     let taskless_routine = routine && chosen.target.task == TaskMode::None;
     if !retriable(&run, item, taskless_routine) {
         return Err(format!(
@@ -186,6 +186,9 @@ pub fn retry(
         newest(store, name, &run, item)?;
     }
     let step = retry_step(chosen, item, from)?;
+    if !routine {
+        keeps_its_item(chosen, item, &step)?;
+    }
     if run.pinned_hash() != Some(chosen.hash.as_str()) && others_open(&run, item) {
         return Err(format!(
             "Other items of run {} are still going on its definition; retry item {} on it instead",
@@ -386,6 +389,22 @@ fn retry_step(
         )
     };
     step.map(|step| step.id.clone()).ok_or_else(missing)
+}
+
+/// A campaign's item goes on as itself: a routine's step that defines the item would swap it.
+fn keeps_its_item(
+    chosen: &AutomationDefinition,
+    item: &ItemState,
+    step: &str,
+) -> Result<(), String> {
+    let defines = |candidate: &&Step| candidate.id == step && candidate.defines_item;
+    match chosen.steps.iter().find(defines) {
+        Some(_) => Err(format!(
+            "Step {step} would choose another item in place of {}; retry it from a later step",
+            item.id
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The goto counter a blocked item exhausted, such as `budget:repair_rounds`, which is its cause.

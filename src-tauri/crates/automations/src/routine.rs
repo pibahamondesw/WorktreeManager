@@ -55,7 +55,7 @@ use super::selector::sources::ItemSources;
 use super::selector::OpenPullRequests;
 use super::store::events::{
     FailureReason, ItemStatus, LoggedEvent, PermissionResolution, ProcessEnd, RequestKind,
-    RunEvent, RunOutcome, RunState, StepOutcome,
+    RunEvent, RunOutcome, RunState, StepOutcome, ROUTINE_ITEM,
 };
 use super::store::RunStore;
 use super::variables::Values;
@@ -73,7 +73,8 @@ pub(super) use waits::is_waiting_routine;
 use wtm_base::agent_session::{truncate_to, AgentBlock, AutomationItem, SettledRequest, TurnEnd};
 use wtm_base::agents::permission::{Grant, UnattendedMode};
 
-const ROUTINE_ITEM: &str = "routine";
+/// Why a campaign's item fails on the step that would choose a routine's item in its place.
+const ITEM_ALREADY_DEFINED: &str = "item_already_defined";
 const NOOP_REPLY: &str = "NOOP";
 /// Longest reply kept in the run log as a step's output.
 const MAX_RECORDED_REPLY: usize = 64 * 1024;
@@ -560,7 +561,7 @@ impl RoutineExecutor {
             request.run_id.clone(),
             item_drive.item.id.clone(),
         );
-        let routine = item_drive.definition.selector.is_none();
+        let routine = item_drive.item.id == ROUTINE_ITEM;
         self.driven.lock().unwrap().insert(key.clone(), routine);
         let driven = self.drive_steps(item_drive, &key);
         let mut items = self.driven.lock().unwrap();
@@ -943,6 +944,9 @@ impl<'a> ItemSteps<'a> {
     }
 
     fn run_step(&mut self, request: &StepRequest) -> Execution {
+        if request.step.defines_item && request.item != ROUTINE_ITEM {
+            return Execution::Finished(failed(ProcessEnd::Exited, ITEM_ALREADY_DEFINED));
+        }
         if let Some(execution) = self.without_task(request.step) {
             return execution;
         }
@@ -1170,11 +1174,10 @@ impl<'a> ItemSteps<'a> {
         if task.id == self.task.id {
             return;
         }
-        let campaign = self.definition.selector.is_some();
         self.evidence.push(RunEvent::TaskResolved {
             task_id: task.id.clone(),
             created,
-            item: campaign.then(|| request.item.to_string()),
+            item: (request.item != ROUTINE_ITEM).then(|| request.item.to_string()),
         });
         self.commands.context_mut().switch_task(&task);
         self.task = task;
