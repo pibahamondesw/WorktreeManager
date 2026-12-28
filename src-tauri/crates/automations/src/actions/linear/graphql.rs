@@ -10,12 +10,14 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
+use super::LinearEventTrigger;
+
 const ENDPOINT: &str = "https://api.linear.app/graphql";
 const MAX_PAGES: usize = 10;
 const TIMEOUT: Duration = Duration::from_secs(30);
-const QUERY: &str = r#"query AutomationTriggerIssues($since: DateTimeOrDuration!, $after: String) {
+const QUERY: &str = r#"query AutomationTriggerIssues($filter: IssueFilter!, $after: String) {
   viewer { id }
-  issues(filter: { updatedAt: { gt: $since } }, orderBy: updatedAt, first: 50, after: $after) {
+  issues(filter: $filter, orderBy: updatedAt, first: 50, after: $after) {
     pageInfo { hasNextPage endCursor }
     nodes {
       id identifier title url branchName description createdAt updatedAt
@@ -26,6 +28,9 @@ const QUERY: &str = r#"query AutomationTriggerIssues($since: DateTimeOrDuration!
       history(first: 25) { nodes { createdAt addedLabelIds fromState { name } toState { name } } }
     }
   }
+}"#;
+const NEWEST_QUERY: &str = r#"query AutomationTriggerNewestIssue {
+  issues(orderBy: updatedAt, first: 1) { nodes { updatedAt } }
 }"#;
 const MATCHING_QUERY: &str = r#"query AutomationItemIssues($filter: IssueFilter, $first: Int) {
   issues(filter: $filter, orderBy: updatedAt, first: $first) {
@@ -39,13 +44,60 @@ const MATCHING_QUERY: &str = r#"query AutomationItemIssues($filter: IssueFilter,
   }
 }"#;
 
+/// What Linear can tell of `triggers` before paginating. Names are matched loosely, since the
+/// event check ignores the spaces around them.
+pub(super) fn poll_filter<'a>(
+    since: &str,
+    triggers: impl Iterator<Item = &'a LinearEventTrigger>,
+) -> Value {
+    let updated = json!({"updatedAt": {"gt": since}});
+    let mut alternatives = Vec::new();
+    for trigger in triggers {
+        let mut criteria = Map::new();
+        if let Some(team) = &trigger.team {
+            criteria.insert(
+                "team".into(),
+                json!({"or": [
+                    {"key": {"eqIgnoreCase": team}},
+                    {"name": {"containsIgnoreCase": team}}
+                ]}),
+            );
+        }
+        if let Some(label) = &trigger.label {
+            criteria.insert(
+                "labels".into(),
+                json!({"name": {"containsIgnoreCase": label}}),
+            );
+        }
+        if let Some(person) = &trigger.assignee {
+            let assignee = if person == "me" {
+                json!({"isMe":{"eq":true}})
+            } else {
+                json!({"or": [
+                    {"email": {"eqIgnoreCase": person}},
+                    {"name": {"containsIgnoreCase": person}},
+                    {"displayName": {"containsIgnoreCase": person}}
+                ]})
+            };
+            criteria.insert("assignee".into(), assignee);
+        }
+        if criteria.is_empty() {
+            return updated;
+        }
+        if !alternatives.contains(&criteria) {
+            alternatives.push(criteria);
+        }
+    }
+    json!({"and": [updated, {"or": alternatives}]})
+}
+
 /// Reads the app's Linear credentials from Keychain: `{setup, workspaces: {<id>: <key>}}`.
 pub type SecretReader = Arc<dyn Fn() -> Result<Option<String>, String> + Send + Sync>;
 
 /// Issues a workspace's Linear key can see.
 pub trait LinearIssues: Send + Sync {
-    /// The issues updated after `since` (RFC 3339), newest pages first.
-    fn updated_since(&self, workspace_id: &str, since: &str) -> Result<UpdatedIssues, String>;
+    /// The matching issues, newest pages first.
+    fn updated(&self, workspace_id: &str, filter: &Value) -> Result<UpdatedIssues, String>;
 }
 
 /// Issues matching a filter, for declarative selectors.
@@ -63,6 +115,9 @@ pub trait LinearSearch: Send + Sync {
 pub struct UpdatedIssues {
     /// The owner of the key, for `assignee: me`.
     pub viewer_id: String,
+    /// The newest `updatedAt` of the workspace, matching or not, read before `issues` so that
+    /// they include every matching change up to it.
+    pub newest_update: Option<String>,
     pub issues: Vec<Issue>,
 }
 
@@ -162,9 +217,16 @@ struct IssuesPage {
 }
 
 #[derive(Deserialize)]
-struct Matching {
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
+struct Matching<T> {
     #[serde(deserialize_with = "nodes")]
-    issues: Vec<Issue>,
+    issues: Vec<T>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IssueUpdate {
+    updated_at: String,
 }
 
 #[derive(Deserialize)]
@@ -203,9 +265,18 @@ impl GraphqlLinear {
             .ok_or_else(|| format!("Workspace {workspace_id} has no Linear API key"))
     }
 
-    fn page(&self, key: &str, since: &str, after: Option<&str>) -> Result<Page, String> {
-        let body = json!({ "query": QUERY, "variables": { "since": since, "after": after } });
+    fn page(&self, key: &str, filter: &Value, after: Option<&str>) -> Result<Page, String> {
+        let body = json!({ "query": QUERY, "variables": { "filter": filter, "after": after } });
         self.post(key, &body)
+    }
+
+    fn newest_update(&self, key: &str) -> Result<Option<String>, String> {
+        let newest: Matching<IssueUpdate> = self.post(key, &json!({ "query": NEWEST_QUERY }))?;
+        Ok(newest
+            .issues
+            .into_iter()
+            .next()
+            .map(|issue| issue.updated_at))
     }
 
     fn post<T: DeserializeOwned>(&self, key: &str, body: &Value) -> Result<T, String> {
@@ -225,13 +296,18 @@ impl GraphqlLinear {
 }
 
 impl LinearIssues for GraphqlLinear {
-    fn updated_since(&self, workspace_id: &str, since: &str) -> Result<UpdatedIssues, String> {
+    fn updated(&self, workspace_id: &str, filter: &Value) -> Result<UpdatedIssues, String> {
         let key = self.key(workspace_id)?;
-        let mut updated = UpdatedIssues::default();
+        let mut updated = UpdatedIssues {
+            newest_update: self
+                .newest_update(&key)
+                .map_err(|error| redact(error, &key))?,
+            ..UpdatedIssues::default()
+        };
         let mut after = None;
         for _ in 0..MAX_PAGES {
             let page = self
-                .page(&key, since, after.as_deref())
+                .page(&key, filter, after.as_deref())
                 .map_err(|error| redact(error, &key))?;
             updated.viewer_id = page.viewer.id;
             updated.issues.extend(page.issues.nodes);
@@ -240,7 +316,9 @@ impl LinearIssues for GraphqlLinear {
                 return Ok(updated);
             }
         }
-        log::warn!("Linear has more than {MAX_PAGES} pages of issues updated since {since}; the oldest are skipped");
+        log::warn!(
+            "Linear has more than {MAX_PAGES} pages of matching issues; the oldest are skipped"
+        );
         Ok(updated)
     }
 }
@@ -255,7 +333,7 @@ impl LinearSearch for GraphqlLinear {
         let key = self.key(workspace_id)?;
         let body =
             json!({ "query": MATCHING_QUERY, "variables": { "filter": filter, "first": limit } });
-        let matching: Matching = self
+        let matching: Matching<Issue> = self
             .post(&key, &body)
             .map_err(|error| redact(error, &key))?;
         Ok(matching.issues)

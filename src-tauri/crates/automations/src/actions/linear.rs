@@ -79,7 +79,13 @@ impl LinearTriggers {
             let Some(since) = watched.iter().map(|(_, cursor)| *cursor).min() else {
                 continue;
             };
-            match self.linear.updated_since(&workspace_id, &stamp(since)) {
+            let filter = graphql::poll_filter(
+                &stamp(since),
+                watched
+                    .iter()
+                    .flat_map(|(definition, _)| &definition.trigger.linear_events),
+            );
+            match self.linear.updated(&workspace_id, &filter) {
                 Ok(updated) => {
                     poll.failures = 0;
                     let polled = format!(
@@ -155,7 +161,8 @@ fn watched<'a>(
     watched
 }
 
-/// Moves the cursor to the newest change Linear returned.
+/// Moves the cursor to the newest change of the workspace, whether or not its issue matched:
+/// otherwise an issue that starts matching the polled conditions would fire for its old changes.
 fn advance(
     store: &RunStore,
     definition: &AutomationDefinition,
@@ -165,7 +172,9 @@ fn advance(
     let newest = updated
         .issues
         .iter()
-        .filter_map(|issue| instant(&issue.updated_at))
+        .map(|issue| &issue.updated_at)
+        .chain(&updated.newest_update)
+        .filter_map(|at| instant(at))
         .max()
         .filter(|newest| *newest > cursor);
     if let Some(newest) = newest {

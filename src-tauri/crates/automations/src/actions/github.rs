@@ -45,8 +45,40 @@ pub struct GithubTriggers {
     repositories: HashMap<String, Result<String, String>>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+struct ActivityFields {
+    reviews: bool,
+    comments: bool,
+    timeline: bool,
+}
+
+impl ActivityFields {
+    fn for_listeners(listeners: &[Listener]) -> Self {
+        let mut fields = Self::default();
+        for listener in listeners {
+            for trigger in &listener.definition.trigger.github_events {
+                if !listens(trigger, &listener.repo_id) {
+                    continue;
+                }
+                match trigger.kind {
+                    GithubEventKind::ReviewReceived => fields.reviews = true,
+                    GithubEventKind::Mentioned => fields.comments = true,
+                    GithubEventKind::ReviewRequested
+                    | GithubEventKind::Assigned
+                    | GithubEventKind::Labeled => fields.timeline = true,
+                    GithubEventKind::Opened
+                    | GithubEventKind::Updated
+                    | GithubEventKind::CiFailed => {}
+                }
+            }
+        }
+        fields
+    }
+}
+
 #[derive(Default)]
 struct Poll {
+    fields: ActivityFields,
     due_at_ms: i64,
     failures: u32,
     /// What was last read of the repository.
@@ -80,7 +112,7 @@ impl Poll {
         let activity = match current {
             Some(activity) => activity,
             None => {
-                let read = reader.activity(slug, now_ms)?;
+                let read = reader.activity(slug, now_ms, self.fields)?;
                 self.settled = known == Some(read.snapshot());
                 read
             }
@@ -134,6 +166,15 @@ impl GithubTriggers {
         let asked_at_ms = now_ms.max(0) as u64;
         let mut listening = self.listening(store, definitions);
         listening.retain(|slug, _| self.polls.entry(slug.clone()).or_default().due_at_ms <= now_ms);
+        for (slug, listeners) in &listening {
+            let poll = self.polls.entry(slug.clone()).or_default();
+            let fields = ActivityFields::for_listeners(listeners);
+            if fields != poll.fields {
+                poll.fields = fields;
+                poll.settled = false;
+                poll.activity = None;
+            }
+        }
         // Before the pull requests, so that the ones the runs are for are among them.
         let mut failed_runs = self.failed_runs(&listening, asked_at_ms);
         let mut snapshots = self.snapshots(listening.keys(), asked_at_ms);

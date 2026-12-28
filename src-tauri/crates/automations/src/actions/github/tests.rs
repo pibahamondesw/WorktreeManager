@@ -133,6 +133,7 @@ struct FakeGithub {
     snapshots_fail: Mutex<bool>,
     spent: Mutex<bool>,
     asked: Mutex<Vec<String>>,
+    selections: Mutex<Vec<Value>>,
     asked_snapshots: Mutex<Vec<Vec<String>>>,
     asked_runs: Mutex<Vec<String>>,
     runs_asked_after_snapshots: Mutex<bool>,
@@ -203,6 +204,25 @@ impl FakeGithub {
     }
 }
 
+/// `answer` without what the query's `@include` leaves out.
+fn only_included(mut answer: Value, variables: &Value) -> Value {
+    let pull_requests = answer
+        .pointer_mut("/data/repository/pullRequests/nodes")
+        .and_then(Value::as_array_mut);
+    for pr in pull_requests.into_iter().flatten() {
+        for (field, variable) in [
+            ("reviews", "reviews"),
+            ("comments", "comments"),
+            ("timelineItems", "timeline"),
+        ] {
+            if variables[variable] == false {
+                pr.as_object_mut().unwrap().remove(field);
+            }
+        }
+    }
+    answer
+}
+
 impl GithubActivity for FakeGithub {
     fn repository(&self, checkout: &str) -> Result<String, String> {
         self.resolved.lock().unwrap().push(checkout.into());
@@ -218,6 +238,7 @@ impl GithubActivity for FakeGithub {
         if query.contains("AutomationTriggerSnapshots") {
             return self.snapshots(&variables);
         }
+        self.selections.lock().unwrap().push(variables.clone());
         let slug = format!("{}/{}", variables["owner"], variables["name"]).replace('"', "");
         self.asked.lock().unwrap().push(slug.clone());
         let mut graphql = self.graphql.lock().unwrap();
@@ -231,7 +252,7 @@ impl GithubActivity for FakeGithub {
                 .unwrap_or_else(|| answer(Vec::new())),
         };
         last.insert(slug, answer.clone());
-        Ok(answer)
+        Ok(only_included(answer, &variables))
     }
 
     fn rest(&self, path: &str) -> Result<Value, GithubError> {
@@ -1184,7 +1205,9 @@ fn the_reader_reports_unexpected_answers() {
     let github = Arc::new(FakeGithub::default());
     let reader = ActivityReader::new(github.clone());
     assert_eq!(
-        reader.activity("acme", 0).unwrap_err(),
+        reader
+            .activity("acme", 0, ActivityFields::default())
+            .unwrap_err(),
         "acme is not owner/name"
     );
     github.answer(
@@ -1192,12 +1215,14 @@ fn the_reader_reports_unexpected_answers() {
         Ok(json!({ "data": { "viewer": { "login": "ada" }, "repository": null } })),
     );
     assert_eq!(
-        reader.activity("acme/api", 0).unwrap_err(),
+        reader
+            .activity("acme/api", 0, ActivityFields::default())
+            .unwrap_err(),
         "GitHub has no repository acme/api"
     );
     github.answer("acme/api", Ok(json!({ "errors": [{ "message": "Bad" }] })));
     assert!(reader
-        .activity("acme/api", 0)
+        .activity("acme/api", 0, ActivityFields::default())
         .unwrap_err()
         .starts_with("Unexpected GitHub answer"));
     github.answer_runs("acme/api", json!({ "message": "Not Found" }));
@@ -1215,7 +1240,9 @@ fn the_reader_reports_unexpected_answers() {
         "commits": { "nodes": [] }
     })]);
     github.answer("acme/api", Ok(bare));
-    let activity = reader.activity("acme/api", 0).unwrap();
+    let activity = reader
+        .activity("acme/api", 0, ActivityFields::default())
+        .unwrap();
     assert_eq!(activity.viewer, "ada");
     let parsed = &activity.pull_requests[0];
     assert_eq!(
@@ -1360,4 +1387,58 @@ fn the_cli_reads_the_github_origin_of_a_checkout() {
     );
     git(&["remote", "add", "origin", "git@github.com:acme/api.git"]);
     assert_eq!(gh.repository(&checkout).unwrap(), "acme/api");
+}
+
+#[test]
+fn a_new_subscription_refreshes_only_the_repository_needing_more_fields() {
+    let mut harness = settled(BOTH);
+    harness.scratch.define(
+        "more",
+        "target: { workspace: Acme, repos: [api, web] }
+trigger:
+  event:
+    - { source: github, type: pr.mentioned, where: { repo: api } }
+    - { source: github, type: pr.review_requested, where: { repo: api } }
+",
+    );
+    harness.scratch.set_state("more", true, &[]);
+    harness.poll(120);
+    assert_eq!(harness.github.asked(), ["acme/api"]);
+    let queries = harness.github.selections.lock().unwrap();
+    assert_eq!(queries[0]["comments"], false);
+    assert_eq!(queries[0]["timeline"], false);
+    assert_eq!(
+        queries.last().unwrap(),
+        &json!({
+            "owner":"acme", "name":"api", "reviews":true, "comments":true, "timeline":true
+        })
+    );
+}
+
+#[test]
+fn each_event_type_requests_only_the_activity_it_needs() {
+    let mut harness = Harness::new();
+    let mut requested = |kind: &str, seconds: i64| {
+        harness.scratch.define(
+            "one",
+            &format!(
+                "target: {{ workspace: Acme, repos: [api] }}
+trigger:
+  event: [{{ source: github, type: {kind} }}]
+"
+            ),
+        );
+        harness.scratch.set_state("one", true, &[]);
+        harness.poll(seconds);
+        let fields = harness.triggers.polls["acme/api"].fields;
+        (fields.reviews, fields.comments, fields.timeline)
+    };
+    assert_eq!(requested("pr.opened", 0), (false, false, false));
+    assert_eq!(requested("pr.review_received", 60), (true, false, false));
+    assert_eq!(requested("pr.updated", 120), (false, false, false));
+    assert_eq!(requested("pr.mentioned", 180), (false, true, false));
+    assert_eq!(requested("pr.ci_failed", 240), (false, false, false));
+    assert_eq!(requested("pr.review_requested", 300), (false, false, true));
+    assert_eq!(requested("pr.assigned", 360), (false, false, true));
+    assert_eq!(requested("pr.labeled", 420), (false, false, true));
 }

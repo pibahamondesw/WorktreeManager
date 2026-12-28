@@ -346,13 +346,14 @@ fn outcomes_after_the_cursor_fire_once_per_trigger_key() {
         ]
     );
     let asked = harness.circleci.asked();
+    assert!(!asked.iter().any(|path| path == "/v2/pipeline/p3/workflow"));
+    assert!(!asked.iter().any(|path| path == "/v2/pipeline/p4/workflow"));
     for path in [
         "/v2/me",
         "/v2/project/gh/acme/api/pipeline",
         "/v2/pipeline/p1/workflow?page-token=a%20b%3D",
         "/v2/workflow/w1b/job",
         "/v2/workflow/w2/job",
-        "/v2/workflow/w3/job",
         "/v1.1/project/gh/acme/api/7",
         "https://output.example/7",
         "/v1.1/project/gh/acme/api/9",
@@ -491,6 +492,44 @@ fn projects_are_polled_once_due_and_back_off_after_failures() {
     assert_eq!(
         harness.poll(420),
         vec![("listener".into(), "circleci:w1:success".into(), false)]
+    );
+}
+
+#[test]
+fn running_jobs_are_read_only_for_pipelines_a_job_listener_matches() {
+    let mut harness = Harness::new();
+    harness.scratch.define("workflows", LISTENER);
+    harness.scratch.define(
+        "jobs",
+        "target: { workspace: Acme, repos: [api] }
+trigger:
+  event: [{ source: circleci, type: job.failed, where: { branch: main } }]
+",
+    );
+    harness.scratch.set_state("workflows", true, Some(T0));
+    harness.scratch.set_state("jobs", true, Some(T0));
+    harness.items(
+        "/v2/project/gh/acme/api/pipeline",
+        json!([
+            pipeline("p1", Some("main"), "bob", &after(10)),
+            pipeline("p2", Some("feature"), "bob", &after(10)),
+        ]),
+    );
+    for (pipeline, id) in [("p1", "w1"), ("p2", "w2")] {
+        harness.items(
+            &format!("/v2/pipeline/{pipeline}/workflow"),
+            json!([workflow(id, "running", None)]),
+        );
+    }
+    harness.poll(60);
+    assert_eq!(
+        harness.circleci.asked(),
+        [
+            "/v2/project/gh/acme/api/pipeline",
+            "/v2/pipeline/p1/workflow",
+            "/v2/workflow/w1/job",
+            "/v2/pipeline/p2/workflow",
+        ]
     );
 }
 
