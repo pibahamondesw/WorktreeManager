@@ -16,12 +16,12 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use super::alerts::AlertHooks;
 use super::permission::PermissionMode;
 use super::{
     AgentAdapter, AgentCapabilities, ChatRequest, ConversationFork, ForkMethod, LaunchContext,
     LaunchSpec,
 };
-use crate::commands::agent_alerts::AlertHooks;
 use crate::commands::agent_usage::{NoUsage, UsageSource};
 use crate::commands::chat::claude::ClaudeProvider;
 use crate::commands::chat::{ChatItem, Launch, SessionList};

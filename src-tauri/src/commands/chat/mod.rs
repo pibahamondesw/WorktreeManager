@@ -47,6 +47,8 @@ pub mod shell;
 mod snapshot_budget_tests;
 mod subagents;
 pub mod tabs;
+#[cfg(test)]
+pub mod test_support;
 mod turns;
 mod window;
 
@@ -55,13 +57,6 @@ pub(crate) use conversations::ConversationFork;
 pub(crate) use headless::HeadlessRequest;
 pub use interrupted::record_interrupted_sessions;
 pub(crate) use model::{ChatItem, ItemKind, PlanUsage, Question, QuestionOption, UsageWindow};
-#[cfg(test)]
-pub(crate) mod test_support {
-    pub(crate) use super::model::{
-        ChatEvent, ChatProvider, ChatResponse, ChatSnapshot, ChatStatus, PendingKind,
-        ProviderOutput,
-    };
-}
 pub(crate) use sessions::{exchange, truncate, SessionList, SessionSummary, LIST_LIMIT};
 
 use std::collections::HashMap;
@@ -77,7 +72,7 @@ use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
-use super::agent_alerts;
+use super::agents::alerts;
 use super::agents::permission::{PendingResolution, PermissionPolicy};
 use super::agents::{AgentAdapter, Agents, ChatRequest};
 use super::process::OwnedProcess;
@@ -628,17 +623,17 @@ fn start_session(
         history,
     } = launch;
     command
-        .env(agent_alerts::TASK_ENV, &owner.task_id)
-        .env(agent_alerts::SURFACE_ENV, "chat");
+        .env(alerts::TASK_ENV, &owner.task_id)
+        .env(alerts::SURFACE_ENV, "chat");
     if owner.origin == ChatOrigin::User && !owner.is_side() {
         let tab = owner.tab.as_deref().unwrap_or(tabs::MAIN_TAB);
         command
-            .env(agent_alerts::CHAT_AGENT_ENV, &owner.agent)
-            .env(agent_alerts::CHAT_TAB_ENV, tab);
+            .env(alerts::CHAT_AGENT_ENV, &owner.agent)
+            .env(alerts::CHAT_TAB_ENV, tab);
     } else {
         command
-            .env_remove(agent_alerts::CHAT_AGENT_ENV)
-            .env_remove(agent_alerts::CHAT_TAB_ENV);
+            .env_remove(alerts::CHAT_AGENT_ENV)
+            .env_remove(alerts::CHAT_TAB_ENV);
     }
     let session = ChatSession::spawn(command, provider, setup)?;
     {
@@ -2106,6 +2101,7 @@ pub fn chat_list(registry: State<'_, ChatRegistry>) -> Vec<ChatInfo> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::model::{ChatItem, ItemKind};
+    use super::test_support::{insert_live_session, set_turn};
     use super::*;
     use crate::commands::agents::permission::PendingDefault;
 
@@ -2240,55 +2236,6 @@ pub(crate) mod tests {
             idle_compaction: None,
         };
         ChatSession::spawn(command, Box::new(Echo), setup).unwrap()
-    }
-
-    pub(crate) fn insert_live_session(
-        registry: &ChatRegistry,
-        task_id: &str,
-        agent: &str,
-        conversation: Option<&str>,
-    ) {
-        insert_live_tab_session(registry, task_id, agent, None, conversation);
-    }
-
-    pub(crate) fn insert_live_tab_session(
-        registry: &ChatRegistry,
-        task_id: &str,
-        agent: &str,
-        tab: Option<&str>,
-        conversation: Option<&str>,
-    ) {
-        let session = spawn("sleep 60", Arc::default(), Arc::default());
-        {
-            let turns = &mut session.shared.lock().unwrap().turns;
-            match conversation {
-                Some(id) => {
-                    turns.change_conversation(id.into());
-                }
-                None => *turns = Default::default(),
-            }
-        }
-        let slot = tabs::slot(agent, tab);
-        registry.sessions.lock().unwrap().insert(
-            format!("{task_id}:{slot}"),
-            ChatOwner::user(task_id, agent, tab),
-            session,
-        );
-        set_turn(registry, task_id, &slot, false);
-    }
-
-    pub(crate) fn set_turn(registry: &ChatRegistry, task_id: &str, agent: &str, in_progress: bool) {
-        let status = if in_progress {
-            ChatStatus::Busy
-        } else {
-            ChatStatus::Idle
-        };
-        registry
-            .with_session(task_id, agent, |session| {
-                session.shared.lock().unwrap().snapshot.status = status;
-                Ok(())
-            })
-            .unwrap();
     }
 
     #[test]

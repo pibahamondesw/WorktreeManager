@@ -6,12 +6,12 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+use super::alerts::{AlertHooks, HookSpec};
 use super::permission::{PermissionMode, PermissionPolicy, UnattendedPolicy, UnenforcedRules};
 use super::{
     AgentAdapter, AgentCapabilities, ChatRequest, ConversationFork, ForkMethod, LaunchContext,
     LaunchSpec,
 };
-use crate::commands::agent_alerts::{AlertHooks, HookSpec};
 use crate::commands::agent_usage::UsageSource;
 use crate::commands::chat::codex::{initialize_params, thread_items, CodexProvider};
 use crate::commands::chat::{

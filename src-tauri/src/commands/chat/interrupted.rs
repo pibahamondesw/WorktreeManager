@@ -132,7 +132,7 @@ pub fn chat_interrupted_clear<R: Runtime>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::insert_live_session;
+    use super::super::test_support::insert_live_session;
     use super::*;
     use tauri::test::{mock_builder, mock_context, noop_assets};
 

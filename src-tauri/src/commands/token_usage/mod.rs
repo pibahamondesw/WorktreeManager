@@ -1,4 +1,4 @@
-//! Tokens and estimated cost of a task, a Linear issue or an automation run, built from the
+//! Tokens and estimated cost of a task, a Linear issue or a set of conversations, built from the
 //! session logs each agent keeps on disk.
 
 pub(crate) mod claude;
@@ -13,16 +13,13 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime};
 
 use super::agents::Agents;
-use super::automations::store::{
-    events::{LoggedEvent, RunEvent, RunState},
-    RunStore,
-};
 use super::chat::claude::unix_seconds;
 use ledger::{merge, Ledgers};
 
@@ -170,7 +167,7 @@ pub struct UsageTask {
     pub created_at: String,
 }
 
-struct UsageHistory {
+pub struct UsageHistory {
     agents: Agents,
     app_data: PathBuf,
 }
@@ -228,14 +225,17 @@ impl UsageHistory {
         Ok(summarize(&self.ledgers().issue(issue)?))
     }
 
-    /// The requests of the run's conversations while it ran: the task's chat may go on with one
-    /// of them before or after.
-    fn run(&self, store: &RunStore, name: &str, run_id: &str) -> Result<TokenUsage, String> {
-        let run = store.run(name, run_id)?;
-        let conversations = run_conversations(&store.events(name, run_id)?);
+    /// The requests of `conversations` within `period`, in Unix seconds. `tasks` are the ones they
+    /// belong to, whose records keep what the agents have pruned.
+    pub fn conversations(
+        &self,
+        conversations: Vec<String>,
+        tasks: &BTreeSet<&String>,
+        period: RangeInclusive<i64>,
+    ) -> Result<TokenUsage, String> {
         let ledgers = self.ledgers();
         let mut records = Vec::new();
-        for task_id in run_tasks(&run) {
+        for task_id in tasks {
             records.extend(ledgers.task(task_id)?.records);
         }
         records.retain(|record| {
@@ -249,10 +249,7 @@ impl UsageHistory {
             records.extend(logged);
         }
         let mut records = merge(records);
-        let seconds = |millis: u64| (millis / 1000) as i64;
-        let started = run.claimed_at_ms.map_or(i64::MIN, seconds);
-        let ended = run.ended_at_ms.map_or(i64::MAX, seconds);
-        records.retain(|record| (started..=ended).contains(&record.at));
+        records.retain(|record| period.contains(&record.at));
         Ok(summarize(&records))
     }
 }
@@ -272,27 +269,7 @@ fn with_canonical(folders: Vec<String>) -> Vec<String> {
     folders.into_iter().chain(resolved).collect()
 }
 
-/// A step that resumed after a restart may have left more than one conversation.
-fn run_conversations(events: &[LoggedEvent]) -> Vec<String> {
-    events
-        .iter()
-        .filter_map(|logged| match &logged.event {
-            RunEvent::SessionStarted {
-                conversation_id, ..
-            } => conversation_id.clone(),
-            _ => None,
-        })
-        .collect()
-}
-
-fn run_tasks(run: &RunState) -> BTreeSet<&String> {
-    run.task_id
-        .iter()
-        .chain(run.items.iter().filter_map(|item| item.task_id.as_ref()))
-        .collect()
-}
-
-async fn read_history<R: Runtime, T: Send + 'static>(
+pub async fn read_history<R: Runtime, T: Send + 'static>(
     app: &AppHandle<R>,
     read: impl FnOnce(UsageHistory) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
@@ -318,14 +295,4 @@ pub async fn token_usage_issue<R: Runtime>(
     tasks: Vec<UsageTask>,
 ) -> Result<TokenUsage, String> {
     read_history(&app, move |history| history.issue(&issue, tasks)).await
-}
-
-#[tauri::command]
-pub async fn token_usage_run<R: Runtime>(
-    app: AppHandle<R>,
-    name: String,
-    run_id: String,
-) -> Result<TokenUsage, String> {
-    let store = RunStore::of(&app)?;
-    read_history(&app, move |history| history.run(&store, &name, &run_id)).await
 }

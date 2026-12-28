@@ -226,7 +226,7 @@ mod tests {
     use super::super::history::chat_user_messages;
     use super::super::resume::{resume_due, ResumeStore, ScheduledResume};
     use super::super::tabs::chat_tab_has_messages;
-    use super::super::tests::{insert_live_session, insert_live_tab_session, set_turn};
+    use super::super::test_support::{insert_live_session, insert_live_tab_session, set_turn};
     use super::super::{
         chat_open, chat_session_archive, chat_session_rename, OpenMode, AUTOMATION_DRIVES_TAB,
     };

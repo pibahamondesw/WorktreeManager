@@ -144,7 +144,7 @@ mod tests {
 
     use super::*;
     use crate::commands::chat::interrupted::{InterruptedSession, InterruptedStore};
-    use crate::commands::chat::tests::{insert_live_session, set_turn};
+    use crate::commands::chat::test_support::{insert_live_session, set_turn};
 
     fn app(tag: &str) -> App<MockRuntime> {
         let dir = std::env::temp_dir().join(format!("wm-lifecycle-{tag}-{}", std::process::id()));

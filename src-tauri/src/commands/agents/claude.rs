@@ -14,6 +14,7 @@ use std::time::UNIX_EPOCH;
 
 use serde_json::{json, Value};
 
+use super::alerts::{AlertHooks, HookSpec};
 use super::permission::{
     Grant, PermissionMode, PermissionPolicy, UnattendedMode, UnattendedPolicy,
     ALWAYS_DENIED_COMMANDS,
@@ -22,7 +23,6 @@ use super::{
     AgentAdapter, AgentCapabilities, ChatRequest, ConversationFork, ForkLaunch, ForkMethod,
     ForkRequest, LaunchContext, LaunchSpec,
 };
-use crate::commands::agent_alerts::{AlertHooks, HookSpec};
 use crate::commands::agent_usage::UsageSource;
 use crate::commands::chat::claude::{
     fork_point, history, launch_args, projects_dir, session_exists, ClaudeProvider,

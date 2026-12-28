@@ -313,7 +313,7 @@ mod tests {
         ChatItem, DetailFormat, PendingKind, PendingRequest, PermissionDenial, Question,
         UnansweredRequest,
     };
-    use super::super::tests::{insert_live_session, set_turn};
+    use super::super::test_support::{insert_live_session, set_turn};
     use super::super::Shared;
     use super::*;
     use serde_json::json;

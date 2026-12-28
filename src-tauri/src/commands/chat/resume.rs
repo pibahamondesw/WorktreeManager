@@ -288,7 +288,8 @@ pub fn chat_resume_cancel<R: Runtime>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{set_turn, spawn};
+    use super::super::test_support::set_turn;
+    use super::super::tests::spawn;
     use super::*;
     use crate::commands::agents::Agents;
     use std::sync::Arc;

@@ -9,8 +9,6 @@ use super::*;
 use crate::commands::agents::{
     claude::Claude, codex::Codex, grok::Grok, opencode::OpenCode, replay::Replay,
 };
-use crate::commands::automations::store::events::{RunEvent, RunSource, RunTrigger};
-use crate::commands::automations::store::Claim;
 
 const WORKTREE: &str = "/worktrees/feature";
 const CLAUDE_LOGS: &str = ".claude/projects/-worktrees-feature";
@@ -300,110 +298,6 @@ fn task_ids_never_leave_the_record_directory() {
     }
 }
 
-fn claimed_run(store: &RunStore) -> String {
-    let writer = store.writer("babysitter").unwrap();
-    let Claim::Created(run_id) = writer
-        .claim(RunTrigger {
-            source: RunSource::Manual,
-            trigger_key: "manual".into(),
-            scheduled_for: None,
-            definition_hash: None,
-            test: false,
-            task_id: None,
-        })
-        .unwrap()
-    else {
-        panic!("expected a new run")
-    };
-    run_id
-}
-
-fn finished_run(home: &Home, store: &RunStore) -> String {
-    let run_id = claimed_run(store);
-    let writer = store.writer("babysitter").unwrap();
-    writer
-        .append(
-            &run_id,
-            &RunEvent::TaskResolved {
-                task_id: "t1".into(),
-                created: false,
-                item: None,
-            },
-        )
-        .unwrap();
-    for (attempt, conversation) in [(1, "c1"), (2, "pruned")] {
-        writer
-            .append(
-                &run_id,
-                &RunEvent::SessionStarted {
-                    item: "i1".into(),
-                    step: "fix".into(),
-                    attempt,
-                    session_id: "s1".into(),
-                    conversation_id: Some(conversation.into()),
-                },
-            )
-            .unwrap();
-    }
-    let now = utc_timestamp(
-        store
-            .run("babysitter", &run_id)
-            .unwrap()
-            .claimed_at_ms
-            .unwrap(),
-    );
-    home.claude("pruned", &[reply("m0", &now, 1)]);
-    home.history().task(task("t1")).unwrap();
-    fs::remove_dir_all(home.0.join(".claude")).unwrap();
-    home.claude(
-        "c1",
-        &[
-            reply("before", "2020-01-01T00:00:00Z", 1),
-            reply("during", &now, 1),
-        ],
-    );
-    home.claude("unrelated", &[reply("m9", &now, 1)]);
-    run_id
-}
-
-/// The UTC timestamp of `millis`, as agents log it.
-fn utc_timestamp(millis: u64) -> String {
-    let seconds = (millis / 1000) as i64;
-    let days = seconds.div_euclid(86_400);
-    let date = (0..)
-        .flat_map(|year| {
-            (1..=12).flat_map(move |month| (1..=31).map(move |day| (year, month, day)))
-        })
-        .map(|(year, month, day)| format!("{:04}-{month:02}-{day:02}", 2026 + year))
-        .find(|date| unix_seconds(&format!("{date}T00:00:00Z")) == Some(days * 86_400))
-        .unwrap();
-    let time = seconds.rem_euclid(86_400);
-    format!(
-        "{date}T{:02}:{:02}:{:02}Z",
-        time / 3600,
-        time / 60 % 60,
-        time % 60
-    )
-}
-
-#[test]
-fn a_run_counts_its_conversations_only_while_it_ran() {
-    let home = Home::new();
-    let store = RunStore::new(&home.0.join("app"));
-    let run_id = finished_run(&home, &store);
-    let requests = || {
-        let usage = home.history().run(&store, "babysitter", &run_id);
-        usage.unwrap().totals.requests
-    };
-    assert_eq!(requests(), 2);
-
-    let writer = store.writer("babysitter").unwrap();
-    let now = utc_timestamp(CREATED_MS * 2);
-    writer.append(&run_id, &RunEvent::Canceled).unwrap();
-    home.claude("c1", &[reply("after", &now, 1)]);
-    assert_eq!(requests(), 1);
-}
-
 #[test]
 fn a_codex_subagent_counts_with_its_session() {
     let home = Home::new();
@@ -436,10 +330,8 @@ fn commands_read_the_agents_and_data_of_the_app() {
     };
     assert!(block_on(Box::pin(token_usage_task(handle.clone(), none))).is_err());
     let issue = format!("NONE-{}", uuid::Uuid::new_v4());
-    let usage = block_on(Box::pin(token_usage_issue(handle.clone(), issue, vec![]))).unwrap();
+    let usage = block_on(Box::pin(token_usage_issue(handle, issue, vec![]))).unwrap();
     assert_eq!(usage.totals, UsageTotals::default());
-    let missing = token_usage_run(handle, "babysitter".into(), "missing".into());
-    assert!(block_on(Box::pin(missing)).is_err());
 }
 
 const CREATED_MS: u64 = 1_796_169_600_000;
@@ -692,16 +584,6 @@ fn other_files_beside_the_records_are_ignored() {
 }
 
 #[test]
-fn a_run_without_conversations_used_nothing() {
-    let home = Home::new();
-    home.claude("c1", &[reply("m1", "2026-12-02T00:00:00Z", 1)]);
-    let store = RunStore::new(&home.0.join("app"));
-    let run_id = claimed_run(&store);
-    let usage = home.history().run(&store, "babysitter", &run_id).unwrap();
-    assert_eq!(usage.totals.requests, 0);
-}
-
-#[test]
 fn folders_are_also_searched_with_their_symlinks_resolved() {
     let home = Home::new();
     let folder = home.0.join("folder");
@@ -713,4 +595,31 @@ fn folders_are_also_searched_with_their_symlinks_resolved() {
         folders,
         [unresolved.to_str().unwrap(), resolved.to_str().unwrap()]
     );
+}
+
+#[test]
+fn conversations_count_within_a_period_with_what_their_tasks_recorded() {
+    let home = Home::new();
+    home.claude("pruned", &[reply("m1", "2026-12-02T00:00:00Z", 1)]);
+    home.history().task(task("t1")).unwrap();
+    fs::remove_dir_all(home.0.join(".claude")).unwrap();
+    home.claude(
+        "c1",
+        &[
+            reply("m2", "2026-12-02T00:00:00Z", 1),
+            reply("late", "2026-12-04T00:00:00Z", 1),
+        ],
+    );
+    home.claude("unrelated", &[reply("m3", "2026-12-02T00:00:00Z", 1)]);
+    let requests = |conversations: &[&str]| {
+        let conversations = conversations.iter().map(|id| id.to_string()).collect();
+        let until = unix_seconds("2026-12-03T00:00:00Z").unwrap();
+        let tasks = ["t1".to_string()];
+        let usage =
+            home.history()
+                .conversations(conversations, &tasks.iter().collect(), i64::MIN..=until);
+        usage.unwrap().totals.requests
+    };
+    assert_eq!(requests(&["c1", "pruned"]), 2);
+    assert_eq!(requests(&[]), 0);
 }

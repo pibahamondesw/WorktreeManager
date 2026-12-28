@@ -596,7 +596,7 @@ mod tests {
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap();
         let registry = app.state::<ChatRegistry>();
-        crate::commands::chat::tests::insert_live_tab_session(
+        crate::commands::chat::test_support::insert_live_tab_session(
             &registry,
             "t1",
             "claude",

@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde_json::{json, Value};
 
@@ -1766,10 +1767,18 @@ fn usage_window(id: &str, window: &Value) -> Option<UsageWindow> {
     })
 }
 
+static APP_VERSION: OnceLock<&'static str> = OnceLock::new();
+
+/// The version of the app, which this crate cannot read from its own manifest.
+pub fn set_app_version(version: &'static str) {
+    let _ = APP_VERSION.set(version);
+}
+
 /// How WorktreeManager introduces itself to `codex app-server`.
 pub(crate) fn initialize_params() -> Value {
+    let version = APP_VERSION.get().unwrap_or(&env!("CARGO_PKG_VERSION"));
     json!({
-        "clientInfo": { "name": "worktreemanager", "title": "WorktreeManager", "version": env!("CARGO_PKG_VERSION") },
+        "clientInfo": { "name": "worktreemanager", "title": "WorktreeManager", "version": version },
         "capabilities": { "experimentalApi": true, "requestAttestation": false },
     })
 }
@@ -2206,6 +2215,12 @@ mod tests {
     use super::*;
 
     const LAUNCH: &str = r#"{"data":{"agent":"codex","continued":false,"conversationId":"th2","sessionId":"s2","subagent":true,"tab":"a1","taskId":"t2"},"ok":true}"#;
+
+    #[test]
+    fn codex_is_told_the_version_of_the_app() {
+        set_app_version("1.2.3");
+        assert_eq!(initialize_params()["clientInfo"]["version"], "1.2.3");
+    }
 
     #[test]
     fn command_reads_keep_paths_in_live_and_restored_items() {

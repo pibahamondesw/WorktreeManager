@@ -2604,12 +2604,12 @@ fn codex_hand_overs_stay_unnamed_and_a_busy_chat_or_a_running_one_with_a_schema_
 
     let tab = opened.tab.clone();
     let schema = json!({ "agent": "codex", "tab": tab, "schema": { "type": "object" } });
-    super::tests::set_turn(&registry, "task", &slot, false);
+    super::test_support::set_turn(&registry, "task", &slot, false);
     assert_eq!(
         hand_over(&fixture, schema),
         Err("A schema needs a new conversation; leave out the tab".into())
     );
-    super::tests::set_turn(&registry, "task", &slot, true);
+    super::test_support::set_turn(&registry, "task", &slot, true);
     assert_eq!(
         hand_over(&fixture, json!({ "agent": "codex", "tab": tab })),
         Err("The chat tab has a turn in progress; send to it there".into())

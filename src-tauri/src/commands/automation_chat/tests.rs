@@ -11,7 +11,7 @@ use crate::commands::agents::claude::Claude;
 use crate::commands::agents::codex::Codex;
 use crate::commands::agents::permission::Grant;
 use crate::commands::automations::definition::AgentSettings;
-use crate::commands::chat::tests::{insert_live_session, set_turn};
+use crate::commands::chat::test_support::{insert_live_session, set_turn};
 use crate::commands::login_shell::remember_availability;
 use crate::test_support::write_executable;
 

@@ -3,6 +3,7 @@ pub mod agent_notifications;
 pub mod agent_usage;
 pub mod agents;
 pub mod automation_chat;
+pub mod automation_usage;
 pub mod chat;
 #[cfg(target_os = "macos")]
 pub mod checkout_cache;

@@ -18,12 +18,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
+use super::alerts::AlertHooks;
 use super::permission::{PermissionMode, PermissionPolicy};
 use super::{
     AgentAdapter, AgentCapabilities, ChatRequest, ConversationFork, ForkLaunch, ForkMethod,
     ForkRequest, LaunchContext, LaunchSpec,
 };
-use crate::commands::agent_alerts::AlertHooks;
 use crate::commands::agent_usage::{NoUsage, UsageSource};
 use crate::commands::chat::acp::{
     compactions, initialize_params, replayed_items, AcpHooks, AcpProvider, HookAnswer, HookRequest,
@@ -32,10 +32,9 @@ use crate::commands::chat::acp::{
 use crate::commands::chat::{
     exchange, truncate, ChatItem, Launch, SessionList, SessionSummary, LIST_LIMIT,
 };
-use crate::commands::code_server::runtime::random_id;
-use crate::commands::embedded::{loopback_client, poll_until_ready, ServerProcess};
 use crate::commands::login_shell::{cli_available, LoginShell};
 use crate::commands::token_usage::{opencode::OpenCodeTokenUsage, TokenUsageSource};
+use wtm_base::server_process::{loopback_client, poll_until_ready, random_id, ServerProcess};
 
 #[path = "opencode_requests.rs"]
 mod requests;

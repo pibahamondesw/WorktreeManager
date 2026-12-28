@@ -3,6 +3,7 @@
 //! configured and where its plan usage is read from. Callers look the adapter up once by id; the
 //! terminal and chat layers only execute what the adapter returns.
 
+pub mod alerts;
 pub mod claude;
 pub mod codex;
 pub mod grok;
@@ -16,12 +17,12 @@ use std::sync::Arc;
 use serde_json::Value;
 use tauri::{AppHandle, Manager, Runtime};
 
-use super::agent_alerts::AlertHooks;
 use super::agent_usage::UsageSource;
 use super::chat::{ChatItem, ConversationFork, Launch, SessionList};
 use super::token_usage::TokenUsageSource;
 
 pub use super::login_shell::LaunchSpec;
+use alerts::AlertHooks;
 use permission::PermissionPolicy;
 pub use wtm_base::agents::{permission, AgentCapabilities, AgentDescriptor, ForkMethod};
 

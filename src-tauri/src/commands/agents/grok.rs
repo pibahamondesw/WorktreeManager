@@ -14,13 +14,13 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use super::alerts::AlertHooks;
 use super::claude::tool_rules;
 use super::permission::{PermissionMode, PermissionPolicy, UnattendedMode, UnattendedPolicy};
 use super::{
     AgentAdapter, AgentCapabilities, ChatRequest, ConversationFork, ForkLaunch, ForkMethod,
     ForkRequest, LaunchContext, LaunchSpec,
 };
-use crate::commands::agent_alerts::AlertHooks;
 use crate::commands::agent_usage::{NoUsage, UsageSource};
 use crate::commands::chat::acp::{
     initialize_params, replayed_items, sign_in_error, AcpHooks, AcpProvider,
