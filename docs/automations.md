@@ -143,6 +143,8 @@ The app reports these events with `source: app`. Each carries its task, and the 
 
 With `source: linear`, the app polls Linear with the Linear key of the target workspace, read from Keychain, once a minute and backing off up to 15 minutes after failures. It only polls workspaces with an enabled automation listening, from the app process, so it works with the window hidden. The run gets the issue and the change as its payload (untrusted), and no task.
 
+The app combines the `team`, `label` and `assignee` conditions of enabled listeners in one GraphQL filter per workspace. Matching any listener is enough to fetch an issue. A listener without those conditions needs all updated issues. The app checks each event locally, including the state entered in its history, which can differ from the current state. A poll reads up to 500 matching issues, newest first. A scheduled check of pending work can recover changes outside that window.
+
 | `type`                | When                                                  | `trigger_key`                           |
 | --------------------- | ----------------------------------------------------- | --------------------------------------- |
 | `issue.created`       | An issue was created.                                 | `issue:<id>:created:<createdAt>`        |
@@ -150,7 +152,7 @@ With `source: linear`, the app polls Linear with the Linear key of the target wo
 | `issue.state_changed` | An issue moved to another state.                      | `issue:<id>:state_changed:<changed at>` |
 
 - `where` takes `team` (key or name), `label` (a label name; for `issue.label_added`, one of the labels added) and `assignee` (email, name, display name, or `me` for the owner of the key), and for `issue.state_changed` only `state` (the state entered, such as `In Review`), all case-insensitive.
-- Each automation keeps the newest `updatedAt` it has seen as `linear_cursor` in `state.json`. The first poll after enabling only records it, and pausing drops it, so changes made before enabling or while paused never fire.
+- Each automation keeps the newest `updatedAt` of the workspace, matching or not, as `linear_cursor` in `state.json`, so an issue that starts matching later does not fire for its older changes. The first poll after enabling only records it, and pausing drops it, so changes made before enabling or while paused never fire.
 - Issues whose description carries the fixed start of the automation's own markers (`tracker.linear.marker` and `linear.upsert` overrides, up to their first variable other than `{automation}`) are its own doing and never fire it. The actor cannot tell them apart: the engine writes with the owner's key.
 - A missing key or a failed query fires nothing and is logged without the key; the next poll backs off.
 

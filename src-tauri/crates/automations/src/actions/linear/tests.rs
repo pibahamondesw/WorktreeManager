@@ -103,7 +103,7 @@ impl Executor for FakeExecutor {
 #[derive(Default)]
 struct FakeLinear {
     answers: Mutex<VecDeque<Result<UpdatedIssues, String>>>,
-    asked: Mutex<Vec<(String, String)>>,
+    asked: Mutex<Vec<(String, Value)>>,
 }
 
 impl FakeLinear {
@@ -111,17 +111,17 @@ impl FakeLinear {
         self.answers.lock().unwrap().push_back(answer);
     }
 
-    fn asked(&self) -> Vec<(String, String)> {
+    fn asked(&self) -> Vec<(String, Value)> {
         std::mem::take(&mut self.asked.lock().unwrap())
     }
 }
 
 impl LinearIssues for FakeLinear {
-    fn updated_since(&self, workspace_id: &str, since: &str) -> Result<UpdatedIssues, String> {
+    fn updated(&self, workspace_id: &str, filter: &Value) -> Result<UpdatedIssues, String> {
         self.asked
             .lock()
             .unwrap()
-            .push((workspace_id.into(), since.into()));
+            .push((workspace_id.into(), filter.clone()));
         self.answers
             .lock()
             .unwrap()
@@ -247,6 +247,7 @@ fn entry(created_at: &str, labels: &[&str], states: Option<(&str, &str)>) -> His
 fn updated(issues: Vec<Issue>) -> UpdatedIssues {
     UpdatedIssues {
         viewer_id: "u1".into(),
+        newest_update: None,
         issues,
     }
 }
@@ -300,7 +301,10 @@ fn matching_changes_fire_once_per_trigger_key_and_advance_the_cursor() {
     harness.linear.answer(Ok(changed_issues()));
     let fired = harness.poll(60);
 
-    assert_eq!(harness.linear.asked(), vec![("w1".into(), T0.into())]);
+    assert_eq!(
+        harness.linear.asked(),
+        vec![("w1".into(), json!({"updatedAt":{"gt":T0}}))]
+    );
     let run = |key: &str| ("triage".to_string(), key.to_string(), false);
     assert_eq!(
         fired,
@@ -388,13 +392,19 @@ fn workspaces_are_polled_once_due_and_back_off_after_failures() {
 
     harness.linear.answer(Err("Linear answered 500".into()));
     harness.poll(60);
-    assert_eq!(harness.linear.asked(), vec![("w2".into(), T0.into())]);
+    assert_eq!(
+        harness.linear.asked(),
+        vec![("w2".into(), json!({"updatedAt":{"gt":T0}}))]
+    );
 
     harness.poll(120);
     assert_eq!(harness.linear.asked(), Vec::new());
 
     harness.poll(180);
-    assert_eq!(harness.linear.asked(), vec![("w2".into(), T0.into())]);
+    assert_eq!(
+        harness.linear.asked(),
+        vec![("w2".into(), json!({"updatedAt":{"gt":T0}}))]
+    );
     assert_eq!(harness.scratch.cursor("listener").as_deref(), Some(T0));
 
     harness.linear.answer(Ok(updated(vec![issue(
@@ -492,6 +502,11 @@ fn keychain(bundle: Result<Option<&'static str>, &'static str>) -> SecretReader 
 
 const BUNDLE: &str = r#"{"setup":"lin_setup","workspaces":{"w1":"lin_api_secret123","w2":"  "}}"#;
 
+fn newest() -> (u16, String) {
+    let body = json!({ "data": { "issues": { "nodes": [{ "updatedAt": T0 }] } } });
+    (200, body.to_string())
+}
+
 fn page(ids: &[&str], next: Option<&str>) -> (u16, String) {
     let nodes: Vec<Value> = ids
         .iter()
@@ -517,12 +532,19 @@ fn page(ids: &[&str], next: Option<&str>) -> (u16, String) {
 
 #[test]
 fn the_query_pages_through_issues_with_the_workspace_key() {
-    let server = serve(vec![page(&["a1"], Some("c1")), page(&["b2"], None)]);
+    let server = serve(vec![
+        newest(),
+        page(&["a1"], Some("c1")),
+        page(&["b2"], None),
+    ]);
     let linear = GraphqlLinear::at(keychain(Ok(Some(BUNDLE))), &server.url);
 
-    let updated = linear.updated_since("w1", T0).unwrap();
+    let updated = linear
+        .updated("w1", &json!({"updatedAt":{"gt":T0}}))
+        .unwrap();
 
     assert_eq!(updated.viewer_id, "u1");
+    assert_eq!(updated.newest_update.as_deref(), Some(T0));
     let ids: Vec<_> = updated
         .issues
         .iter()
@@ -538,16 +560,26 @@ fn the_query_pages_through_issues_with_the_workspace_key() {
     assert!(requests[0]
         .to_ascii_lowercase()
         .contains("authorization: lin_api_secret123\r\n"));
-    assert!(requests[0].contains(r#""after":null"#));
-    assert!(requests[0].contains(r#""since":"2026-11-10T12:00:00.000Z""#));
-    assert!(requests[1].contains(r#""after":"c1""#));
+    assert!(!requests[0].contains("filter"));
+    assert!(requests[1].contains(r#""after":null"#));
+    assert!(requests[1].contains(r#""gt":"2026-11-10T12:00:00.000Z""#));
+    assert!(requests[2].contains(r#""after":"c1""#));
 }
 
 #[test]
 fn the_query_stops_after_its_page_limit() {
-    let server = serve(vec![page(&["a1"], Some("next")); 10]);
+    let mut answers = vec![newest()];
+    answers.extend(vec![page(&["a1"], Some("next")); 10]);
+    let server = serve(answers);
     let linear = GraphqlLinear::at(keychain(Ok(Some(BUNDLE))), &server.url);
-    assert_eq!(linear.updated_since("w1", T0).unwrap().issues.len(), 10);
+    assert_eq!(
+        linear
+            .updated("w1", &json!({"updatedAt":{"gt":T0}}))
+            .unwrap()
+            .issues
+            .len(),
+        10
+    );
 }
 
 #[test]
@@ -564,7 +596,11 @@ fn query_failures_never_carry_the_key() {
     ]);
     let linear = GraphqlLinear::at(keychain(Ok(Some(BUNDLE))), &server.url);
     let failures: Vec<String> = (0..4)
-        .map(|_| linear.updated_since("w1", T0).unwrap_err())
+        .map(|_| {
+            linear
+                .updated("w1", &json!({"updatedAt":{"gt":T0}}))
+                .unwrap_err()
+        })
         .collect();
     assert_eq!(
         failures[..3],
@@ -577,7 +613,9 @@ fn query_failures_never_carry_the_key() {
     assert!(failures[3].starts_with("Unexpected Linear answer: "));
 
     let unreachable = GraphqlLinear::at(keychain(Ok(Some(BUNDLE))), "http://127.0.0.1:9/graphql");
-    let failure = unreachable.updated_since("w1", T0).unwrap_err();
+    let failure = unreachable
+        .updated("w1", &json!({"updatedAt":{"gt":T0}}))
+        .unwrap_err();
     assert!(
         failure.starts_with("Linear could not be reached: "),
         "{failure}"
@@ -599,7 +637,12 @@ fn query_failures_never_carry_the_key() {
         (Ok(Some(BUNDLE)), "w3", "Workspace w3 has no Linear API key"),
     ] {
         let linear = GraphqlLinear::at(keychain(bundle), "http://127.0.0.1:9/graphql");
-        assert_eq!(linear.updated_since(workspace, T0).unwrap_err(), expected);
+        assert_eq!(
+            linear
+                .updated(workspace, &json!({"updatedAt":{"gt":T0}}))
+                .unwrap_err(),
+            expected
+        );
     }
     for failure in failures.iter().chain([&failure]) {
         assert!(!failure.contains(KEY));
@@ -640,5 +683,86 @@ fn a_filter_query_reads_the_matching_issues_with_the_workspace_key() {
     assert_eq!(
         missing.issues_matching("w1", filter, 25).unwrap_err(),
         "Keychain holds no Linear credentials"
+    );
+}
+
+#[test]
+fn poll_combines_only_current_issue_conditions_across_listeners() {
+    let mut harness = Harness::new();
+    for (name, events) in [
+        ("bugs", "    - { source: linear, type: issue.created, where: { team: eng, label: bug, assignee: me } }
+    - { source: linear, type: issue.label_added, where: { team: eng, label: bug, assignee: me } }"),
+        ("changes", "    - { source: linear, type: issue.state_changed, where: { assignee: Ada, state: Done } }"),
+    ] {
+        harness.scratch.define(name, &format!("target: {{ workspace: Beta, repos: [web] }}\ntrigger:\n  event:\n{events}\n"));
+        harness.scratch.set_state(name, true, Some(T0));
+    }
+    harness.poll(0);
+    let requests = harness.linear.asked();
+    assert_eq!(requests.len(), 1);
+    let filter = &requests[0].1;
+    assert_eq!(filter["and"][0], json!({"updatedAt": {"gt": T0}}));
+    let alternatives = filter["and"][1]["or"].as_array().unwrap();
+    assert_eq!(alternatives.len(), 2);
+    assert!(alternatives.contains(&json!({
+        "team": {"or": [{"key": {"eqIgnoreCase": "eng"}}, {"name": {"containsIgnoreCase": "eng"}}]},
+        "labels": {"name": {"containsIgnoreCase": "bug"}},
+        "assignee": {"isMe": {"eq": true}}
+    })));
+    assert!(alternatives.contains(&json!({"assignee": {"or": [
+        {"email": {"eqIgnoreCase": "Ada"}},
+        {"name": {"containsIgnoreCase": "Ada"}},
+        {"displayName": {"containsIgnoreCase": "Ada"}}
+    ]}})));
+}
+
+#[test]
+fn an_issue_that_starts_matching_does_not_fire_for_its_old_changes() {
+    let mut harness = Harness::new();
+    harness.scratch.define(
+        "mine",
+        "target: { workspace: Beta, repos: [web] }
+trigger:
+  event: [{ source: linear, type: issue.created, where: { assignee: me } }]
+",
+    );
+    harness.scratch.set_state("mine", true, Some(T0));
+    harness.linear.answer(Ok(UpdatedIssues {
+        newest_update: Some("2026-11-10T12:00:30.000Z".into()),
+        ..updated(Vec::new())
+    }));
+    assert_eq!(harness.poll(60), Vec::new());
+    assert_eq!(
+        harness.scratch.cursor("mine").as_deref(),
+        Some("2026-11-10T12:00:30.000Z")
+    );
+
+    harness.linear.answer(Ok(updated(vec![issue(
+        "a1",
+        "2026-11-10T12:00:30.000Z",
+        "2026-11-10T12:01:30.000Z",
+    )])));
+    assert_eq!(harness.poll(120), Vec::new());
+}
+
+#[test]
+fn a_listener_without_issue_conditions_keeps_the_poll_wide() {
+    let mut harness = Harness::new();
+    for (name, conditions) in [("bugs", "{ label: bug }"), ("done", "{ state: Done }")] {
+        harness.scratch.define(
+            name,
+            &format!(
+                "target: {{ workspace: Beta, repos: [web] }}
+trigger:
+  event: [{{ source: linear, type: issue.state_changed, where: {conditions} }}]
+"
+            ),
+        );
+        harness.scratch.set_state(name, true, Some(T0));
+    }
+    harness.poll(0);
+    assert_eq!(
+        harness.linear.asked(),
+        vec![("w2".into(), json!({"updatedAt":{"gt":T0}}))]
     );
 }
