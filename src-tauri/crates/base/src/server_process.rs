@@ -1,5 +1,3 @@
-use std::fs::File;
-use std::io::Read;
 use std::process::{ChildStdout, Command};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -73,9 +71,7 @@ pub fn poll_until_ready<T>(
 
 pub fn random_id() -> Result<String, String> {
     let mut bytes = [0u8; 24];
-    File::open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut bytes))
-        .map_err(|error| error.to_string())?;
+    getrandom::fill(&mut bytes).map_err(|error| error.to_string())?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
@@ -89,7 +85,7 @@ pub fn loopback_client(timeout: Option<Duration>) -> reqwest::blocking::Client {
         .unwrap_or_default()
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -100,6 +96,7 @@ mod tests {
         assert_ne!(id, random_id().unwrap());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_stopped_server_cannot_be_spawned_and_readiness_ends_with_its_process() {
         let server = ServerProcess::default();
@@ -113,6 +110,7 @@ mod tests {
         assert!(server.spawn(&mut Command::new("/bin/sleep")).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn readiness_returns_the_first_ready_value_or_its_error() {
         let server = ServerProcess::default();

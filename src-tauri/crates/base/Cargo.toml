@@ -17,6 +17,7 @@ log = "0.4"
 regex = "1"
 portable-pty = "0.9"
 libc = "0.2"
+getrandom = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "blocking"] }
 uuid = { version = "1", features = ["v4"] }
 
