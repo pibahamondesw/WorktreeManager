@@ -1,24 +1,16 @@
 import { prKey, useGithubPrStatuses } from "../../services/github";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Badge } from "../ui/Badge";
 import { GithubPrStatus, PullRequestInfo } from "../../types";
 import {
   CiChecksShare,
   CiDisplayState,
   CiStateIcon,
-  PullRequestDisplayState,
   PullRequestStateIcon,
   ReviewStateIcon,
 } from "../ui/Icons";
+import { PULL_REQUEST_STATE_COLORS, PullRequestDisplayState } from "../ui/pullRequestState";
 import { PullRequestChecksPopover } from "./PullRequestChecksPopover";
 import { TaskTags } from "./TaskTags";
-
-const prBadgeVariants: Record<string, "success" | "accent" | "danger" | "default"> = {
-  merged: "accent",
-  closed: "danger",
-};
-
-const isInactivePr = (state: string) => state === "draft" || state === "closed";
 
 function prDisplayState(
   state: string,
@@ -90,15 +82,10 @@ export function PullRequestLinks({
               : `#${pr.number} (${displayState}): ${pr.title}`
           }
           className={`pointer-events-auto inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-            isInactivePr(draft ? "draft" : state) ? "text-text-muted" : "text-accent"
+            PULL_REQUEST_STATE_COLORS[prDisplayState(state, draft, false)]
           } hover:text-accent-hover`}
         >
           <PullRequestStateIcon state={displayState} className="flex-shrink-0" />#{pr.number}
-          {showBadges && state !== "open" && state !== "draft" && (
-            <Badge subtle variant={prBadgeVariants[state] ?? "default"}>
-              {state}
-            </Badge>
-          )}
         </button>
         {showBadges && status && state === "open" && (
           <>

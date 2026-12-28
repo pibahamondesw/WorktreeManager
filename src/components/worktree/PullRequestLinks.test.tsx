@@ -81,7 +81,6 @@ it("omits CI when no checks exist and hides active chips for merged PRs", async 
   await act(() => refreshGithubPrs([pr, { ...pr, number: 2 }]));
   expect(screen.queryByRole("button", { name: /^CI / })).not.toBeInTheDocument();
   expect(screen.getAllByRole("img", { name: "Changes requested" })).toHaveLength(1);
-  expect(screen.getByText("merged")).toBeInTheDocument();
   expect(screen.queryByText("Mark as ready")).not.toBeInTheDocument();
 });
 
@@ -195,7 +194,7 @@ it("reports a ready failure without losing the draft", async () => {
   expect(screen.getByTitle("#1 (draft): One")).toBeInTheDocument();
 });
 
-it("omits the default open badge without GitHub data and preserves inactive states", () => {
+it("shows the state without badges when there is no GitHub data", () => {
   render(
     <PullRequestLinks
       prs={[
@@ -206,9 +205,11 @@ it("omits the default open badge without GitHub data and preserves inactive stat
     />
   );
   expect(screen.queryByText("open")).not.toBeInTheDocument();
-  expect(screen.getByText("closed")).toBeInTheDocument();
-  expect(screen.getByText("merged")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "#1" })).toBeInTheDocument();
+  expect(screen.queryByText("closed")).not.toBeInTheDocument();
+  expect(screen.queryByText("merged")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "#1" })).toHaveClass("text-success");
+  expect(screen.getByRole("button", { name: "#2" })).toHaveClass("text-danger");
+  expect(screen.getByRole("button", { name: "#3" })).toHaveClass("text-merged");
 });
 
 it("shows a distinct state icon for draft, open, merged, closed and conflicting PRs", async () => {
@@ -233,6 +234,10 @@ it("shows a distinct state icon for draft, open, merged, closed and conflicting 
     "#4 (closed): One",
     "#5 (conflicts): One",
   ]);
+  const colors = ["text-text-muted", "text-success", "text-merged", "text-danger", "text-success"];
+  numbers.forEach((number, i) =>
+    expect(screen.getByRole("button", { name: `#${number}` })).toHaveClass(colors[i])
+  );
   const icons = numbers.map(
     (number) => screen.getByRole("button", { name: `#${number}` }).querySelector("path")!.outerHTML
   );

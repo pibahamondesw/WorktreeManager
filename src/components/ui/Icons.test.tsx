@@ -60,7 +60,7 @@ it("shows each agent's logo and a generic icon for agents without their own", ()
 it.each([
   ["open", "lucide-git-pull-request", "text-success"],
   ["draft", "lucide-git-pull-request-draft", "text-text-muted"],
-  ["merged", "lucide-git-merge", "text-accent"],
+  ["merged", "lucide-git-merge", "text-merged"],
   ["closed", "lucide-git-pull-request-closed", "text-danger"],
   ["conflicts", "lucide-triangle-exclamation-point", "text-warning"],
 ] as const)("draws the %s pull request state in its color", (state, glyph, color) => {
