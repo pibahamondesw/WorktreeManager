@@ -1,6 +1,6 @@
 import { taskLinearStore } from "./taskLinear";
 import { githubPrStatus, refreshGithubPrs, resetGithubCache } from "./github";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { DEFAULT_STATE, AppState, EditorApp, Task, Workspace } from "../types";
 import { Operations, CreateTaskInput } from "./operations";
@@ -11,7 +11,7 @@ import { restorePinnedPlace, restoreTaskPin } from "./taskPins";
 import { compareTaskPins, normalizeTasks } from "../utils";
 import { taskNoteFileName } from "./notes";
 import { closeTaskSessions } from "./taskSessions";
-import { DetectedStep, dismissTaskSetup, getTaskSetup } from "./taskSetup";
+import { clearTaskSetup, DetectedStep, dismissTaskSetup, getTaskSetup } from "./taskSetup";
 import { ResolvedScripts, resetScriptApprovalsCache } from "./repoScripts";
 import { loadScriptApprovals, persist } from "./store";
 import { MemoryWorktreeLifecycle } from "./memoryWorktreeLifecycle";
@@ -1093,6 +1093,116 @@ describe("repository scripts", () => {
     const result = await operations.createTask({ ...input, baseRefs: { api: "origin/feature" } });
     expect(lifecycle.targets("runDetectedSetup")).toEqual([webPath]);
     expect(result.setup?.[0].steps.at(-1)).toEqual({ stage: "detected", status: "waiting" });
+  });
+
+  it("restores a waiting setup after a restart and runs it only once approved", async () => {
+    const { operations, lifecycle } = scripted(
+      declared({ setup: "make setup", setupHash: "setup-hash" })
+    );
+    const { data } = await operations.createTask(input);
+    expect(data.setupWaiting).toEqual(["api"]);
+
+    clearTaskSetup(data.id);
+    await operations.restoreWaitingSetup(data.id);
+    expect(lifecycle.scriptRuns).toEqual([]);
+    expect(waitingStep(data.id)).toMatchObject({ stage: "script", message: "make setup" });
+    expect(getTaskSetup(data.id)?.warnings.map((warning) => warning.message)).toEqual([
+      "Review the setup script from .worktreemanager.toml before it runs.",
+    ]);
+
+    await operations.rerunRepoSetup(data.id, "api", "approve");
+    expect(lifecycle.scriptRuns.map((run) => run.script)).toEqual(["make setup"]);
+    expect(operations.task(data.id).setupWaiting).toBeUndefined();
+  });
+
+  it("never runs an approved script while restoring its waiting setup", async () => {
+    vi.mocked(loadScriptApprovals).mockResolvedValue({ "/repos/api": ["setup-hash"] });
+    const { operations, lifecycle } = scripted(
+      declared({ setup: "make setup", setupHash: "setup-hash" }),
+      [{ ...task, setupWaiting: ["api"] }]
+    );
+    clearTaskSetup(task.id);
+    await operations.restoreWaitingSetup(task.id);
+    expect(lifecycle.scriptRuns).toEqual([]);
+    expect(operations.task(task.id).setupWaiting).toEqual(["api"]);
+    clearTaskSetup(task.id);
+  });
+
+  it.each([
+    {
+      failure: "the repository config is invalid",
+      fail: (lifecycle: MemoryWorktreeLifecycle) =>
+        lifecycle.scripts.set("/repos/api", "Invalid config"),
+    },
+    {
+      failure: "detection fails",
+      fail: (lifecycle: MemoryWorktreeLifecycle) => lifecycle.fail("prepareDetectedSetup"),
+    },
+    {
+      failure: "a required tool is missing",
+      fail: (lifecycle: MemoryWorktreeLifecycle) => {
+        const steps: DetectedStep[] = [
+          { stage: "python", status: "error", message: "uv is not installed" },
+        ];
+        lifecycle.detectedSteps = () => steps;
+        vi.spyOn(lifecycle, "prepareDetectedSetup").mockResolvedValue({
+          worktreePath: task.members[0].path,
+          steps,
+          approvalHash: null,
+        });
+      },
+    },
+  ])("keeps a setup waiting when $failure while restoring it", async ({ fail }) => {
+    onTestFinished(() => clearTaskSetup(task.id));
+    const { operations, lifecycle } = fixture([{ ...task, setupWaiting: ["api"] }]);
+    fail(lifecycle);
+    await operations.restoreWaitingSetup(task.id);
+    expect(getTaskSetup(task.id)?.repos[0].steps.at(-1)?.status).toBe("error");
+    expect(operations.task(task.id).setupWaiting).toEqual(["api"]);
+  });
+
+  it("warns when the worktree of a waiting setup no longer exists", async () => {
+    onTestFinished(() => clearTaskSetup(task.id));
+    const { operations, lifecycle } = fixture([{ ...task, setupWaiting: ["api"] }]);
+    vi.spyOn(lifecycle, "readScripts").mockResolvedValue({ ...noScripts, present: false });
+    await expect(operations.restoreWaitingSetup(task.id)).rejects.toMatchObject({
+      code: "not_found",
+    });
+    expect(getTaskSetup(task.id)?.warnings).toEqual([
+      { stage: "setup", repoId: "api", message: "The worktree no longer exists." },
+    ]);
+  });
+
+  it("keeps the steps of a dismissed setup when it is reviewed again", async () => {
+    const { operations } = scripted(declared({ setup: "make setup", setupHash: "setup-hash" }));
+    const { data } = await operations.createTask(input);
+    dismissTaskSetup(data.id);
+    const shown = getTaskSetup(data.id);
+    await operations.restoreWaitingSetup(data.id);
+    expect(getTaskSetup(data.id)).toBe(shown);
+  });
+
+  it("tracks each repository's waiting setup on its own", async () => {
+    const { operations, lifecycle } = fixture();
+    lifecycle.detectedApprovalHash = "detected-hash";
+    const { data } = await operations.createTask(input);
+    expect(data.setupWaiting).toEqual(expect.arrayContaining(["api", "web"]));
+    await operations.rerunRepoSetup(data.id, "api", "approve-detected");
+    expect(operations.task(data.id).setupWaiting).toEqual(["web"]);
+  });
+
+  it("creates the task with a warning when its waiting setup cannot be saved", async () => {
+    const { operations, save } = scripted(
+      declared({ setup: "make setup", setupHash: "setup-hash" })
+    );
+    save.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("disk full"));
+    const result = await operations.createTask(input);
+    expect(result.warnings).toContainEqual({
+      stage: "setup",
+      repoId: "api",
+      message: "Could not save whether this setup waits for review.",
+    });
+    expect(waitingStep(result.data.id)).toMatchObject({ stage: "script" });
   });
 
   it("prefers the app override over repository setup", async () => {

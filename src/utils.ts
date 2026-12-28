@@ -232,6 +232,12 @@ export function workspacesWithSecrets(workspaces: Workspace[], secrets: SecretBu
   }));
 }
 
+function persistedSetupWaiting(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const repoIds = raw.filter((id): id is string => typeof id === "string" && id !== "");
+  return repoIds.length ? repoIds : undefined;
+}
+
 /** Normalize task objects loaded from the store, filling defaults. */
 export function normalizeTasks(raw: unknown): Task[] {
   return persistedArray(raw).map((value) => {
@@ -259,6 +265,7 @@ export function normalizeTasks(raw: unknown): Task[] {
       agent: typeof t.agent === "string" && t.agent ? t.agent : undefined,
       automationId:
         typeof t.automationId === "string" && t.automationId ? t.automationId : undefined,
+      setupWaiting: persistedSetupWaiting(t.setupWaiting),
       createdAt: persistedString(t.createdAt) ?? new Date().toISOString(),
       members: persistedArray(t.members).map((value) => {
         const m = persistedRecord(value);

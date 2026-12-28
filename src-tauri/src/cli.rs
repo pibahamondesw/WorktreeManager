@@ -53,7 +53,8 @@ task pr-ready <id> --pr <url>        Marks a draft pull request of the task's Li
 task note <id>                       Prints the path of the task note, creating the note
                                      when it is missing. Needs the vault enabled.
 task setup <id>                      Setup steps per repository since the app started,
-                                     or null when none ran.
+                                     and the repositories whose setup waits for review
+                                     in the app; null when there are neither.
 task setup-retry <id> [--repo <id>] [--detected]
                                      Runs a repository's setup again and waits for it;
                                      --detected uses the detected setup instead of its

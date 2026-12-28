@@ -70,6 +70,7 @@ import {
   DetectedStep,
   initializeTaskSetup,
   getTaskSetup,
+  hasWaitingSetup,
   updateTaskSetup,
   updateSetupStep,
   planRepoSetup,
@@ -210,10 +211,13 @@ export interface DeleteOptions {
  * the shown repository script or detected setup before running it. */
 export type SetupRetry = "retry" | "detected" | "approve" | "approve-detected";
 
+/** `unprepared` failed before running anything, so a setup that waited for review still does. */
+type SetupOutcome = "waiting" | "unprepared" | "ran";
+
 interface RepoSetupRun {
   choice: SetupRetry;
-  /** Setup runs on its own only for a new branch from the default branch. */
-  checkoutConfirmed: boolean;
+  /** Setup runs on its own only for a new branch from the default branch; unknown after a restart. */
+  defaultCheckout?: boolean;
   /** What the waiting step showed; an approval applies only while the content still matches. */
   reviewed?: string;
   progress?: (message: string) => void;
@@ -885,11 +889,11 @@ export class Operations {
             setup[index].steps,
             {
               choice: "retry",
-              checkoutConfirmed: defaultCheckouts.has(member.repoId),
+              defaultCheckout: defaultCheckouts.has(member.repoId),
               progress,
               detectedPlan: detectedPlans.get(member.repoId),
             }
-          )
+          ).then((outcome) => this.saveSetupWaiting(task.id, member.repoId, outcome, warnings))
         )
       );
       warnings.sort(
@@ -1061,6 +1065,33 @@ export class Operations {
     return phaseScript(repo, resolution.resolved, "setup");
   }
 
+  /** Saves whether a repository's setup waits for review, so it can be resumed after a restart. */
+  private async saveSetupWaiting(
+    taskId: string,
+    repoId: string,
+    outcome: SetupOutcome,
+    warnings: OperationWarning[]
+  ) {
+    if (outcome === "unprepared") return;
+    const waiting = outcome === "waiting";
+    try {
+      await this.enqueue(async () => {
+        const task = this.task(taskId);
+        const saved = task.setupWaiting ?? [];
+        if (saved.includes(repoId) === waiting) return;
+        const repoIds = waiting ? [...saved, repoId] : saved.filter((id) => id !== repoId);
+        const setupWaiting = repoIds.length ? repoIds : undefined;
+        await this.write({ tasks: replaceTask(this.getState().tasks, { ...task, setupWaiting }) });
+      });
+    } catch {
+      warnings.push({
+        stage: "setup",
+        repoId,
+        message: "Could not save whether this setup waits for review.",
+      });
+    }
+  }
+
   /**
    * Prepare one repository after its worktree exists: its declared setup script when there is
    * one, otherwise the detected Doppler, Node and Python steps. Code from the checkout waits for
@@ -1073,8 +1104,8 @@ export class Operations {
     resolution: RepoScriptsResolution,
     warnings: OperationWarning[],
     steps: SetupSteps,
-    { choice, checkoutConfirmed, reviewed, progress = () => undefined, detectedPlan }: RepoSetupRun
-  ) {
+    { choice, defaultCheckout, reviewed, progress = () => undefined, detectedPlan }: RepoSetupRun
+  ): Promise<SetupOutcome> {
     const workspace = this.getState().workspaces.find((item) => item.id === task.workspaceId);
     const script =
       choice === "detected" || choice === "approve-detected"
@@ -1085,7 +1116,7 @@ export class Operations {
       warnings.push({ stage: "script", repoId: member.repoId, message: script.error });
       steps.push({ stage: "script", status: "error" });
       updateSetupStep(task.id, member.repoId, "script", "error", warnings, script.error);
-      return;
+      return "unprepared";
     }
     const plan = script
       ? null
@@ -1094,7 +1125,7 @@ export class Operations {
         : detectedPlan;
     if (!script && !plan?.approvalHash) {
       await this.runDetectedSetup(task, member, warnings, steps, progress, plan);
-      return;
+      return !plan || plan.steps.some((step) => step.status === "error") ? "unprepared" : "ran";
     }
     const review: SetupReview = script
       ? {
@@ -1110,19 +1141,22 @@ export class Operations {
         };
     const approved =
       (choice === "approve" || choice === "approve-detected") && review.content === reviewed;
-    const waitForReview = (message: string) =>
+    const waitForReview = (message: string): SetupOutcome => {
       awaitSetupApproval(task, member, warnings, steps, { ...review, message });
-    if (!checkoutConfirmed && !approved) return waitForReview(FOREIGN_CHECKOUT_REVIEW);
+      return "waiting";
+    };
+    const reviewMessage = script
+      ? `Review the setup script from ${SCRIPT_SOURCE_LABELS[script.source]} before it runs.`
+      : "Review the detected setup before it runs.";
+    if (!defaultCheckout && !approved)
+      return waitForReview(defaultCheckout === false ? FOREIGN_CHECKOUT_REVIEW : reviewMessage);
     if (!script) {
-      if (plan && (await detectedSetupTrusted(member, plan, approved)))
-        await this.runDetectedSetup(task, member, warnings, steps, progress, plan);
-      else waitForReview("Review the detected setup before it runs.");
-      return;
+      if (!plan || !(await detectedSetupTrusted(member, plan, approved)))
+        return waitForReview(reviewMessage);
+      await this.runDetectedSetup(task, member, warnings, steps, progress, plan);
+      return "ran";
     }
-    if (!(await setupScriptTrusted(member, script, approved)))
-      return waitForReview(
-        `Review the setup script from ${SCRIPT_SOURCE_LABELS[script.source]} before it runs.`
-      );
+    if (!(await setupScriptTrusted(member, script, approved))) return waitForReview(reviewMessage);
     planRepoSetup(task.id, member.repoId, ["script"], script.source);
     progress(`${member.repoName} · ${SETUP_STAGES.script}…`);
     const session = scriptSession("setup", member.repoId);
@@ -1153,6 +1187,7 @@ export class Operations {
       });
     steps.push({ stage: "script", status });
     updateSetupStep(task.id, member.repoId, "script", status, warnings, message);
+    return "ran";
   }
 
   private prepareDetectedSetup(task: Task, member: TaskMember, warnings: OperationWarning[]) {
@@ -1244,19 +1279,31 @@ export class Operations {
     const steps: SetupSteps = [];
     try {
       const resolution = await repoScriptsResolution(this.lifecycle, member.path);
-      if ("resolved" in resolution && !resolution.resolved.present)
-        throw new OperationError("not_found", "The worktree no longer exists.");
-      await this.runRepoSetup(task, member, resolution, warnings, steps, {
+      if ("resolved" in resolution && !resolution.resolved.present) {
+        const message = "The worktree no longer exists.";
+        warnings.push({ stage: "setup", repoId, message });
+        throw new OperationError("not_found", message);
+      }
+      const outcome = await this.runRepoSetup(task, member, resolution, warnings, steps, {
         choice,
-        checkoutConfirmed: current?.defaultCheckout === true,
+        defaultCheckout: current?.defaultCheckout,
         reviewed: current?.steps.find((step) => step.status === "waiting")?.reviewed,
       });
+      await this.saveSetupWaiting(taskId, repoId, outcome, warnings);
       return { data: { repoId, steps }, warnings };
     } finally {
       this.setupReruns.delete(rerun);
       const previous = getTaskSetup(taskId)?.warnings ?? [];
       endSetupRun(taskId, [...previous.filter((item) => item.repoId !== repoId), ...warnings]);
     }
+  }
+
+  /** Reads again the waiting setups whose steps were lost in a restart, so the user can review them. */
+  async restoreWaitingSetup(taskId: string) {
+    const lost = (this.liveTask(taskId).setupWaiting ?? []).filter(
+      (repoId) => !this.setupReruns.has(`${taskId}:${repoId}`) && !hasWaitingSetup(taskId, repoId)
+    );
+    await Promise.all(lost.map((repoId) => this.rerunRepoSetup(taskId, repoId)));
   }
 
   /** Stop a running setup script; its output stays available. */

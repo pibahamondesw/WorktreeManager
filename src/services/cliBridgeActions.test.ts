@@ -200,6 +200,19 @@ describe("task setup", () => {
     expect(JSON.stringify(await call("task.setup", { id: "t1" }))).not.toContain("reviewed-hash");
   });
 
+  it("reports the repositories whose setup still waits for review until it runs", async () => {
+    state = { ...state, tasks: [{ ...state.tasks[0], setupWaiting: ["r1"] }] };
+    expect(await call("task.setup", { id: "t1" })).toMatchObject({
+      ok: true,
+      data: { active: false, waiting: ["r1"], repos: [], warnings: [] },
+    });
+    beginSetupRun(state.tasks[0]);
+    updateSetupStep("t1", "r1", "script", "running", []);
+    expect(await call("task.setup", { id: "t1" })).toMatchObject({
+      data: { active: true, waiting: [] },
+    });
+  });
+
   it("retries a repository's setup without ever approving it", async () => {
     const rerun = vi
       .spyOn(operations, "rerunRepoSetup")
