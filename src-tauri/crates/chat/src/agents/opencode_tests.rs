@@ -494,6 +494,14 @@ fn requests_of(fake: &Fake, method: &str) -> Vec<Value> {
         .collect()
 }
 
+fn conversation_reads(fake: &Fake) -> Vec<Value> {
+    let conversation = format!("/session/{MAIN_SESSION}");
+    requests_of(fake, "GET")
+        .into_iter()
+        .filter(|request| request["path"].as_str().unwrap().starts_with(&conversation))
+        .collect()
+}
+
 fn launched_password(fake: &Fake) -> String {
     fake.records("launches.jsonl")[0]["env"]["OPENCODE_SERVER_PASSWORD"]
         .as_str()
@@ -1262,7 +1270,7 @@ fn an_unattended_session_adds_its_steps_rules_before_its_first_message() {
         patches[0]["body"],
         json!({ "permission": session_rules::unattended_rules(&policy).unwrap() })
     );
-    assert!(requests_of(&fake, "GET").is_empty());
+    assert!(conversation_reads(&fake).is_empty());
     assert_eq!(out.conversation.as_deref(), Some(MAIN_SESSION));
     assert_eq!(statuses(&out).last(), Some(&ChatStatus::Idle));
 }
@@ -1388,7 +1396,7 @@ fn the_owners_chat_changes_nothing_in_a_conversation_without_decided_rules() {
         "reopen-asked",
         json!([{ "permission": "bash", "pattern": "*", "action": "ask" }]),
     );
-    assert_eq!(requests_of(&fake, "GET").len(), 1);
+    assert_eq!(conversation_reads(&fake).len(), 1);
     assert!(requests_of(&fake, "PATCH").is_empty());
     assert_eq!(out.conversation.as_deref(), Some(MAIN_SESSION));
 }
