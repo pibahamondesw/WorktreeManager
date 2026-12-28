@@ -1528,6 +1528,7 @@ mod capacity;
 mod continuation;
 mod decisions;
 mod defined_item;
+mod github_outages;
 mod missing_task;
 mod operator;
 mod outages;

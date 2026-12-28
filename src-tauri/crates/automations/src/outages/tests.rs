@@ -199,6 +199,54 @@ fn each_provider_of_an_agent_has_its_own_outage() {
     assert_eq!(of("default"), None);
 }
 
+fn refused_by_github(stderr: &str) -> AgentBlock {
+    github_block(&GithubError::from_exit(Some(1), stderr)).unwrap()
+}
+
+#[test]
+fn github_has_one_outage_which_says_why() {
+    let fixture = Fixture::new();
+    let report = |stderr: &str| {
+        let block = refused_by_github(stderr);
+        fixture.report_of(&github(), &block, "nightly", NOW)
+    };
+    let signed_out = report("HTTP 401");
+    assert!(signed_out.is_github());
+    let cause = signed_out.cause();
+    assert!(cause.starts_with("github_signed_out: "), "{cause}");
+    let limited = report("API rate limit exceeded");
+    let cause = limited.cause();
+    assert!(cause.starts_with("github_usage_limit: "), "{cause}");
+    let unreachable = report("HTTP 503");
+    let cause = unreachable.cause();
+    assert!(cause.starts_with("github_unreachable: "), "{cause}");
+
+    assert_eq!(unreachable.skip_reason(), SkipReason::UsageLimit);
+    assert_eq!(fixture.store.outages().unwrap(), [unreachable]);
+    assert_eq!(fixture.store.outage(&claude()), None);
+}
+
+#[test]
+fn an_unreachable_github_is_always_checked_soon() {
+    let fixture = Fixture::new();
+    let unreachable = refused_by_github("HTTP 503");
+    let outage = fixture.report_of(&github(), &unreachable, "nightly", NOW);
+    let next = fixture
+        .store
+        .outage_goes_on(&outage, Some(&unreachable), NOW)
+        .unwrap()
+        .unwrap();
+    assert_eq!((next.checks, next.next_check_ms), (1, NOW + CHECK_EVERY_MS));
+}
+
+#[test]
+fn a_failure_that_is_not_githubs_blocks_nothing() {
+    for stderr in ["HTTP 404", "No commits between main and x"] {
+        assert_eq!(github_block(&GithubError::from_exit(Some(1), stderr)), None);
+    }
+    assert_eq!(github_block(&GithubError::from_exit(Some(127), "")), None);
+}
+
 #[test]
 fn an_unreadable_record_holds_nothing_back() {
     let fixture = Fixture::new();
@@ -247,4 +295,8 @@ fn the_command_names_the_agents_out_of_service() {
         NOW,
     );
     assert_eq!(named()[0].agent_label, "Claude Code (acme)");
+
+    let block = refused_by_github("HTTP 503");
+    fixture.report_of(&github(), &block, "nightly", NOW);
+    assert_eq!(named()[1].agent_label, "GitHub");
 }

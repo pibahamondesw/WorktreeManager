@@ -144,6 +144,14 @@ impl GithubError {
         }
     }
 
+    /// A failure that may be GitHub's own, told by something other than `gh`, such as `git`.
+    pub fn transient(message: String) -> Self {
+        Self {
+            failure: GithubFailure::Transient,
+            message,
+        }
+    }
+
     /// Names the command that failed ahead of the cause.
     pub fn during(self, command: &str) -> Self {
         Self {

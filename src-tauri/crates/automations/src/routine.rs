@@ -40,13 +40,14 @@ use super::definition::{
     Step, StepKind, StepTask, Target, TaskMode,
 };
 use super::instants::rfc3339;
-use super::outages::MAX_CAUSE_CHARS;
+use super::outages::{github, MAX_CAUSE_CHARS};
 use super::outputs::attempt_result;
 use super::pipeline::{
     drive, Execution, ItemMachine, Pipeline, RunLog, StepExecutor, StepReport, StepRequest,
 };
 use super::publish::{
-    opened_chats, published_values, pushed_commits, upserted_marker, Forge, PublishScope, Publisher,
+    done_before_waiting, opened_chats, published_values, pushed_commits, upserted_marker, Forge,
+    PublishScope, Publisher,
 };
 use super::scheduler::{is_active, record_failure, Executor, RunRequest};
 use super::selector::github::GithubPullRequests;
@@ -965,7 +966,12 @@ impl<'a> ItemSteps<'a> {
                     StepKind::Agent(step) => self
                         .agent_turn(request, step, remaining, leases.env.clone())
                         .map_or_else(
-                            |block| self.refused(request, step, block),
+                            |block| {
+                                self.refused(request, &step.agent, &block)
+                                    .unwrap_or_else(|| {
+                                        Execution::Finished(ended_report(TurnEnd::Blocked(block)))
+                                    })
+                            },
                             Execution::Finished,
                         ),
                     StepKind::Publish(effects) => self.publish(request, effects, &leases.env),
@@ -1115,6 +1121,7 @@ impl<'a> ItemSteps<'a> {
         let published = published_values(&history, request.item);
         let events = history.iter().map(|logged| &logged.event);
         let chats = opened_chats(events, request.item, &request.step.id);
+        let done = done_before_waiting(history.iter().map(|logged| &logged.event), request);
         let definition = self.definition;
         let repo_names: BTreeMap<_, _> = definition
             .target
@@ -1140,13 +1147,21 @@ impl<'a> ItemSteps<'a> {
             pushed: &pushed,
             published: &published,
             chats: &chats,
+            done: &done,
         };
-        let report = self.publisher.publish(request, effects, &scope);
+        let published = self.publisher.publish(request, effects, &scope);
         self.evidence.extend(self.publisher.drain_events());
         if let Some((task, created)) = self.publisher.take_task() {
             self.switch_task(request, task, created);
         }
-        Execution::Finished(report)
+        published.map_or_else(
+            |block| {
+                self.refused(request, &github(), &block).unwrap_or_else(|| {
+                    Execution::Finished(failed(ProcessEnd::Exited, block.message))
+                })
+            },
+            Execution::Finished,
+        )
     }
 
     /// The item's next steps work in `task`. Its conversations stay in the task they ran in, so

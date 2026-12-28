@@ -267,15 +267,15 @@ interface ArmedWait {
   detail?: string;
   /** The run of another automation a call attempt started and waits on. */
   call?: CalledRun;
-  /** The agent out of service an agent attempt waits for; `wake_at_ms` is when its limit renews. */
+  /** The agent out of service an attempt waits for, or `github`; `wake_at_ms` is when its limit renews. */
   agent_out?: string;
 }
 
-/** An agent signed out or past its usage limit, which holds back every automation that needs it. */
+/** An agent, or `github`, out of service, which holds back every automation that needs it. */
 export interface AgentOutage {
   agent: string;
   agent_label: string;
-  kind: "signed_out" | "usage_limit";
+  kind: "signed_out" | "usage_limit" | "unreachable";
   /** What the agent said. */
   message: string;
   since_ms: number;

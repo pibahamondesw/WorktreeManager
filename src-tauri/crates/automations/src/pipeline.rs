@@ -32,6 +32,7 @@ pub struct StepRequest<'a> {
     pub active_time_left: Duration,
 }
 
+#[derive(Debug)]
 pub struct StepReport {
     pub process_end: ProcessEnd,
     pub exit_code: Option<i32>,
@@ -49,7 +50,7 @@ pub enum Execution {
     Parked,
     /// An earlier result still holds, such as a bound receipt whose fingerprint matches.
     Skipped(StepReport),
-    /// The step's agent is out of service, with this cause: the attempt waits for it, keeping its
+    /// The step's agent, or GitHub, is out of service, with this cause: the attempt waits for it, keeping its
     /// number, and runs again the next time the item is driven.
     HeldBack(String),
     /// The owner took the item over: the attempt is canceled and the item pauses at its step

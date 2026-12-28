@@ -1,5 +1,5 @@
-//! Agents out of service: signed out or past a usage limit. One record per agent, or per provider
-//! of an agent that serves several, shared by every automation, tells which steps wait, what the Inbox shows and when the agent is checked again.
+//! Agents and GitHub out of service: signed out, past a usage limit or, GitHub, unreachable. One
+//! record per agent, or per provider of an agent that serves several, and one for GitHub, shared by every automation, tells which steps wait, what the Inbox shows and when the agent is checked again.
 
 #[cfg(test)]
 mod tests;
@@ -18,10 +18,13 @@ use super::store::events::SkipReason;
 use super::store::{lock_file, write_atomically, RunStore};
 use wtm_base::agent_session::{truncate_to, AgentBlock, BlockKind};
 use wtm_base::agents::permission::UnattendedPolicy;
+use wtm_base::github::{GithubError, GithubFailure};
 
 const OUTAGES_FILE: &str = "agent-outages.json";
 const LOCK_FILE: &str = ".agent-outages.lock";
 pub(super) const MAX_CAUSE_CHARS: usize = 300;
+/// GitHub is recorded as an agent is, under an id no agent has.
+const GITHUB: &str = "github";
 const MINUTE_MS: u64 = 60 * 1000;
 const CHECK_EVERY_MS: u64 = 5 * MINUTE_MS;
 const MAX_CHECK_WAIT_MS: u64 = 60 * MINUTE_MS;
@@ -71,17 +74,24 @@ pub struct Refusal<'a> {
 
 impl Outage {
     pub fn cause(&self) -> String {
+        let service = if self.is_github() { GITHUB } else { "agent" };
         let kind = match self.kind {
-            BlockKind::SignedOut => "agent_signed_out",
-            BlockKind::UsageLimit => "agent_usage_limit",
+            BlockKind::SignedOut => "signed_out",
+            BlockKind::UsageLimit => "usage_limit",
+            BlockKind::Unreachable => "unreachable",
         };
-        format!("{kind}: {}", truncate_to(&self.message, MAX_CAUSE_CHARS))
+        let message = truncate_to(&self.message, MAX_CAUSE_CHARS);
+        format!("{service}_{kind}: {message}")
+    }
+
+    pub fn is_github(&self) -> bool {
+        self.agent == GITHUB
     }
 
     pub fn skip_reason(&self) -> SkipReason {
         match self.kind {
             BlockKind::SignedOut => SkipReason::AuthMissing,
-            BlockKind::UsageLimit => SkipReason::UsageLimit,
+            BlockKind::UsageLimit | BlockKind::Unreachable => SkipReason::UsageLimit,
         }
     }
 
@@ -147,7 +157,7 @@ impl Outage {
     fn schedule_check(&mut self, now_ms: u64) {
         let backoff = (CHECK_EVERY_MS << self.checks.min(4)).min(MAX_CHECK_WAIT_MS);
         self.next_check_ms = match (self.kind, self.renews_at_ms) {
-            (BlockKind::SignedOut, _) => now_ms + CHECK_EVERY_MS,
+            (BlockKind::SignedOut | BlockKind::Unreachable, _) => now_ms + CHECK_EVERY_MS,
             (BlockKind::UsageLimit, Some(renews_at)) => renews_at.min(now_ms + MAX_CHECK_WAIT_MS),
             (BlockKind::UsageLimit, None) => now_ms + backoff,
         };
@@ -283,6 +293,33 @@ impl RunStore {
     }
 }
 
+/// What GitHub's outage is recorded and looked up with.
+pub fn github() -> AgentSettings {
+    AgentSettings {
+        id: GITHUB.into(),
+        model: String::new(),
+        effort: None,
+        permission: UnattendedPolicy::default(),
+    }
+}
+
+/// How `error` says GitHub is out of service, `None` when it is about something else.
+pub fn github_block(error: &GithubError) -> Option<AgentBlock> {
+    let kind = match error.failure {
+        GithubFailure::Unauthenticated => BlockKind::SignedOut,
+        GithubFailure::RateLimited => BlockKind::UsageLimit,
+        GithubFailure::Transient => BlockKind::Unreachable,
+        GithubFailure::NotInstalled | GithubFailure::NoAccess | GithubFailure::Other => {
+            return None
+        }
+    };
+    Some(AgentBlock {
+        kind,
+        message: error.to_string(),
+        renews_at: None,
+    })
+}
+
 /// An agent that serves several providers names its models `provider/model`.
 fn service_of(agent: &AgentSettings) -> (&str, Option<&str>) {
     let provider = agent.model.split_once('/').map(|(provider, _)| provider);
@@ -312,7 +349,8 @@ pub async fn automation_outages<R: Runtime>(
         };
         let label = |(id, provider): (&str, Option<&str>)| {
             let agent = agents.iter().find(|agent| agent.id == id);
-            let label = agent.map_or(id, |agent| agent.label);
+            let fallback = if id == GITHUB { "GitHub" } else { id };
+            let label = agent.map_or(fallback, |agent| agent.label);
             provider.map_or(label.to_string(), |provider| {
                 format!("{label} ({provider})")
             })

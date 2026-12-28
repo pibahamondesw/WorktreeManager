@@ -4,6 +4,7 @@ use wtm_base::test_support::write_executable;
 use super::*;
 use crate::definition::{Capacity, Step, StepKind, TaskCreateEffect, Transition};
 use crate::store::events::{reduce, LoggedEvent, StepEffect, StepStatus};
+use wtm_base::agent_session::BlockKind;
 use wtm_base::git::git_command;
 use wtm_base::github::{GithubError, GithubFailure};
 use wtm_base::process::tail;
@@ -35,7 +36,11 @@ impl Drop for TempDir {
 struct FakeForge {
     head: String,
     remote_head: Option<String>,
-    push_error: Option<String>,
+    push_error: Option<GithubError>,
+    /// What every call about a PR fails with.
+    pr_error: Option<GithubError>,
+    /// What GitHub's check fails with.
+    out: Option<GithubError>,
     fast_forward_error: Option<String>,
     pr: Mutex<Option<PullRequest>>,
     commented: Vec<String>,
@@ -78,11 +83,16 @@ fn pull_request(draft: bool) -> PullRequest {
 }
 
 impl Forge for FakeForge {
+    fn check(&self) -> Result<(), GithubError> {
+        self.call("check".into());
+        self.out.clone().map_or(Ok(()), Err)
+    }
+
     fn head(&self, _: &Path) -> Result<String, String> {
         Ok(self.head.clone())
     }
 
-    fn remote_head(&self, _: &Path, branch: &str) -> Result<Option<String>, String> {
+    fn remote_head(&self, _: &Path, branch: &str) -> Result<Option<String>, GithubError> {
         self.call(format!("remote_head {branch}"));
         Ok(self.remote_head.clone())
     }
@@ -94,7 +104,7 @@ impl Forge for FakeForge {
         lease: Option<&str>,
         env: &[(String, String)],
         timeout: Duration,
-    ) -> Result<(), String> {
+    ) -> Result<(), GithubError> {
         let env: String = env
             .iter()
             .map(|(key, value)| format!(" {key}={value}"))
@@ -128,6 +138,9 @@ impl Forge for FakeForge {
         branch: &str,
     ) -> Result<Option<PullRequest>, GithubError> {
         self.call(format!("open {branch}"));
+        if let Some(error) = &self.pr_error {
+            return Err(error.clone());
+        }
         Ok(self.pr.lock().unwrap().clone())
     }
 
@@ -279,6 +292,7 @@ struct Run {
     pushed: Vec<String>,
     published: Vec<(&'static str, String)>,
     chats: Vec<String>,
+    done: Vec<RunEvent>,
     variables: Vec<(String, String)>,
     missing_task: Option<String>,
     /// A step without a task, which works in a scratch directory.
@@ -301,6 +315,7 @@ impl Run {
             pushed: Vec::new(),
             published: Vec::new(),
             chats: Vec::new(),
+            done: Vec::new(),
             variables: Vec::new(),
             missing_task: None,
             taskless: false,
@@ -318,6 +333,16 @@ impl Run {
         attempt: u32,
         effects: Vec<Effect>,
     ) -> (StepReport, Vec<StepEffect>) {
+        let (published, recorded) = self.try_publish(publisher, attempt, effects);
+        (published.unwrap(), recorded)
+    }
+
+    fn try_publish(
+        &self,
+        publisher: &mut Publisher,
+        attempt: u32,
+        effects: Vec<Effect>,
+    ) -> (Result<StepReport, AgentBlock>, Vec<StepEffect>) {
         let step = step(effects.clone());
         let request = StepRequest {
             item: ITEM,
@@ -361,6 +386,7 @@ impl Run {
             pushed: &self.pushed,
             published: &self.published,
             chats: &self.chats,
+            done: &self.done,
         };
         let report = publisher.publish(&request, &effects, &scope);
         let mut events = vec![
@@ -1565,6 +1591,7 @@ fn cli_forge_reads_and_pushes_the_worktree_with_its_hooks() {
     let rejected = forge
         .push(&clone.0, "wtm/x", None, &[], Duration::from_secs(60))
         .unwrap_err();
+    let rejected = rejected.to_string();
     assert!(rejected.contains("hook ran"), "{rejected}");
 
     hook(&clone.0, &format!("#!/bin/sh\n{record_env}\n"));
@@ -1608,9 +1635,9 @@ fn cli_forge_forces_a_rewritten_branch_only_while_origin_holds_the_lease() {
     let rebased = forge.head(&clone.0).unwrap();
 
     let unforced = forge.push(&clone.0, "wtm/x", None, &[], timeout);
-    assert!(unforced.unwrap_err().contains("rejected"));
+    assert!(unforced.unwrap_err().to_string().contains("rejected"));
     let stale = forge.push(&clone.0, "wtm/x", Some(&pushed), &[], timeout);
-    assert!(stale.unwrap_err().contains("stale info"));
+    assert!(stale.unwrap_err().to_string().contains("stale info"));
     assert_eq!(git(&remote.0, &["rev-parse", "wtm/x"]), theirs);
 
     forge
@@ -1669,7 +1696,8 @@ fn cli_forge_stops_a_push_whose_hooks_outlast_the_timeout() {
 
     let error = forge
         .push(&clone.0, "wtm/x", None, &[], Duration::from_millis(1500))
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
 
     assert!(error.starts_with("git push timed out"), "{error}");
 }
@@ -1685,7 +1713,177 @@ fn cli_forge_reports_git_failures() {
     assert!(forge
         .remote_head(&outside.0, "main")
         .unwrap_err()
+        .to_string()
         .starts_with("git ls-remote"));
+}
+
+fn github_error(failure: GithubFailure) -> GithubError {
+    let mut error = GithubError::transient(format!("{failure:?}"));
+    error.failure = failure;
+    error
+}
+
+/// How the step ends, what it records and what it calls.
+fn publish_refused(
+    forge: FakeForge,
+    effects: Vec<Effect>,
+) -> (
+    Result<StepReport, AgentBlock>,
+    Vec<EffectStatus>,
+    Vec<String>,
+) {
+    let forge = Arc::new(forge);
+    let mut publisher = publisher(&forge, &Arc::new(silent()));
+    let (published, recorded) = Run::all().try_publish(&mut publisher, 1, effects);
+    (published, statuses(&recorded), forge.calls())
+}
+
+#[test]
+fn an_effect_github_refuses_while_out_of_service_holds_the_step_back() {
+    for (failure, kind) in [
+        (GithubFailure::Unauthenticated, BlockKind::SignedOut),
+        (GithubFailure::Transient, BlockKind::Unreachable),
+    ] {
+        let forge = FakeForge {
+            pr_error: Some(github_error(GithubFailure::Transient)),
+            out: Some(github_error(failure)),
+            ..FakeForge::at("abc")
+        };
+        let effects = vec![push(), Effect::PrCreate(pr_effect(None))];
+
+        let (published, recorded, calls) = publish_refused(forge, effects);
+
+        let block = published.unwrap_err();
+        assert_eq!((block.kind, block.message), (kind, format!("{failure:?}")));
+        assert_eq!(recorded, [EffectStatus::Executed]);
+        assert_eq!(calls.last().unwrap(), "check");
+    }
+}
+
+#[test]
+fn effects_done_before_waiting_are_recorded_again_without_running() {
+    let bridge = Arc::new(FakeBridge::answering(|_, _| {
+        ok(json!({ "identifier": "ENG-1", "changed": true }))
+    }));
+    let effects = vec![
+        Effect::LinearState {
+            state: "review".into(),
+        },
+        Effect::PrReady { repo: "r1".into() },
+    ];
+    let mut run = Run::all();
+    let out = Arc::new(FakeForge {
+        pr_error: Some(github_error(GithubFailure::RateLimited)),
+        ..FakeForge::at("abc")
+    });
+    let (held, _) = run.try_publish(&mut publisher(&out, &bridge), 1, effects.clone());
+    assert_eq!(held.unwrap_err().kind, BlockKind::UsageLimit);
+    run.done = run
+        .recorded
+        .borrow()
+        .iter()
+        .map(already_published)
+        .collect();
+
+    let back = Arc::new(FakeForge::with_pr(true));
+    let (report, recorded) = run.publish(&mut publisher(&back, &bridge), 1, effects);
+
+    assert_eq!(report.outcome, StepOutcome::Success);
+    assert_eq!(
+        statuses(&recorded),
+        [EffectStatus::Reconciled, EffectStatus::Executed]
+    );
+    assert_eq!(recorded[0].reference.as_deref(), Some("ENG-1"));
+    assert_eq!(bridge.calls().len(), 1);
+}
+
+#[test]
+fn a_push_that_does_not_reach_github_holds_the_step_back() {
+    let forge = FakeForge {
+        push_error: Some(github_error(GithubFailure::Transient)),
+        out: Some(github_error(GithubFailure::Unauthenticated)),
+        ..FakeForge::at("abc")
+    };
+    let (published, recorded, _) = publish_refused(forge, vec![push()]);
+    assert_eq!(published.unwrap_err().kind, BlockKind::SignedOut);
+    assert_eq!(recorded, []);
+}
+
+#[test]
+fn a_rate_limit_holds_the_step_back_without_asking_github() {
+    let forge = FakeForge {
+        pr_error: Some(github_error(GithubFailure::RateLimited)),
+        ..FakeForge::at("abc")
+    };
+    let (published, _, calls) = publish_refused(forge, vec![Effect::PrCreate(pr_effect(None))]);
+    assert_eq!(published.unwrap_err().kind, BlockKind::UsageLimit);
+    assert_eq!(calls, ["open wtm/demo/1"]);
+}
+
+#[test]
+fn a_failure_while_github_answers_is_the_effects_own() {
+    for failure in [GithubFailure::Transient, GithubFailure::Unauthenticated] {
+        let forge = FakeForge {
+            pr_error: Some(github_error(failure)),
+            ..FakeForge::at("abc")
+        };
+        let (published, recorded, _) =
+            publish_refused(forge, vec![Effect::PrCreate(pr_effect(None))]);
+        assert_eq!(published.unwrap().cause, Some(format!("{failure:?}")));
+        assert_eq!(recorded, [EffectStatus::Failed]);
+    }
+}
+
+#[test]
+fn a_rejected_push_or_a_missing_permission_fails_without_asking_github() {
+    for failure in [GithubFailure::Other, GithubFailure::NoAccess] {
+        let forge = FakeForge {
+            push_error: Some(github_error(failure)),
+            out: Some(github_error(GithubFailure::Transient)),
+            ..FakeForge::at("abc")
+        };
+        let (published, recorded, calls) = publish_refused(forge, vec![push()]);
+        assert_eq!(published.unwrap().outcome, StepOutcome::Failure);
+        assert_eq!(recorded, [EffectStatus::Failed]);
+        assert!(!calls.contains(&"check".to_string()));
+    }
+}
+
+#[test]
+fn cli_forge_tells_a_refused_push_from_one_that_did_not_arrive() {
+    let (_remote, clone) = clone_with_remote();
+    let forge = CliForge::with("gh", isolated_git());
+    let push = || {
+        let timeout = Duration::from_secs(60);
+        let pushed = forge.push(&clone.0, "wtm/x", None, &[], timeout);
+        pushed.unwrap_err().failure
+    };
+    hook(&clone.0, "#!/bin/sh\necho connection refused >&2\nexit 1\n");
+    assert_eq!(push(), GithubFailure::Other);
+    let failing = "echo '! [remote rejected] x -> x (Internal Server Error)' >&2";
+    hook(&clone.0, &format!("#!/bin/sh\n{failing}\nexit 1\n"));
+    assert_eq!(push(), GithubFailure::Transient);
+
+    git(
+        &clone.0,
+        &["remote", "set-url", "origin", "/nonexistent/wtm-remote"],
+    );
+    assert_eq!(push(), GithubFailure::Transient);
+    let unread = forge.remote_head(&clone.0, "wtm/x").unwrap_err();
+    assert_eq!(unread.failure, GithubFailure::Transient);
+}
+
+#[test]
+fn cli_forge_checks_github_with_a_query_of_the_owner() {
+    let gh = FakeGh::new(false);
+    gh.forge.check().unwrap();
+    assert_eq!(
+        gh.calls(),
+        ["api graphql --hostname github.com -f query=query { viewer { login } }"]
+    );
+
+    let error = FakeGh::new(true).forge.check().unwrap_err();
+    assert_eq!(error.failure, GithubFailure::Unauthenticated);
 }
 
 struct FakeGh {

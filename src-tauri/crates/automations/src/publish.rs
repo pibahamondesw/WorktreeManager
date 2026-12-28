@@ -21,10 +21,12 @@ pub use forge::CliForge;
 use super::definition::{
     Authorization, ChatOpenEffect, Effect, LinearOverrides, LinearTracker, PullRequestEffect, Verb,
 };
+use super::outages::github_block;
 use super::pipeline::{StepReport, StepRequest};
 use super::routine::{render, OperationsBridge, ResolvedTask};
 use super::store::events::{EffectStatus, LoggedEvent, ProcessEnd, RunEvent, StepOutcome, Verdict};
-use wtm_base::github::GithubError;
+use wtm_base::agent_session::AgentBlock;
+use wtm_base::github::{GithubError, GithubFailure};
 
 const DEFAULT_CAP: u64 = 20;
 const DEFAULT_ASSIGNEE: &str = "@me";
@@ -63,9 +65,11 @@ pub struct NewPullRequest {
 
 /// Git and GitHub, run in a worktree with the owner's identity.
 pub trait Forge: Send + Sync {
+    /// Whether GitHub answers the owner now.
+    fn check(&self) -> Result<(), GithubError>;
     fn head(&self, worktree: &Path) -> Result<String, String>;
     /// The commit `branch` points at on `origin`, `None` when it does not exist there.
-    fn remote_head(&self, worktree: &Path, branch: &str) -> Result<Option<String>, String>;
+    fn remote_head(&self, worktree: &Path, branch: &str) -> Result<Option<String>, GithubError>;
     /// Pushes HEAD to `branch` on `origin`, hooks included, with `env` added to theirs. With
     /// `lease`, forces it as long as `origin` still has `branch` at that commit.
     fn push(
@@ -75,7 +79,7 @@ pub trait Forge: Send + Sync {
         lease: Option<&str>,
         env: &[(String, String)],
         timeout: Duration,
-    ) -> Result<(), String>;
+    ) -> Result<(), GithubError>;
     /// Fetches `branch` from `origin` and fast-forwards the worktree to it.
     fn fast_forward(&self, worktree: &Path, branch: &str) -> Result<(), String>;
     fn last_subject(&self, worktree: &Path) -> Result<String, String>;
@@ -133,11 +137,15 @@ pub struct PublishScope<'a> {
     pub published: &'a [(&'static str, String)],
     /// The `agent:conversation` of the chats this step's `wtm.chat_open` effects opened so far.
     pub chats: &'a [String],
+    /// What the attempt's first effects recorded before it waited for GitHub: they do not run again.
+    pub done: &'a [RunEvent],
 }
 
 enum Stop {
     Fail(String),
     Block(String),
+    /// GitHub is out of service: the attempt waits and runs its effects again.
+    Hold(AgentBlock),
 }
 
 struct Outcome {
@@ -214,14 +222,16 @@ impl Publisher {
         Self { marker, ..self }
     }
 
-    /// Runs the effects in order; the first that does not go through ends the attempt.
+    /// Runs the effects in order; the first that does not go through ends the attempt, or holds
+    /// it back, unrecorded, when what failed is GitHub.
     pub fn publish(
         &mut self,
         request: &StepRequest,
         effects: &[Effect],
         scope: &PublishScope,
-    ) -> StepReport {
-        for effect in effects {
+    ) -> Result<StepReport, AgentBlock> {
+        self.events.extend(scope.done.iter().cloned());
+        for effect in effects.iter().skip(scope.done.len()) {
             let resolved = self.task.as_ref().map(|(task, _)| task.clone());
             let scope = &PublishScope {
                 task: resolved.as_ref().unwrap_or(scope.task),
@@ -229,16 +239,40 @@ impl Publisher {
                 ..*scope
             };
             let outcome = self.effect(request, effect, scope);
-            self.record(request, effect, &outcome);
-            match outcome.stop {
-                Some(Stop::Fail(cause)) => return report(StepOutcome::Failure, None, Some(cause)),
-                Some(Stop::Block(cause)) => {
-                    return report(StepOutcome::Failure, Some(Verdict::Blocked), Some(cause))
-                }
-                None => {}
+            if let Some(Stop::Hold(block)) = outcome.stop {
+                return Err(block);
             }
+            self.record(request, effect, &outcome);
+            let (verdict, cause) = match outcome.stop {
+                Some(Stop::Fail(cause)) => (None, cause),
+                Some(Stop::Block(cause)) => (Some(Verdict::Blocked), cause),
+                _ => continue,
+            };
+            return Ok(report(StepOutcome::Failure, verdict, Some(cause)));
         }
-        report(StepOutcome::Success, None, None)
+        Ok(report(StepOutcome::Success, None, None))
+    }
+
+    fn failed(&self, error: GithubError) -> Outcome {
+        match self.outage(&error) {
+            Some(block) => {
+                Outcome::of(EffectStatus::Failed, block.message.clone()).stopping(Stop::Hold(block))
+            }
+            None => Outcome::failed(error.into()),
+        }
+    }
+
+    /// Whether `error` came from GitHub being out of service. A rate limit says so by itself, as
+    /// some only refuse writes; for the rest GitHub is asked, so an effect that fails on its own
+    /// while GitHub works never waits.
+    fn outage(&self, error: &GithubError) -> Option<AgentBlock> {
+        match error.failure {
+            GithubFailure::RateLimited => github_block(error),
+            GithubFailure::Unauthenticated | GithubFailure::Transient => {
+                github_block(&self.forge.check().err()?)
+            }
+            _ => None,
+        }
     }
 
     pub fn drain_events(&mut self) -> Vec<RunEvent> {
@@ -297,7 +331,7 @@ impl Publisher {
             self.staged(effect, scope)
         } else {
             self.execute(request, effect, scope)
-                .unwrap_or_else(Outcome::failed)
+                .unwrap_or_else(|error| self.failed(error))
         };
         if matches!(
             outcome.status,
@@ -402,7 +436,7 @@ impl Publisher {
         request: &StepRequest,
         effect: &Effect,
         scope: &PublishScope,
-    ) -> Result<Outcome, String> {
+    ) -> Result<Outcome, GithubError> {
         match effect {
             Effect::GitPush {
                 repo,
@@ -418,12 +452,12 @@ impl Publisher {
             Effect::PrUpdate(pr) => self.update_pull_request(scope, pr),
             Effect::PrComment { repo, body } => self.comment(request, scope, repo, body),
             Effect::PrReady { repo } => self.ready(scope, repo),
-            Effect::LinearUpsert(overrides) => self.upsert_issue(scope, overrides),
-            Effect::LinearState { state } => self.move_issue(scope, state),
-            Effect::TaskCreate(task) => self.create_task(scope, task),
-            Effect::TaskLog { entry } => self.log(request, scope, entry),
-            Effect::TaskDeleteClean => self.delete_clean_task(scope),
-            Effect::ChatOpen(chat) => self.open_chat(scope, chat),
+            Effect::LinearUpsert(overrides) => Ok(self.upsert_issue(scope, overrides)?),
+            Effect::LinearState { state } => Ok(self.move_issue(scope, state)?),
+            Effect::TaskCreate(task) => Ok(self.create_task(scope, task)?),
+            Effect::TaskLog { entry } => Ok(self.log(request, scope, entry)?),
+            Effect::TaskDeleteClean => Ok(self.delete_clean_task(scope)?),
+            Effect::ChatOpen(chat) => Ok(self.open_chat(scope, chat)?),
         }
     }
 
@@ -457,7 +491,7 @@ impl Publisher {
         repo: &str,
         force_with_lease: bool,
         timeout: Duration,
-    ) -> Result<Outcome, String> {
+    ) -> Result<Outcome, GithubError> {
         let stale = (scope.stale_receipts)(repo)?;
         if let Some(step) = stale.first() {
             return Ok(Outcome::of(
@@ -501,7 +535,7 @@ impl Publisher {
         &mut self,
         scope: &PublishScope,
         worktree: &Path,
-    ) -> Result<Option<PullRequest>, String> {
+    ) -> Result<Option<PullRequest>, GithubError> {
         let pr = self.forge.open_pull_request(worktree, &scope.task.branch)?;
         if let Some(pr) = &pr {
             self.values.insert("pr.number", pr.number.to_string());
@@ -514,16 +548,16 @@ impl Publisher {
         &mut self,
         scope: &PublishScope,
         worktree: &Path,
-    ) -> Result<PullRequest, String> {
+    ) -> Result<PullRequest, GithubError> {
         self.open_pull_request(scope, worktree)?
-            .ok_or_else(|| format!("No open PR for {}", scope.task.branch))
+            .ok_or_else(|| format!("No open PR for {}", scope.task.branch).into())
     }
 
     fn create_pull_request(
         &mut self,
         scope: &PublishScope,
         pr: &PullRequestEffect,
-    ) -> Result<Outcome, String> {
+    ) -> Result<Outcome, GithubError> {
         let worktree = worktree(scope, &pr.repo)?;
         if self.open_pull_request(scope, &worktree)?.is_some() {
             let title_only = PullRequestEffect {
@@ -561,7 +595,7 @@ impl Publisher {
         &mut self,
         scope: &PublishScope,
         pr: &PullRequestEffect,
-    ) -> Result<Outcome, String> {
+    ) -> Result<Outcome, GithubError> {
         let worktree = worktree(scope, &pr.repo)?;
         let current = self.required_pull_request(scope, &worktree)?;
         let title = pr
@@ -629,7 +663,7 @@ impl Publisher {
         scope: &PublishScope,
         repo: &str,
         body: &str,
-    ) -> Result<Outcome, String> {
+    ) -> Result<Outcome, GithubError> {
         let worktree = worktree(scope, repo)?;
         let pr = self.required_pull_request(scope, &worktree)?;
         let head = self.forge.head(&worktree)?;
@@ -653,7 +687,7 @@ impl Publisher {
         .referencing(pr.url))
     }
 
-    fn ready(&mut self, scope: &PublishScope, repo: &str) -> Result<Outcome, String> {
+    fn ready(&mut self, scope: &PublishScope, repo: &str) -> Result<Outcome, GithubError> {
         let worktree = worktree(scope, repo)?;
         let pr = self.required_pull_request(scope, &worktree)?;
         if !pr.draft {
@@ -1078,6 +1112,48 @@ pub fn opened_chats<'a>(
         _ => None,
     });
     opened.collect()
+}
+
+/// What the effects of `request`'s attempt that went through recorded before it last began to wait
+/// for GitHub, as already published.
+pub fn done_before_waiting<'a>(
+    events: impl IntoIterator<Item = &'a RunEvent>,
+    request: &StepRequest,
+) -> Vec<RunEvent> {
+    let of_attempt = |item: &str, step: &str, attempt: u32| {
+        item == request.item && step == request.step.id && attempt == request.attempt
+    };
+    let (mut done, mut recorded) = (Vec::new(), Vec::new());
+    for event in events {
+        match event {
+            RunEvent::WaitArmed {
+                item,
+                step,
+                attempt,
+                ..
+            } if of_attempt(item, step, *attempt) => done = std::mem::take(&mut recorded),
+            RunEvent::EffectRecorded {
+                item,
+                step,
+                attempt,
+                ..
+            } if of_attempt(item, step, *attempt) => recorded.push(already_published(event)),
+            _ => {}
+        }
+    }
+    done
+}
+
+fn already_published(event: &RunEvent) -> RunEvent {
+    let mut event = event.clone();
+    if let RunEvent::EffectRecorded {
+        status: status @ EffectStatus::Executed,
+        ..
+    } = &mut event
+    {
+        *status = EffectStatus::Reconciled;
+    }
+    event
 }
 
 /// The commits `item`'s `git.push` effects pushed or found on `origin`, oldest first.
