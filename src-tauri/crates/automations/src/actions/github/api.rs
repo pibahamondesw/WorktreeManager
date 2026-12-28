@@ -17,7 +17,9 @@ use wtm_base::github::{repo_alias, run_gh_launch, run_process, GithubError};
 use wtm_base::login_shell::LoginShell;
 
 const GH_TIMEOUT: Duration = Duration::from_secs(30);
-const QUERY: &str = r#"query AutomationTriggerPullRequests($owner: String!, $name: String!) {
+const QUERY: &str = r#"query AutomationTriggerPullRequests(
+  $owner: String!, $name: String!, $reviews: Boolean!, $comments: Boolean!, $timeline: Boolean!
+) {
   rateLimit { remaining resetAt }
   viewer { login }
   repository(owner: $owner, name: $name) {
@@ -29,9 +31,9 @@ const QUERY: &str = r#"query AutomationTriggerPullRequests($owner: String!, $nam
         assignees(first: 20) { nodes { login } }
         reviewRequests(first: 20) { nodes { requestedReviewer { ...Requestee } } }
         commits(last: 1) { nodes { commit { committedDate } } }
-        reviews(last: 20) { nodes { databaseId state submittedAt url body author { login } } }
-        comments(last: 20) { nodes { databaseId createdAt url body author { login } } }
-        timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT, ASSIGNED_EVENT, LABELED_EVENT]) {
+        reviews(last: 20) @include(if: $reviews) { nodes { databaseId state submittedAt url body author { login } } }
+        comments(last: 20) @include(if: $comments) { nodes { databaseId createdAt url body author { login } } }
+        timelineItems(last: 20, itemTypes: [REVIEW_REQUESTED_EVENT, ASSIGNED_EVENT, LABELED_EVENT]) @include(if: $timeline) {
           nodes {
             __typename
             ... on ReviewRequestedEvent { id createdAt actor { login } requestedReviewer { ...Requestee } }
@@ -380,14 +382,23 @@ impl ActivityReader {
 
     /// The pull request activity of `slug` (`owner/name`) GitHub reports now, without its failed
     /// runs.
-    pub fn activity(&self, slug: &str, now_ms: u64) -> Result<Activity, String> {
+    pub(super) fn activity(
+        &self,
+        slug: &str,
+        now_ms: u64,
+        fields: super::ActivityFields,
+    ) -> Result<Activity, String> {
         let (owner, name) = slug
             .split_once('/')
             .ok_or_else(|| format!("{slug} is not owner/name"))?;
         self.rate_limit.check(now_ms)?;
-        let answer = self
-            .github
-            .graphql(QUERY, json!({ "owner": owner, "name": name }))?;
+        let answer = self.github.graphql(
+            QUERY,
+            json!({
+                "owner": owner, "name": name,
+                "reviews": fields.reviews, "comments": fields.comments, "timeline": fields.timeline,
+            }),
+        )?;
         self.rate_limit.observe(&answer, now_ms);
         let data = Data::deserialize(&answer["data"]).map_err(unexpected)?;
         let repository = data.repository.ok_or_else(|| no_repository(slug))?;
