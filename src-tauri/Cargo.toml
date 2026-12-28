@@ -20,6 +20,10 @@ crate-type = ["rlib"]
 name = "menu"
 harness = false
 
+[[test]]
+name = "html_preview"
+harness = false
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

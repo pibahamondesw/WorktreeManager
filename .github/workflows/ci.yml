@@ -211,8 +211,9 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node scripts/macos-required.mjs
 
-  # Rust tests don't compile on Windows yet, so this job lints the app code and checks that a
-  # build boots: the CLI answers only once the webview has loaded and registered its bridge.
+  # Rust unit tests don't compile on Windows yet, so this job lints the app code, checks that HTML
+  # previews can't call the app and that a build boots: the CLI answers only once the webview has
+  # loaded and registered its bridge.
   windows:
     name: Windows (clippy, build, boot)
     needs: changes
@@ -253,6 +254,9 @@ jobs:
 
       - name: Clippy
         run: cargo clippy --locked --lib --bins --manifest-path src-tauri/Cargo.toml -- -D warnings
+
+      - name: Isolate HTML previews from the app
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --test html_preview
 
       - name: Build
         run: pnpm exec tauri build --debug --no-bundle
