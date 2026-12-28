@@ -36,6 +36,13 @@ pub fn socket_dir() -> PathBuf {
     }
 }
 
+/// `path` as other programs name it. Resolving a path on Windows adds a `\\?\` prefix that agents
+/// neither report nor match; it stays only where Windows needs it, as in very long paths.
+pub fn plain_path(path: &str) -> String {
+    let path = dunce::simplified(Path::new(path));
+    path.to_string_lossy().into_owned()
+}
+
 /// Creates `path` if needed and checks that only the current user can use it. On Windows the
 /// directory sits in the user's profile, whose ACL already keeps other users out.
 pub fn prepare_private_dir(path: &Path) -> Result<(), String> {
@@ -569,6 +576,16 @@ pub fn index_stat(path: &Path) -> io::Result<IndexStat> {
     })
 }
 
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn a_resolved_folder_is_named_without_its_prefix() {
+        assert_eq!(plain_path(r"\\?\C:\Projects\sample"), r"C:\Projects\sample");
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -593,6 +610,11 @@ mod tests {
         assert!(read
             .unwrap_err()
             .starts_with("Could not read the clipboard"));
+    }
+
+    #[test]
+    fn unix_paths_are_already_plain() {
+        assert_eq!(plain_path("/tmp/my repo"), "/tmp/my repo");
     }
 
     #[test]
