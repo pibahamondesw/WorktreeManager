@@ -13,18 +13,29 @@ pub const MAIN_FRAME_BRIDGE: &str = include_str!("main_frame_bridge.js");
 
 const PREVIEW_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'";
 
-/// The page travels base64url-encoded in the URL fragment, which the webview may still count in the
-/// request URL, limited by wry to 64 KB. Escape keys the page leaves unhandled, checked once every
-/// page listener ran, go to the app, which only accepts them from its own frame, so full screen
-/// closes while the page has focus.
+/// The page asks the app for its content, which has no size limit there: wry rejects URLs over
+/// 64 KB. `document.open` drops the listeners, so the Escape one is added after it, but keeps the
+/// globals, so the block hides these from the page, which may also redeclare `parent`. Escape keys
+/// the page leaves unhandled, checked once every page listener ran, go to the app, which only
+/// accepts them from its own frame, so full screen closes while the page has focus.
 const BOOTSTRAP: &str = r#"<!doctype html><meta charset="utf-8"><script>
-addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || event.isComposing) return;
-  setTimeout(() => event.defaultPrevented || parent.postMessage("wtm-preview:escape", "*"));
-});
-const base64 = location.hash.slice(1).replace(/-/g, "+").replace(/_/g, "/");
-const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
-document.write(new TextDecoder().decode(bytes));
+{
+  const app = parent;
+  const forwardEscape = (event) => {
+    if (event.key !== "Escape" || event.isComposing) return;
+    setTimeout(() => event.defaultPrevented || app.postMessage("wtm-preview:escape", "*"));
+  };
+  const showPage = (event) => {
+    if (event.source !== app) return;
+    removeEventListener("message", showPage);
+    document.open();
+    addEventListener("keydown", forwardEscape);
+    document.write(event.data);
+    document.close();
+  };
+  addEventListener("message", showPage);
+  app.postMessage("wtm-preview:ready", "*");
+}
 </script>"#;
 
 pub fn respond(request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
@@ -109,8 +120,14 @@ mod tests {
     #[test]
     fn bootstrap_forwards_unhandled_escape_keys_to_the_app() {
         assert!(BOOTSTRAP.contains(
-            r#"setTimeout(() => event.defaultPrevented || parent.postMessage("wtm-preview:escape", "*"))"#
+            r#"setTimeout(() => event.defaultPrevented || app.postMessage("wtm-preview:escape", "*"))"#
         ));
+    }
+
+    #[test]
+    fn bootstrap_shows_only_the_page_the_app_sends() {
+        assert!(BOOTSTRAP.contains(r#"app.postMessage("wtm-preview:ready", "*")"#));
+        assert!(BOOTSTRAP.contains("if (event.source !== app) return;"));
     }
 
     #[test]

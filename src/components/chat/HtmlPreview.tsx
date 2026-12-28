@@ -1,12 +1,19 @@
-import { KeyboardEvent as ReactKeyboardEvent, RefObject, useEffect, useRef, useState } from "react";
+import {
+  KeyboardEvent as ReactKeyboardEvent,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { CloseIcon, ExpandIcon } from "../ui/Icons";
 import { useEditorOcclusion } from "../../hooks/useEditorOcclusion";
 import { useThemeRevision } from "../../hooks/useThemeRevision";
 import {
   HTML_PREVIEW_ESCAPE_MESSAGE,
-  HtmlPreviewFrameSource,
-  htmlPreviewFrameSource,
+  HTML_PREVIEW_READY_MESSAGE,
+  HTML_PREVIEW_URL,
+  htmlPreviewDocument,
 } from "./htmlPreviewPage";
 import { VIEWER_TOOLBAR_BUTTON } from "./viewerToolbar";
 
@@ -14,31 +21,48 @@ const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 2;
 const ZOOM_STEP = 0.25;
 
+/** While the page arrives, a frame with another color scheme than its document paints it opaque. */
+const TRANSPARENT_WHILE_EMPTY = { colorScheme: "normal" };
+
 function HtmlPreviewFrame({
-  frame,
+  page,
   className,
-  ref,
+  onEscape,
 }: {
-  frame: HtmlPreviewFrameSource;
+  page: string;
   className: string;
-  ref?: RefObject<HTMLIFrameElement | null>;
+  onEscape?: () => void;
 }) {
+  const frameRef = useRef<HTMLIFrameElement>(null);
+  // Listens before the frame can load, or its ready message would be lost.
+  useLayoutEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      const frame = frameRef.current?.contentWindow;
+      if (!frame || event.source !== frame) return;
+      if (event.data === HTML_PREVIEW_READY_MESSAGE) frame.postMessage(page, "*");
+      if (event.data === HTML_PREVIEW_ESCAPE_MESSAGE) onEscape?.();
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [page, onEscape]);
+
   return (
     <iframe
-      key={"src" in frame ? frame.src : frame.srcDoc}
-      ref={ref}
-      tabIndex={"src" in frame ? undefined : -1}
+      key={page}
+      ref={frameRef}
       title="HTML preview"
+      sandbox="allow-scripts"
       referrerPolicy="no-referrer"
       className={className}
-      {...frame}
+      style={TRANSPARENT_WHILE_EMPTY}
+      src={HTML_PREVIEW_URL}
     />
   );
 }
 
 export function HtmlPreview({ source }: { source: string }) {
   useThemeRevision();
-  const frame = htmlPreviewFrameSource(source);
+  const page = htmlPreviewDocument(source);
   const [fullScreen, setFullScreen] = useState(false);
   return (
     <figure className="chat-html-preview">
@@ -54,24 +78,15 @@ export function HtmlPreview({ source }: { source: string }) {
           <ExpandIcon />
         </button>
       </figcaption>
-      <HtmlPreviewFrame frame={frame} className="chat-html-preview-frame" />
-      {fullScreen && <HtmlPreviewViewer frame={frame} onClose={() => setFullScreen(false)} />}
+      <HtmlPreviewFrame page={page} className="chat-html-preview-frame" />
+      {fullScreen && <HtmlPreviewViewer page={page} onClose={() => setFullScreen(false)} />}
     </figure>
   );
 }
 
-function HtmlPreviewViewer({
-  frame,
-  onClose,
-}: {
-  frame: HtmlPreviewFrameSource;
-  onClose: () => void;
-}) {
+function HtmlPreviewViewer({ page, onClose }: { page: string; onClose: () => void }) {
   useEditorOcclusion(true);
   const dialogRef = useRef<HTMLDivElement>(null);
-  const frameRef = useRef<HTMLIFrameElement>(null);
-  useEscapeFromFrame(frameRef, onClose);
-  useStaticFrameReturnsFocus(frame, frameRef, dialogRef);
   const [zoom, setZoom] = useState(1);
   const zoomBy = (delta: number) =>
     setZoom((current) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, current + delta)));
@@ -122,7 +137,7 @@ function HtmlPreviewViewer({
             transform: `scale(${zoom})`,
           }}
         >
-          <HtmlPreviewFrame frame={frame} className="block size-full" ref={frameRef} />
+          <HtmlPreviewFrame page={page} className="block size-full" onEscape={onClose} />
         </div>
       </div>
       <div
@@ -175,38 +190,4 @@ function HtmlPreviewViewer({
     </div>,
     document.body
   );
-}
-
-function useEscapeFromFrame(frameRef: RefObject<HTMLIFrameElement | null>, onEscape: () => void) {
-  useEffect(() => {
-    const onMessage = (event: MessageEvent) => {
-      const fromFrame = !!event.source && event.source === frameRef.current?.contentWindow;
-      if (fromFrame && event.data === HTML_PREVIEW_ESCAPE_MESSAGE) onEscape();
-    };
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, [frameRef, onEscape]);
-}
-
-/** A static page can't forward Escape, so the dialog takes focus back when the page takes it. */
-function useStaticFrameReturnsFocus(
-  frame: HtmlPreviewFrameSource,
-  frameRef: RefObject<HTMLIFrameElement | null>,
-  dialogRef: RefObject<HTMLDivElement | null>
-) {
-  const isStatic = !("src" in frame);
-  useEffect(() => {
-    if (!isStatic) return;
-    let timer: number | undefined;
-    const onBlur = () => {
-      timer = window.setTimeout(() => {
-        if (document.activeElement === frameRef.current) dialogRef.current?.focus();
-      });
-    };
-    window.addEventListener("blur", onBlur);
-    return () => {
-      window.removeEventListener("blur", onBlur);
-      window.clearTimeout(timer);
-    };
-  }, [isStatic, frameRef, dialogRef]);
 }
