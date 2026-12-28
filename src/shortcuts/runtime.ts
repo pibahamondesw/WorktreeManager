@@ -219,15 +219,22 @@ function nativeChange(command: string, args: Record<string, unknown>): Promise<v
 }
 let contextObserver: MutationObserver | undefined;
 let nativeContext: string | undefined;
+/** The native menu takes ⌘Z before the web can see it, so it has to give it up meanwhile. */
+const offersUndo = (context: ShortcutContext) =>
+  bindingById.get("list.undo")!.contexts.includes(context) &&
+  [...registrations.values()].some((actions) => actions["list.undo"]);
 function refreshNativeContext() {
   const next = currentContext();
   const editing = textTarget(document.activeElement);
-  const signature = JSON.stringify([next, editing]);
+  const webHandlesUndo = !editing && offersUndo(next);
+  const signature = JSON.stringify([next, editing, webHandlesUndo]);
   if (signature === nativeContext) return;
   nativeContext = signature;
-  void nativeChange("set_shortcut_context", { context: next, editing }).catch(() => {
-    nativeContext = undefined;
-  });
+  void nativeChange("set_shortcut_context", { context: next, editing, webHandlesUndo }).catch(
+    () => {
+      nativeContext = undefined;
+    }
+  );
 }
 function startContextObserver() {
   contextObserver = new MutationObserver(refreshNativeContext);

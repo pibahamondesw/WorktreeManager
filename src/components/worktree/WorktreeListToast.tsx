@@ -1,7 +1,9 @@
 import { Toast } from "../../hooks/useEphemeralToast";
 import { leaveToast } from "../../motion";
+import { shortcutLabel, useShortcutActions } from "../../shortcuts/runtime";
 
 export function WorktreeListToast({ toast: { message, action } }: { toast: Toast }) {
+  useShortcutActions(action ? { "list.undo": { handler: action.run } } : {});
   return (
     <div
       ref={leaveToast}
@@ -15,7 +17,10 @@ export function WorktreeListToast({ toast: { message, action } }: { toast: Toast
           onClick={action.run}
           className="font-semibold text-accent-hover hover:underline cursor-pointer"
         >
-          {action.label}
+          {action.label}{" "}
+          <span aria-hidden="true" className="font-normal">
+            {shortcutLabel("list.undo")}
+          </span>
         </button>
       )}
     </div>

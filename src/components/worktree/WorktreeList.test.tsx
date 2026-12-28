@@ -1,6 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import { WorktreeList, TaskActions } from "./WorktreeList";
 import type { ReactNode } from "react";
@@ -8,6 +16,7 @@ import { Task } from "../../types";
 import { startOfLocalDay } from "../../utils";
 import type { TaskCardActions } from "./WorktreeCard";
 import { useWorktreeListKeyboardShortcuts } from "../../hooks/useWorktreeListKeyboardShortcuts";
+import { useShortcutActions } from "../../shortcuts/runtime";
 import type { OpenedTask } from "../../hooks/useOpenTask";
 import { loadShowAutomationTasks, persist } from "../../services/store";
 import type { AgentActivities } from "../../services/agentActivity";
@@ -80,17 +89,21 @@ vi.mock("./WorktreeCard", () => ({
       </button>
       <button onClick={() => actions.toggleShelved?.(task)}>shelve {task.id}</button>
       <button onClick={() => actions.snooze?.(task, LATER)}>snooze {task.id}</button>
+      <button onClick={() => actions.snooze?.(task, null)}>unsnooze {task.id}</button>
       <button onClick={() => actions.pickSnoozeDate?.(task)}>pick snooze {task.id}</button>
       <button onClick={() => actions.toggleAutoShelve?.(task)}>auto shelve {task.id}</button>
     </>
   ),
 }));
 
+const listenToShortcutsLikeTheApp = () => renderHook(() => useShortcutActions({}));
+
 const LATER = "2099-01-01T00:00:00.000Z";
 
 beforeEach(() => {
   vi.mocked(loadShowAutomationTasks).mockReset().mockResolvedValue(true);
   vi.mocked(persist).mockReset().mockResolvedValue(undefined);
+  listenToShortcutsLikeTheApp();
 });
 
 afterEach(cleanup);
@@ -465,6 +478,72 @@ it("offers to undo moving a task to Finished", async () => {
   ]);
   expect(onTaskSnoozed).toHaveBeenCalledWith("first", null);
   expect(screen.queryByText("Moved to Finished")).not.toBeInTheDocument();
+});
+
+const pressUndo = (target: Element | Window = window) =>
+  fireEvent.keyDown(target, { key: "z", metaKey: true });
+
+it("undoes the last list change with the shortcut only once", async () => {
+  const { onTaskPinned, onPinnedTasksReordered } = fixture();
+  fireEvent.click(screen.getByText("first"));
+  expect(await screen.findByText("Unpinned")).toBeVisible();
+  pressUndo();
+  await waitFor(() => expect(onPinnedTasksReordered).toHaveBeenCalledWith("first", "second"));
+  expect(onTaskPinned.mock.calls).toEqual([
+    ["first", false],
+    ["first", true],
+  ]);
+  pressUndo();
+  expect(onTaskPinned).toHaveBeenCalledTimes(2);
+});
+
+it("undoes reordering pinned tasks", async () => {
+  const { onPinnedTasksReordered } = fixture();
+  drag(screen.getByText("first").parentElement!, screen.getByText("second").parentElement!);
+  expect(await screen.findByText("Pinned tasks reordered")).toBeVisible();
+  pressUndo();
+  await waitFor(() => expect(onPinnedTasksReordered).toHaveBeenCalledTimes(2));
+  expect(onPinnedTasksReordered).toHaveBeenLastCalledWith("first", "second");
+});
+
+it("undoes with the shortcut while a task is open", async () => {
+  const { onTaskSnoozed } = fixture({
+    openedTask: { taskId: "second", surface: { kind: "chat", agent: "codex" } },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Snooze from chat" }));
+  await screen.findByText(/^Snoozed until /);
+  pressUndo();
+  await waitFor(() => expect(onTaskSnoozed).toHaveBeenLastCalledWith("second", null));
+});
+
+it("leaves the undo shortcut to a focused text field", async () => {
+  const { onTaskPinned } = fixture();
+  fireEvent.click(screen.getByText("unpinned"));
+  expect(await screen.findByText("Pinned")).toBeVisible();
+  const field = document.body.appendChild(document.createElement("textarea"));
+  onTestFinished(() => field.remove());
+  expect(pressUndo(field)).toBe(true);
+  expect(onTaskPinned).toHaveBeenCalledOnce();
+  pressUndo();
+  await waitFor(() => expect(onTaskPinned).toHaveBeenLastCalledWith("unpinned", false));
+});
+
+it("undoes bringing a task back from Finished", async () => {
+  const { onTaskShelved } = fixture({ tasks: [{ ...TASKS[0], shelvedAt: "2026-02-01" }] });
+  fireEvent.click(screen.getByRole("button", { name: /Finished/ }));
+  fireEvent.click(screen.getByText("shelve first"));
+  expect(await screen.findByText("Moved to active")).toBeVisible();
+  pressUndo();
+  await waitFor(() => expect(onTaskShelved).toHaveBeenLastCalledWith("first", true));
+});
+
+it("undoes unsnoozing a task", async () => {
+  const { onTaskSnoozed } = fixture({ tasks: [{ ...TASKS[0], snoozedUntil: LATER }] });
+  fireEvent.click(screen.getByRole("button", { name: /Snoozed/ }));
+  fireEvent.click(screen.getByText("unsnooze first"));
+  expect(await screen.findByText("Unsnoozed")).toBeVisible();
+  pressUndo();
+  await waitFor(() => expect(onTaskSnoozed).toHaveBeenLastCalledWith("first", LATER));
 });
 
 it("reports an undo that fails", async () => {
