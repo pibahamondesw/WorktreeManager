@@ -171,6 +171,14 @@ function PipelineRuns({ name, steps, initialRunId, repos, onEdit }: PipelineRuns
           </Button>
         </div>
       </div>
+      {run?.variables && (
+        <p className="text-xs text-text-muted break-words select-text">
+          Variables set when it started{" "}
+          {Object.entries(run.variables)
+            .map(([variable, value]) => `${variable}=${value}`)
+            .join(", ")}
+        </p>
+      )}
       {run && showingUsage && (
         <TokenUsageDialog
           scopes={[{ label: "This run", load: () => runTokenUsage(name, run.id) }]}

@@ -46,6 +46,10 @@ export interface AutomationDefinition {
   /** Present in campaigns. */
   selector?: { maxNewItems: number | null } | null;
   pools?: { active: number; openPrs: number };
+  /** By name; empty when it declares none. */
+  variables?: Record<string, Pick<AutomationVariable, "min" | "max">>;
+  /** The variable each limit takes, by field such as `pools.active`; the limit holds its default. */
+  limitVariables?: Record<string, string>;
 }
 
 /** An event trigger, by its type; its filters are not summarized. */
@@ -211,6 +215,8 @@ export interface AutomationState {
   consecutive_failures: number;
   last_toggle?: Toggle | null;
   overrides?: Overrides;
+  /** The values set in place of the defaults of the definition's variables. */
+  variables?: Record<string, Override<VariableValue>>;
   /** Oldest first. */
   decisions?: Decision[];
 }
@@ -363,6 +369,8 @@ type RunStatus =
 export interface AutomationRun {
   id: string;
   trigger: { source: string; scheduled_for: string | null; test: boolean } | null;
+  /** The variables changed when it started; missing when all had their default. */
+  variables?: Record<string, VariableValue>;
   status: RunStatus;
   skip_reason: string | null;
   failure_reason: string | null;
@@ -454,6 +462,34 @@ export const setAutomationLimit = (
   limit: Limit,
   value: number | null
 ) => invoke<AutomationState>("automation_set_limit", { name, by, limit, value });
+
+/** A value the definition lets the owner change without editing it. */
+export interface AutomationVariable {
+  name: string;
+  type: "integer" | "string" | "boolean";
+  default: VariableValue;
+  description: string | null;
+  min: number | null;
+  max: number | null;
+  /** The values a string takes; empty takes any. */
+  options: string[];
+  /** The value new runs work with. */
+  value: VariableValue;
+  /** What the owner set; it is not `value` when the definition no longer takes it. */
+  changed: Override<VariableValue> | null;
+  /** The limits that take it, such as `concurrency.max_runs`. */
+  limits: string[];
+}
+
+type VariableValue = string | number | boolean;
+
+export const listAutomationVariables = (name: string) =>
+  invoke<AutomationVariable[]>("automation_variables", { name });
+
+/** The value is read in the variable's type; null goes back to its default. */
+export const setAutomationVariable = (name: string, variable: string, value: string | null) =>
+  invoke<AutomationVariable[]>("automation_set_variable", { name, by: "user", variable, value });
+
 /** `steered` counts the turns in progress that took the decision at once. */
 export const decideForAutomation = (name: string, text: string) =>
   invoke<{ state: AutomationState; decision: Decision; steered: number }>("automation_decide", {

@@ -16,13 +16,17 @@ import { AutomationPipeline } from "./AutomationPipeline";
 import { AutomationActions } from "./AutomationActions";
 import { AutomationItems } from "./AutomationItems";
 import { AutomationDecisions } from "./AutomationDecisions";
+import { AutomationVariables } from "./AutomationVariables";
 import { isCampaign } from "../../services/automationBoard";
 
-type Tab = "items" | "runs" | "pipeline" | "decisions" | "definition";
+type Tab = "items" | "runs" | "pipeline" | "variables" | "decisions" | "definition";
 const ITEMS_TAB: { id: Tab; label: string } = { id: "items", label: "Items" };
-const TABS: { id: Tab; label: string }[] = [
+const VARIABLES_TAB: { id: Tab; label: string } = { id: "variables", label: "Variables" };
+const RUN_TABS: { id: Tab; label: string }[] = [
   { id: "runs", label: "Runs" },
   { id: "pipeline", label: "Pipeline" },
+];
+const DEFINITION_TABS: { id: Tab; label: string }[] = [
   { id: "decisions", label: "Decisions" },
   { id: "definition", label: "Definition" },
 ];
@@ -42,8 +46,15 @@ export function AutomationDetail({
   runId = null,
 }: AutomationDetailProps) {
   const campaign = isCampaign(summary.entry.definition);
-  const tabs = campaign ? [ITEMS_TAB, ...TABS] : TABS;
-  const [tab, setTab] = useState<Tab>(initialTab(summary, runId));
+  const declaresVariables = Object.keys(summary.entry.definition?.variables ?? {}).length > 0;
+  const tabs = [
+    ...(campaign ? [ITEMS_TAB] : []),
+    ...RUN_TABS,
+    ...(declaresVariables ? [VARIABLES_TAB] : []),
+    ...DEFINITION_TABS,
+  ];
+  const [selectedTab, setTab] = useState<Tab>(initialTab(summary, runId));
+  const tab = selectedTab === "variables" && !declaresVariables ? "definition" : selectedTab;
   const tabsRef = useRef<HTMLDivElement>(null);
   useSlidingIndicator(tabsRef, tab);
   const [revision, setRevision] = useState(0);
@@ -137,6 +148,7 @@ export function AutomationDetail({
           ) : (
             <p className="text-sm text-text-muted">Unavailable until the definition is valid</p>
           ))}
+        {tab === "variables" && <AutomationVariables summary={summary} onChanged={changed} />}
         {tab === "decisions" && <AutomationDecisions summary={summary} onChanged={changed} />}
         {tab === "definition" && <AutomationDefinition entry={entry} editorApp={editorApp} />}
       </div>
