@@ -72,6 +72,9 @@ function base64Url(text: string) {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
+/** wry rejects requests with longer URLs, and WebView2 may count the fragment. */
+const MAX_WINDOWS_URL_LENGTH = 65_534;
+
 export type HtmlPreviewFrameSource =
   | { sandbox: "allow-scripts"; src: string }
   | { sandbox: ""; srcDoc: string };
@@ -79,24 +82,23 @@ export type HtmlPreviewFrameSource =
 /**
  * With scripts, the page loads from the `wtm-preview` protocol, whose CSP it gets
  * (src-tauri/src/html_preview.rs). Without allow-same-origin its origin is opaque, so it can't
- * read the app, navigate it or open windows; it travels in the fragment, which the protocol never
- * receives, so its size is unbounded.
- *
- * Windows stays static: WebView2 injects Tauri's initialization scripts, invoke key included,
- * into every frame, so a page with scripts there could call the app's commands.
+ * read the app, navigate it or open windows; it travels in the fragment. On Windows, pages that
+ * don't fit in the URL stay static.
  */
 export function htmlPreviewFrameSource(
   source: string,
   windows = IS_WINDOWS
 ): HtmlPreviewFrameSource {
-  if (windows)
-    return {
-      sandbox: "",
-      srcDoc: htmlPreviewDocument(
-        source,
-        `<meta http-equiv="Content-Security-Policy" content="${STATIC_HTML_PREVIEW_CSP}">`
-      ),
-    };
   const page = base64Url(htmlPreviewDocument(source));
-  return { sandbox: "allow-scripts", src: `${customProtocolUrl(HTML_PREVIEW_SCHEME)}#${page}` };
+  const src = `${customProtocolUrl(HTML_PREVIEW_SCHEME, windows)}#${page}`;
+  if (windows && src.length > MAX_WINDOWS_URL_LENGTH) return staticFrameSource(source);
+  return { sandbox: "allow-scripts", src };
 }
+
+const staticFrameSource = (source: string): HtmlPreviewFrameSource => ({
+  sandbox: "",
+  srcDoc: htmlPreviewDocument(
+    source,
+    `<meta http-equiv="Content-Security-Policy" content="${STATIC_HTML_PREVIEW_CSP}">`
+  ),
+});
