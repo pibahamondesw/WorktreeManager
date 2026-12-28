@@ -22,6 +22,7 @@ jobs:
     outputs:
       base: ${{ steps.areas.outputs.base }}
       macos: ${{ steps.areas.outputs.macos }}
+      rust_packages: ${{ steps.areas.outputs.rust_packages }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -92,6 +93,7 @@ jobs:
       - name: Measure Rust coverage and test the native menu
         env:
           COVERAGE_BASE: ${{ needs.changes.outputs.base }}
+          RUST_PACKAGES: ${{ needs.changes.outputs.rust_packages }}
         run: sh scripts/rust-coverage.sh
 
       - name: Upload coverage and timing reports
