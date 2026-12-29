@@ -9,6 +9,7 @@ use tauri::{AppHandle, Runtime};
 
 use super::conversations::ConversationFork;
 use super::model::{ChatImage, ChatSetting, ChatSnapshot, ChatStatus, ItemKind, PendingKind};
+use super::preferences::ModelSelection;
 use super::{
     prepare_launch, session_setup, start_session, ChatOrigin, ChatOwner, ChatRegistry, ChatSession,
     SessionTarget,
@@ -19,11 +20,12 @@ use wtm_base::agent_session::{AgentBlock, SettledRequest, TurnEnd};
 
 const TURN_STOPPED: &str = "The turn was stopped before it finished";
 const TURN_POLL: Duration = Duration::from_millis(250);
+pub(super) const START_WAIT: Duration = Duration::from_secs(60);
 pub(super) const START_POLL: Duration = Duration::from_millis(50);
 
 /// Where a headless session runs, the conversation it continues if it is not a new one, the
-/// schema its final replies follow, the environment its agent process starts with and the name
-/// of a new conversation.
+/// schema its final replies follow, the environment its agent process starts with, the name of a
+/// new conversation and the model and effort it must run with.
 pub struct HeadlessRequest {
     pub folders: Vec<String>,
     pub resume: Option<String>,
@@ -32,6 +34,7 @@ pub struct HeadlessRequest {
     pub output_schema: Option<Value>,
     pub env: Vec<(String, String)>,
     pub name: Option<String>,
+    pub selection: ModelSelection,
 }
 
 impl ChatRegistry {
@@ -69,8 +72,15 @@ impl ChatRegistry {
     /// Waits for the agent to leave `Starting`: Codex takes turns only once its thread exists.
     pub(super) fn wait_started(&self, session_id: &str, deadline: Instant) -> Result<(), String> {
         self.wait_for(session_id, deadline, |session| {
-            (session.status() != ChatStatus::Starting).then_some(())
+            let status = session.status();
+            (status.is_live() && status != ChatStatus::Starting).then_some(())
         })
+    }
+
+    /// Lets the agent start, so its conversation is known before the first turn, which tells how a
+    /// start that failed ended.
+    pub fn settle_start(&self, session_id: &str) {
+        let _ = self.wait_started(session_id, Instant::now() + START_WAIT);
     }
 
     /// Polls the session until `ready` yields, failing once it ends or `deadline` passes.
@@ -125,6 +135,9 @@ impl ChatRegistry {
         let (mut launch, handoff) =
             prepare_launch(app, adapter.as_ref(), &target.owner, chat, None)?;
         launch.command.envs(request.env);
+        if !request.selection.is_empty() {
+            launch.provider.require_selection(request.selection);
+        }
         let handoff_link = handoff.as_ref().map(|handoff| handoff.link.clone());
         let setup = session_setup(app, self, &target, pending_resolution, handoff_link, resume)?;
         let session = start_session(&target.owner, launch, handoff, setup)?;
@@ -139,23 +152,31 @@ impl ChatRegistry {
         Ok(session_id)
     }
 
-    /// Applies the model and effort a session starts with instead of the agent defaults.
-    pub fn configure_agent(
+    /// Changes the model and effort of a session that takes messages, the effort once the agent
+    /// adopted the model that offers it.
+    pub(super) fn configure_agent(
         &self,
         session_id: &str,
         model: Option<&str>,
         effort: Option<&str>,
+        deadline: Instant,
     ) -> Result<(), String> {
-        let settings = model
-            .map(|model| ChatSetting::Model(model.into()))
-            .into_iter()
-            .chain(effort.map(|effort| ChatSetting::Effort(effort.into())));
-        for setting in settings {
+        let configure = |setting: ChatSetting| {
             self.with_session_id(session_id, |session| {
                 session.with_provider(|provider, _, out| provider.configure(&setting, out))
-            })?;
+            })
+        };
+        if let Some(model) = model {
+            configure(ChatSetting::Model(model.into()))?;
+            self.wait_for(session_id, deadline, |session| {
+                let shared = session.shared.lock().unwrap();
+                (shared.snapshot.controls.model.as_deref() == Some(model)).then_some(())
+            })
+            .map_err(|_| format!("The agent did not switch to the model {model}"))?;
         }
-        Ok(())
+        effort.map_or(Ok(()), |effort| {
+            configure(ChatSetting::Effort(effort.into()))
+        })
     }
 
     /// Sends `text` once the agent can take a turn and waits for the turn to end. Starting counts
@@ -410,6 +431,23 @@ mod tests {
     }
 
     #[test]
+    fn a_start_that_failed_tells_why() {
+        let registry = live_registry();
+        registry
+            .with_session_id(SESSION, |session| {
+                session.shared.lock().unwrap().snapshot.status = ChatStatus::Failed {
+                    message: "no such model".into(),
+                };
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            registry.wait_started(SESSION, Instant::now()),
+            Err("no such model".into())
+        );
+    }
+
+    #[test]
     fn a_turn_ends_when_the_agent_is_idle_without_background_agents() {
         let mut idle = snapshot(ChatStatus::Idle);
         idle.items = vec![
@@ -553,11 +591,13 @@ mod tests {
     fn sessions_are_configured_and_closed_by_id() {
         let registry = live_registry();
         registry
-            .configure_agent(SESSION, Some("opus"), Some("high"))
+            .configure_agent(SESSION, Some("opus"), Some("high"), Instant::now())
             .unwrap();
-        registry.configure_agent(SESSION, None, None).unwrap();
+        registry
+            .configure_agent(SESSION, None, None, Instant::now())
+            .unwrap();
         assert!(registry
-            .configure_agent("missing", Some("opus"), None)
+            .configure_agent("missing", Some("opus"), None, Instant::now())
             .is_err());
         registry.close(SESSION);
         registry.close(SESSION);

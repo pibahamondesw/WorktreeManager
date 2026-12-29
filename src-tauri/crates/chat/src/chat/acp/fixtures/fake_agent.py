@@ -17,7 +17,8 @@ def config_options():
     options = [
         {"id": "model", "name": "Model", "category": "model", "type": "select",
          "currentValue": state["model"],
-         "options": [{"value": "small", "name": "Small"}, {"value": "large", "name": "Large"}]},
+         "options": [{"value": "small", "name": "Small"}, {"value": "large", "name": "Large"},
+                     {"value": "stuck", "name": "Stuck"}]},
         {"id": "mode", "name": "Mode", "category": "mode", "type": "select",
          "currentValue": state["mode"],
          "options": [{"value": "build", "name": "Build"}, {"value": "plan", "name": "Plan"}]},
@@ -46,6 +47,8 @@ for line in sys.stdin:
                 "content": {"type": "text", "text": "Earlier answer"}})
         emit({"id": request_id, "result": {"configOptions": config_options()}})
     elif method == "session/set_config_option":
+        if params["value"] == "stuck":
+            continue
         state[params["configId"]] = params["value"]
         update({"sessionUpdate": "config_option_update", "configOptions": config_options()})
         emit({"id": request_id, "result": {"configOptions": config_options()}})

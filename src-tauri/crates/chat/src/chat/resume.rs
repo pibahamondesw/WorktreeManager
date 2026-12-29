@@ -12,14 +12,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime, State};
 
-use super::headless::HeadlessRequest;
+use super::headless::{HeadlessRequest, START_WAIT};
 use super::model::ChatStatus;
 use super::{tabs, ChatOwner, ChatRegistry};
 use crate::agents::permission::PermissionPolicy;
 
 pub(super) const RESUME_MESSAGE: &str = "Continue";
 const TICK: Duration = Duration::from_secs(30);
-const START_WAIT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -179,6 +178,7 @@ impl ChatRegistry {
                     output_schema: None,
                     env: Vec::new(),
                     name: None,
+                    selection: Default::default(),
                 };
                 self.start_unattached(app, owner, request, PermissionPolicy::Interactive)?
             }

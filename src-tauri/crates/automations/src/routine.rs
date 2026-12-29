@@ -1071,6 +1071,10 @@ impl<'a> ItemSteps<'a> {
                 ))
             }
         };
+        let item_turn = self.takeovers.running(self.key, &session_id);
+        if self.taken_over() {
+            return Ok(failed(ProcessEnd::Killed, HUMAN_TAKEOVER));
+        }
         let conversation = self.record_session(request, &session_id);
         let handback_note = self.handback_note.take();
         let briefing = self.briefing.clone().filter(|_| !step.fresh_session);
@@ -1095,7 +1099,6 @@ impl<'a> ItemSteps<'a> {
             &self.definition.hash,
             Some(&decisions),
         );
-        let item_turn = self.takeovers.running(self.key, &session_id);
         let live = self
             .live_turns
             .running(&session_id, &self.request.automation, &step.agent.id);

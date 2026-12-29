@@ -1923,6 +1923,7 @@ fn start_headless(
             output_schema: None,
             env: vec![("TEST_ENV_NUMBER".into(), "13".into())],
             name: None,
+            selection: Default::default(),
         },
         policy,
     )
@@ -2090,6 +2091,7 @@ fn start_codex_headless(
                 output_schema,
                 env: Vec::new(),
                 name: None,
+                selection: Default::default(),
             },
             PermissionPolicy::Unattended(UnattendedPolicy {
                 read_only,
@@ -2181,6 +2183,7 @@ fn an_automation_resume_uses_its_own_codex_selection_and_history() {
                 output_schema: None,
                 env: Vec::new(),
                 name: None,
+                selection: Default::default(),
             },
             PermissionPolicy::Unattended(UnattendedPolicy::default()),
         )

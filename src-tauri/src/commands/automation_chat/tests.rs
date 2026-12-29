@@ -9,6 +9,7 @@ use tauri::App;
 use super::*;
 use crate::commands::agents::claude::Claude;
 use crate::commands::agents::codex::Codex;
+use crate::commands::agents::grok::Grok;
 use crate::commands::agents::permission::Grant;
 use crate::commands::automations::definition::AgentSettings;
 use crate::commands::chat::test_support::{insert_live_session, set_turn};
@@ -23,6 +24,9 @@ printf 'slot=%s %s\n' "${TEST_ENV_NUMBER:-}" "$*" >> "$(dirname "$0")/argv.log"
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$log"
   case "$line" in
+    *control_request*)
+      id="$(printf '%s' "$line" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')"
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$id" ;;
     *hang*) ;;
     *verdict*)
       printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"structured_output":{"verdict":"pass"}}' ;;
@@ -31,6 +35,36 @@ while IFS= read -r line; do
       printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"All green","permission_denials":[{"tool_name":"Bash","tool_use_id":"tu1","tool_input":{"command":"gh pr list"}}]}' ;;
   esac
 done
+"#;
+
+/// Speaks ACP, which takes settings only once its session exists: `large` is the only model with
+/// efforts, and replies name the model and effort that ran.
+const FAKE_GROK: &str = r#"#!/usr/bin/python3 -u
+import json, sys
+state = {"model": "small", "effort": "low"}
+def config():
+    def option(id, category, values):
+        return {"id": id, "category": category, "type": "select", "currentValue": state[id],
+                "options": [{"value": value} for value in values]}
+    options = [option("model", "model", ["small", "large"])]
+    if state["model"] == "large":
+        options.append(option("effort", "thought_level", ["low", "high"]))
+    return {"configOptions": options}
+for line in sys.stdin:
+    message = json.loads(line)
+    method, params = message.get("method"), message.get("params", {})
+    result = {}
+    if method == "session/new":
+        result = {"sessionId": "s1", **config()}
+    elif method == "session/set_config_option":
+        state[params["configId"]] = params["value"]
+        result = config()
+    elif method == "session/prompt":
+        text = state["model"] + " " + state["effort"]
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": {
+            "sessionUpdate": "agent_message_chunk", "messageId": "m1", "content": {"type": "text", "text": text}}}}))
+        result = {"stopReason": "end_turn"}
+    print(json.dumps({"jsonrpc": "2.0", "id": message.get("id"), "result": result}))
 "#;
 
 struct Scratch(PathBuf);
@@ -59,6 +93,22 @@ impl Scratch {
         ))]);
         mock_builder()
             .manage(agents)
+            .manage(ChatRegistry::default())
+            .build(context)
+            .unwrap()
+    }
+
+    fn grok_app(&self) -> App<MockRuntime> {
+        let script = self.0.join("grok");
+        write_executable(&script, FAKE_GROK);
+        let program = script.to_string_lossy().into_owned();
+        remember_availability(&program, true);
+        let mut context = mock_context(noop_assets());
+        context.config_mut().identifier = self.0.join("data").to_string_lossy().into_owned();
+        mock_builder()
+            .manage(Agents::with_adapters(vec![Arc::new(Grok::new(
+                program, None,
+            ))]))
             .manage(ChatRegistry::default())
             .build(context)
             .unwrap()
@@ -160,6 +210,58 @@ fn chat_sessions_run_turns_of_a_headless_agent_with_the_step_settings() {
     assert_eq!(
         sessions.start(&task, &codex),
         Err("Unknown agent: codex".into())
+    );
+}
+
+fn grok_turn(model: &str, effort: Option<&str>) -> TurnEnd {
+    let scratch = Scratch::new();
+    let app = scratch.grok_app();
+    let sessions = ChatSessions(app.handle().clone());
+    let launch = SessionLaunch {
+        agent: AgentSettings {
+            id: "grok".into(),
+            model: model.into(),
+            effort: effort.map(String::from),
+            permission: UnattendedPolicy::default(),
+        },
+        grants: Vec::new(),
+        read_only: false,
+        output_schema: None,
+        resume: None,
+        env: Vec::new(),
+        name: "Fix the parser".into(),
+        task_tab: None,
+    };
+    let session_id = sessions.start(&worktree_task(&scratch), &launch).unwrap();
+    assert_eq!(
+        sessions.conversation(&session_id).is_some(),
+        model == "large"
+    );
+    let end = sessions.run_turn(&session_id, "Go", Duration::from_secs(20));
+    sessions.close(&session_id);
+    end
+}
+
+#[test]
+fn chat_sessions_run_acp_agents_with_an_effort_only_the_step_model_offers() {
+    assert_eq!(
+        grok_turn("large", Some("high")),
+        TurnEnd::Completed {
+            reply: Some("large high".into()),
+            error: None
+        }
+    );
+}
+
+#[test]
+fn chat_sessions_end_the_turn_of_a_step_whose_model_the_agent_does_not_offer() {
+    let message = "The agent could not start with the model huge: The agent does not offer huge";
+    assert_eq!(
+        grok_turn("huge", None),
+        TurnEnd::Ended {
+            code: None,
+            message: Some(message.into())
+        }
     );
 }
 

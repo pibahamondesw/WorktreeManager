@@ -289,6 +289,7 @@ mod tests {
                 output_schema: None,
                 env: Vec::new(),
                 name: None,
+                selection: Default::default(),
             };
             self.registry().start_in_task_tab(
                 self.app.handle(),

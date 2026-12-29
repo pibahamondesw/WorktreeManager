@@ -58,6 +58,7 @@ pub(crate) use conversations::ConversationFork;
 pub use headless::HeadlessRequest;
 pub use interrupted::record_interrupted_sessions;
 pub(crate) use model::{ChatItem, ItemKind, PlanUsage, Question, QuestionOption, UsageWindow};
+pub use preferences::ModelSelection;
 pub(crate) use sessions::{exchange, truncate, SessionList, SessionSummary, LIST_LIMIT};
 
 use std::collections::HashMap;
@@ -2169,6 +2170,7 @@ pub(crate) mod tests {
     }
 
     impl ChatProvider for Echo {
+        fn require_selection(&mut self, _: ModelSelection) {}
         fn start(&mut self, out: &mut ProviderOutput) {
             out.conversation = Some("conv".into());
             out.status(ChatStatus::Idle);
@@ -2236,6 +2238,8 @@ pub(crate) mod tests {
         remembered: Arc<Mutex<Vec<String>>>,
         statuses: Arc<Mutex<Vec<ChatStatus>>>,
     ) -> ChatSession {
+        let mut provider = Echo;
+        provider.require_selection(ModelSelection::default());
         let mut command = Command::new("/bin/sh");
         command.args(["-c", script]);
         let setup = SessionSetup {
@@ -2249,7 +2253,7 @@ pub(crate) mod tests {
             questions: None,
             idle_compaction: None,
         };
-        ChatSession::spawn(command, Box::new(Echo), setup).unwrap()
+        ChatSession::spawn(command, Box::new(provider), setup).unwrap()
     }
 
     #[test]

@@ -106,10 +106,6 @@ impl AgentConfig {
         Err("This agent offers no such setting".into())
     }
 
-    pub fn offers(&self, setting: &ChatSetting) -> bool {
-        self.change("", setting).is_ok()
-    }
-
     fn option(&self, category: &str) -> Option<&Value> {
         self.options
             .iter()

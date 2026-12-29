@@ -10,8 +10,9 @@ use tauri::{AppHandle, Manager, Runtime, State};
 use tokio::sync::OwnedMutexGuard;
 
 use super::conversations::{Conversation, ConversationStore};
-use super::headless::HeadlessRequest;
+use super::headless::{HeadlessRequest, START_WAIT};
 use super::model::ChatStatus;
+use super::preferences::ModelSelection;
 use super::subagents::{self, subagent_store, LaunchedChat, ParentChat};
 use super::tabs::{self, announce, tab_store, ChatTab, TabStore, MAIN_TAB};
 use super::{conversation_store, primary_folder, ChatOwner, ChatRegistry, ChatSession};
@@ -20,7 +21,6 @@ use crate::agents::{AgentDescriptor, Agents};
 use wtm_base::agent_session::TurnEnd;
 
 const DEFAULT_MODEL: &str = "default";
-const START_WAIT: Duration = Duration::from_secs(60);
 const REPLY_WAIT: Duration = Duration::from_secs(60 * 60);
 const SCHEMA_NEEDS_NEW: &str = "A schema needs a new conversation; leave out the tab";
 
@@ -151,7 +151,10 @@ impl ChatRegistry {
                 return Err("The chat tab has a turn in progress; send to it there".into())
             }
             Some(_) if request.schema.is_some() => return Err(SCHEMA_NEEDS_NEW.into()),
-            Some((session_id, _)) => (session_id, true),
+            Some((session_id, _)) => {
+                self.configure_agent(&session_id, model(request), effort, deadline)?;
+                (session_id, true)
+            }
             None if kept.is_some() && request.schema.is_some() => {
                 return Err(SCHEMA_NEEDS_NEW.into())
             }
@@ -169,6 +172,10 @@ impl ChatRegistry {
                     output_schema: request.schema.clone(),
                     env: Vec::new(),
                     name: request.name.clone(),
+                    selection: ModelSelection {
+                        model: model(request).map(String::from),
+                        effort: request.effort.clone(),
+                    },
                 };
                 let policy = PermissionPolicy::Interactive;
                 let session_id = self.start_unattached(app, owner, session, policy)?;
@@ -176,7 +183,6 @@ impl ChatRegistry {
                 (session_id, resumed)
             }
         };
-        self.configure_agent(&session_id, model(request), effort)?;
         tabs::owner_writes(tab_store(app), &request.task_id, Some(tab));
         self.send(&session_id, &request.message, &[])?;
         Ok((session_id, continued))
@@ -445,11 +451,11 @@ mod tests {
         remember_conversation(app, "claude");
     }
 
-    fn start_main_chat(app: &tauri::App<MockRuntime>) {
+    fn start_main_chat(app: &tauri::App<MockRuntime>, agent: &str) {
         let session = spawn("cat > /dev/null", Arc::default(), Arc::default());
         app.state::<ChatRegistry>().sessions.lock().unwrap().insert(
-            "task:claude".into(),
-            ChatOwner::user("task", "claude", None),
+            format!("task:{agent}"),
+            ChatOwner::user("task", agent, None),
             session,
         );
     }
@@ -486,7 +492,7 @@ mod tests {
     #[test]
     fn a_main_tab_with_a_live_chat_leaves_the_chat_to_a_new_tab() {
         let app = app();
-        start_main_chat(&app);
+        start_main_chat(&app, "claude");
         let (tab, opened) = claim(&app);
         assert!(opened);
         assert_ne!(tab, MAIN_TAB);
@@ -540,6 +546,24 @@ mod tests {
             .unwrap()
             .primary("task", "codex")
             .is_none());
+    }
+
+    #[test]
+    fn a_hand_over_to_a_live_tab_continues_its_chat() {
+        remember_availability(EXITING_AGENT, true);
+        let codex = Codex::new(EXITING_AGENT, Some(temp_dir()), Some(temp_dir()));
+        let app = app_with(Agents::with_adapters(vec![Arc::new(codex)]));
+        start_main_chat(&app, "codex");
+        let request = HandOver {
+            agent: "codex".into(),
+            tab: Some(MAIN_TAB.into()),
+            effort: Some("high".into()),
+            ..request()
+        };
+        let handed = hand_over(&app, request).unwrap();
+        assert!(handed.continued);
+        assert_eq!(handed.session_id, "task:codex");
+        app.state::<ChatRegistry>().close(&handed.session_id);
     }
 
     #[test]

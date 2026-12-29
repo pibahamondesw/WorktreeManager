@@ -1,3 +1,4 @@
+use super::campaign::wait_until;
 use super::*;
 use crate::actions::cancel::{cancel_run, OWNER_CANCELED};
 use crate::actions::intervene::{
@@ -157,6 +158,38 @@ fn taking_over_a_running_step_pauses_the_item_and_handing_back_goes_on_with_the_
     assert!(!prompts[2].contains("Keep the fix small"));
     let started = harness.sessions.started.lock().unwrap();
     assert_eq!(started[1].resume.as_deref(), Some("c-s1"));
+}
+
+#[test]
+fn a_step_taken_over_while_its_agent_starts_sends_nothing_until_handed_back() {
+    let (open_gate, gate) = mpsc::channel();
+    let sessions = FakeSessions {
+        start_gate: Mutex::new(Some(gate)),
+        ..FakeSessions::default()
+    };
+    let harness = Harness::routine(FIX_AND_REVIEW, sessions);
+    let request = harness.claim(false, now());
+    harness.executor.execute(request.clone(), None);
+    wait_until(|| harness.sessions.started.lock().unwrap().len() == 1);
+
+    assert!(Executor::take_over(
+        &harness.executor,
+        "demo",
+        &request.run_id,
+        "routine"
+    ));
+    open_gate.send(()).unwrap();
+    let run = harness.settled(&request.run_id);
+
+    assert_eq!(run.items[0].cause.as_deref(), Some(HUMAN_TAKEOVER));
+    assert!(harness.prompts().is_empty());
+
+    *harness.sessions.start_gate.lock().unwrap() = None;
+    harness.hand_back(&request.run_id, None).unwrap();
+    let run = harness.settled(&request.run_id);
+
+    assert_eq!(run.outcome, Some(RunOutcome::Reported));
+    assert_eq!(harness.sessions.started.lock().unwrap()[1].resume, None);
 }
 
 #[test]
