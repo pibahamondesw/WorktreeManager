@@ -173,8 +173,11 @@ fn grouped_reads_split_into_batches_and_keep_each_pr_s_answer() {
 
     assert_eq!(forge.queries().len(), 2);
     assert_eq!(nodes[0].as_ref().unwrap()["number"], 7);
-    assert_eq!(nodes[1], Err("GitHub has no PR o/r#8".into()));
-    let missing_repository = nodes[2].as_ref().unwrap_err();
+    assert_eq!(
+        nodes[1],
+        Err(FetchError::Absent("GitHub has no PR o/r#8".into()))
+    );
+    let missing_repository = nodes[2].as_ref().unwrap_err().to_string();
     assert!(
         missing_repository.contains("o/gone"),
         "{missing_repository}"
@@ -212,7 +215,12 @@ fn a_pr_not_found_by_branch_leaves_the_others_read() {
 
     assert_eq!(forge.queries().len(), 1);
     let read = read.into_inner().unwrap();
-    assert_eq!(read[0], Some(Err("gh: no repository for wtm/unit".into())));
+    assert_eq!(
+        read[0],
+        Some(Err(FetchError::Absent(
+            "gh: no repository for wtm/unit".into()
+        )))
+    );
     assert_eq!(read[1], Some(Ok(json!(7))));
 }
 
@@ -236,7 +244,7 @@ fn a_slow_pr_does_not_hold_back_the_others_answers() {
                 Ok(())
             };
             let deliver =
-                |index: usize, _: Result<(), String>| delivered.lock().unwrap().push(index);
+                |index: usize, _: Result<(), FetchError>| delivered.lock().unwrap().push(index);
             github.read_all("url number", 100, vec![job(9), job(7)], NOW, read, &deliver);
         })
     };

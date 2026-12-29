@@ -8,8 +8,8 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::{
-    base_checkout, closed, conflict, deserialize, staged, unchecked, Batched, Github, Mergeability,
-    PrJob, Spawn, Target, WatchForge, WatchParams, NO_CHECKOUT, PR_INTEGRATED,
+    base_checkout, closed, conflict, deserialize, expired, staged, unchecked, Batched, Github,
+    Mergeability, PrJob, Spawn, Target, WatchForge, WatchParams, NO_CHECKOUT, PR_INTEGRATED,
 };
 use crate::wait::{Watch, WatchVerdict, Watcher};
 
@@ -56,14 +56,24 @@ impl PrIntegrated {
             target: target.clone(),
             checkout: base_checkout(watch, params.repo.as_deref()),
         };
-        let latest = self.polls.latest(
+        let polled = self.polls.latest(
             &target.key(),
             watch.now_ms,
             watch.armed_at_ms,
             params.interval_ms(),
             job,
         );
-        Ok(latest.map_or(WatchVerdict::Pending, |latest| latest.verdict()))
+        let verdict = polled
+            .latest
+            .as_ref()
+            .map_or(WatchVerdict::Pending, |latest| latest.verdict());
+        let timed_out = watch
+            .timeout_at_ms
+            .is_some_and(|at| polled.answered_since(at));
+        Ok(match verdict {
+            WatchVerdict::Pending if timed_out => expired(json!({})),
+            verdict => verdict,
+        })
     }
 }
 

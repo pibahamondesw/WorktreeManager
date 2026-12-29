@@ -137,7 +137,7 @@ Verbs: `commit`, `push`, `force_push`, `pr_create`, `pr_update`, `pr_comment`, `
 | --------------- | ------- | ------------------------------------------------------------- |
 | `active_time`   | `60m`   | Per item, excluding waits, approvals and pauses.              |
 | `repair_rounds` | `3`     | Named budget for `goto` transitions.                          |
-| `wait_per_head` | `60m`   | Default timeout for `pr_checks` and `command` waits per HEAD. |
+| `wait_per_head` | `60m`   | Default timeout for `pr_checks` and `command` waits per HEAD; it expires only after a later poll is answered. |
 | `run_deadline`  | `2h`    | Routines: deadline of a run, excluding agent/GitHub outages.  |
 | `cost_usd`      | none    | Estimated US dollars of the item's agent steps.               |
 

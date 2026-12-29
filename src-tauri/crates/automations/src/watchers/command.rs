@@ -12,7 +12,10 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::script::{Head, Script, Scripts};
-use super::{backoff_ms, failed, staged_because, worktree, Polls, Spawn, Streak, COMMAND};
+use super::{
+    backoff_ms, expired, failed, staged_because, worktree, FetchError, Polled, Polls, Spawn,
+    Streak, COMMAND,
+};
 use crate::routine::render;
 use crate::wait::{Watch, WatchScripts, WatchVerdict, Watcher};
 
@@ -95,15 +98,15 @@ impl CommandWatcher {
             .map_err(|error| WatchVerdict::Failed(error, None))?;
         let key = format!("{}@{}", scripts.attempt, head.commit);
         let runner = self.scripts.clone();
-        let latest = self.polls.latest(
+        let polled = self.polls.latest(
             &key,
             watch.now_ms,
             watch.armed_at_ms,
             params.interval_ms(),
-            move || parse_report(&runner.run(&script)?),
+            move || Ok(parse_report(&runner.run(&script)?)?),
         );
         let mut evidence = json!({ "head": head.commit });
-        if let Some(report) = &latest {
+        if let Some(report) = &polled.latest {
             if let Some(findings) = &report.findings {
                 evidence["findings"] = findings.clone();
             }
@@ -116,7 +119,7 @@ impl CommandWatcher {
                 return Ok(errored(evidence, errors, &error));
             }
         }
-        Ok(judge_pending(&head, evidence, watch))
+        Ok(judge_pending(&head, &polled, evidence, watch))
     }
 }
 
@@ -227,7 +230,7 @@ impl Report {
 
 /// While the script answers `pending`, its interval doubles from `interval` up to 5 minutes;
 /// `retry_after` sets the next poll instead, within 1 to 5 minutes.
-fn pace(fetched: &Result<Report, String>, interval_ms: u64, streak: &Streak) -> u64 {
+fn pace(fetched: &Result<Report, FetchError>, interval_ms: u64, streak: &Streak) -> u64 {
     match fetched {
         Ok(Report {
             retry_after_ms: Some(retry_after_ms),
@@ -252,13 +255,16 @@ fn errored(evidence: Value, errors: u32, error: &str) -> WatchVerdict {
 }
 
 /// Pending until the HEAD waited `wait_per_head`, counted from its commit or the arming,
-/// whichever is later.
-fn judge_pending(head: &Head, evidence: Value, watch: &Watch) -> WatchVerdict {
+/// whichever is later, and the script answered a run that started after that.
+fn judge_pending(
+    head: &Head,
+    polled: &Polled<Report>,
+    evidence: Value,
+    watch: &Watch,
+) -> WatchVerdict {
     let since_ms = head.committed_ms.max(watch.armed_at_ms);
-    if watch.now_ms < since_ms + watch.wait_per_head_secs * 1000 {
+    if !polled.answered_since(watch.expires_at_ms(since_ms)) {
         return WatchVerdict::Pending;
     }
-    let mut evidence = evidence;
-    evidence["verdict"] = json!("expired");
-    WatchVerdict::Failed("timeout".into(), Some(evidence))
+    expired(evidence)
 }

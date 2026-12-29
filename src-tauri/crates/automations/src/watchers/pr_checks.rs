@@ -10,8 +10,8 @@ use serde_json::{json, Map, Value};
 
 use super::pr_integrated::{self, integration};
 use super::{
-    base_checkout, closed, conflict, deserialize, epoch_ms, pushed_head, staged, unchecked,
-    Batched, Github, Mergeability, PrJob, Spawn, Target, WatchParams, PR_CHECKS,
+    base_checkout, closed, conflict, deserialize, epoch_ms, expired, pushed_head, staged,
+    unchecked, Batched, Github, Mergeability, Polled, PrJob, Spawn, Target, WatchParams, PR_CHECKS,
 };
 use crate::wait::{Watch, WatchVerdict, Watcher};
 
@@ -54,7 +54,7 @@ impl PrChecks {
             target: target.clone(),
             checkout: base_checkout(watch, params.repo.as_deref()),
         };
-        let latest = self.polls.latest(
+        let polled = self.polls.latest(
             &target.key(),
             watch.now_ms,
             watch.armed_at_ms,
@@ -62,7 +62,7 @@ impl PrChecks {
             job,
         );
         let expected = pushed_head(watch);
-        let pr = latest.as_deref().filter(|pr| {
+        let pr = polled.latest.as_deref().filter(|pr| {
             expected
                 .as_ref()
                 .map_or(true, |head| *head == pr.head_ref_oid)
@@ -70,13 +70,7 @@ impl PrChecks {
         if let (Some(pr), Some(body)) = (pr, &params.request_review_comment) {
             self.request_review(pr, params, body);
         }
-        Ok(judge(
-            pr,
-            latest.is_some(),
-            expected.as_deref(),
-            params,
-            watch,
-        ))
+        Ok(judge(pr, &polled, expected.as_deref(), params, watch))
     }
 
     /// Posts the comment that asks the bot to review a HEAD it has not reviewed, once per HEAD.
@@ -135,18 +129,19 @@ impl Watcher for PrChecks {
     }
 }
 
-/// The verdict on `pr`, the PR on the HEAD the item pushed, if GitHub shows it yet.
+/// The verdict on `pr`, the PR on the HEAD the item pushed, if GitHub shows it yet. The HEAD's
+/// budget ends the wait only once GitHub answered a query that started after it.
 fn judge(
     pr: Option<&PullRequest>,
-    fetched: bool,
+    polled: &Polled<PullRequest>,
     expected: Option<&str>,
     params: &WatchParams,
     watch: &Watch,
 ) -> WatchVerdict {
     let (since_ms, waiting_on, evidence) = match pr {
         None => {
-            let waiting_on = match (fetched, expected) {
-                (true, Some(head)) => format!("head:{head}"),
+            let waiting_on = match (&polled.latest, expected) {
+                (Some(_), Some(head)) => format!("head:{head}"),
                 _ => "pr".to_string(),
             };
             (watch.armed_at_ms, vec![waiting_on], json!({}))
@@ -164,13 +159,12 @@ fn judge(
             }
         }
     };
-    if watch.now_ms < since_ms + watch.wait_per_head_secs * 1000 {
+    if !polled.answered_since(watch.expires_at_ms(since_ms)) {
         return WatchVerdict::Pending;
     }
     let mut evidence = evidence;
-    evidence["verdict"] = json!("expired");
     evidence["waiting_on"] = json!(waiting_on);
-    WatchVerdict::Failed("timeout".into(), Some(evidence))
+    expired(evidence)
 }
 
 #[derive(Debug, Deserialize)]

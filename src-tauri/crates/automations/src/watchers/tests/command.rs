@@ -111,6 +111,7 @@ impl Scripted {
             item: "unit",
             armed_at_ms: self.armed_at_ms,
             now_ms,
+            timeout_at_ms: None,
             history: &[],
             task: Some(&task),
             repos: &[],
@@ -319,6 +320,27 @@ fn a_restarted_app_polls_at_once_and_keeps_the_budget_of_the_logged_arming() {
 }
 
 #[test]
+fn a_script_that_fails_past_the_deadline_is_asked_again_before_the_wait_expires() {
+    let scripts = FakeScripts::new();
+    let watcher = command_watcher(&scripts);
+    let scripted = Scripted::new();
+    scripts.answer(r#"{"status": "pending"}"#);
+    scripted.at(&watcher, params(), NOW);
+    let woken_at = COMMITTED_MS + 8 * HOUR_MS;
+
+    scripts.fail("script exited with 1: no network yet");
+    assert_eq!(
+        scripted.at(&watcher, params(), woken_at),
+        WatchVerdict::Pending
+    );
+    scripts.answer(r#"{"status": "success"}"#);
+    assert_eq!(
+        scripted.at(&watcher, params(), woken_at + 5 * MINUTE_MS),
+        WatchVerdict::Succeeded(evidence("success", json!({})))
+    );
+}
+
+#[test]
 fn errors_are_retried_and_the_third_in_a_row_blocks_the_item() {
     let scripts = FakeScripts::new();
     let watcher = command_watcher(&scripts);
@@ -394,6 +416,7 @@ fn a_wait_without_its_task_worktree_or_values_fails() {
         item: "unit",
         armed_at_ms: COMMITTED_MS,
         now_ms: NOW,
+        timeout_at_ms: None,
         history: &[],
         task: None,
         repos: &[],

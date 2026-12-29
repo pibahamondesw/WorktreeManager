@@ -747,6 +747,7 @@ impl Watcher for Gate {
         assert_eq!(params["repo"], json!("r1"));
         assert_eq!(watch.task.map(|task| task.id.as_str()), Some("t1"));
         assert!(watch.armed_at_ms <= watch.now_ms);
+        assert!(watch.timeout_at_ms > Some(watch.now_ms));
         match self.0.load(Ordering::SeqCst) {
             true => WatchVerdict::Succeeded(Some(json!({ "verdict": "ci_green" }))),
             false => WatchVerdict::Pending,
@@ -756,7 +757,7 @@ impl Watcher for Gate {
 
 #[test]
 fn an_event_wait_parks_until_its_watcher_decides_and_its_evidence_reaches_the_next_step() {
-    let steps = "steps:\n  - id: ci\n    wait: { event: { watcher: pr_checks, required: [tests] } }\n  - id: report\n    agent: {}\n";
+    let steps = "steps:\n  - id: ci\n    timeout: 1h\n    wait: { event: { watcher: pr_checks, required: [tests] } }\n  - id: report\n    agent: {}\n";
     let mut harness = Harness::routine(steps, FakeSessions::default());
     let gate = Arc::new(Gate(AtomicBool::new(false)));
     let watchers = Watchers::default().with("pr_checks", gate.clone());

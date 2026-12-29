@@ -12,6 +12,7 @@ use wtm_base::github::GithubError;
 
 mod batched;
 mod command;
+mod expiry;
 mod forge;
 mod integrated;
 
@@ -217,6 +218,7 @@ struct Waiting {
     task: Option<ResolvedTask>,
     repos: Vec<TargetRepo>,
     armed_at_ms: u64,
+    timeout_at_ms: Option<u64>,
     test: bool,
 }
 
@@ -227,6 +229,7 @@ impl Waiting {
             task: Some(task()),
             repos: Vec::new(),
             armed_at_ms: COMMITTED_MS,
+            timeout_at_ms: None,
             test: false,
         }
     }
@@ -249,6 +252,7 @@ impl Waiting {
             item: "unit",
             armed_at_ms: self.armed_at_ms,
             now_ms,
+            timeout_at_ms: self.timeout_at_ms,
             history: &self.history,
             task: self.task.as_ref(),
             repos: &self.repos,
@@ -947,12 +951,15 @@ fn a_fetch_under_way_is_not_started_again_and_old_polls_are_forgotten() {
         }
     };
 
-    assert_eq!(polls.latest("pr", 0, 0, 60_000, fetch(1)), None);
-    assert_eq!(polls.latest("pr", 90_000, 0, 60_000, fetch(2)), None);
+    assert_eq!(polls.latest("pr", 0, 0, 60_000, fetch(1)).latest, None);
+    assert_eq!(polls.latest("pr", 90_000, 0, 60_000, fetch(2)).latest, None);
     assert_eq!(jobs.lock().unwrap().len(), 1);
     jobs.lock().unwrap().pop().unwrap()();
     assert_eq!(
-        polls.latest("pr", 30_000, 0, 60_000, fetch(3)).as_deref(),
+        polls
+            .latest("pr", 30_000, 0, 60_000, fetch(3))
+            .latest
+            .as_deref(),
         Some(&1)
     );
 
@@ -988,7 +995,10 @@ fn a_nearly_spent_rate_limit_pauses_github_until_it_resets() {
     let reset_ms = COMMITTED_MS + HOUR_MS;
 
     assert!(github.query("q", json!({}), NOW).is_ok());
-    let paused = github.query("q", json!({}), reset_ms - 1).unwrap_err();
+    let paused = github
+        .query("q", json!({}), reset_ms - 1)
+        .unwrap_err()
+        .to_string();
     assert!(paused.contains("rate limit"), "{paused}");
     assert!(github.query("q", json!({}), reset_ms).is_ok());
     assert!(github.query("q", json!({}), reset_ms + 1).is_ok());
@@ -996,9 +1006,9 @@ fn a_nearly_spent_rate_limit_pauses_github_until_it_resets() {
     let missing = github.pull_requests("url", &[pr], 1, reset_ms + 2);
     assert_eq!(
         missing,
-        [Err(
-            "PR o/r#7: GitHub command failed: GitHub did not answer".to_string()
-        )]
+        [Err(FetchError::Unanswered(
+            "PR o/r#7: GitHub command failed: GitHub did not answer".into()
+        ))]
     );
 }
 
