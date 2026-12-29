@@ -232,3 +232,41 @@ it("focuses the requested entry once the Inbox shows", async () => {
   await waitFor(() => expect(entry(/^Unread: Entry b/)).toHaveFocus());
   expect(entry(/^Unread: Entry b/)).toHaveAttribute("tabindex", "0");
 });
+
+it("continues an item at its cost limit or leaves it stopped", async () => {
+  const atLimit = item("g", {
+    kind: "cost_limit",
+    title: "Reached its cost limit at fix",
+    costLimit: { item: "routine", limit: 5 },
+  });
+  const unlimited = item("h", {
+    ...atLimit,
+    key: "h",
+    costLimit: { item: "routine", limit: null },
+  });
+  const onContinue = vi.fn(() => Promise.reject("Run 1 is still stopping; try again"));
+  const onSetArchived = vi.fn();
+  render(
+    <AutomationInbox
+      items={[atLimit, unlimited, item("i", { ...atLimit, key: "i", archived: true })]}
+      onOpen={vi.fn(() => true)}
+      onOpenRun={vi.fn()}
+      onSetRead={vi.fn()}
+      onSetArchived={onSetArchived}
+      onContinue={onContinue}
+    />
+  );
+  const [asked, withoutLimit, ...rest] = screen.getAllByRole("group");
+  expect(rest).toEqual([]);
+  expect(within(withoutLimit).getByRole("button", { name: "Continue" })).toBeInTheDocument();
+
+  fireEvent.click(within(asked).getByRole("button", { name: "Continue with another $5.00" }));
+  expect(await within(asked).findByRole("alert")).toHaveTextContent("still stopping");
+  expect(onContinue).toHaveBeenCalledWith(atLimit);
+
+  await waitFor(() =>
+    expect(within(asked).getByRole("button", { name: "Leave stopped" })).toBeEnabled()
+  );
+  fireEvent.click(within(asked).getByRole("button", { name: "Leave stopped" }));
+  expect(onSetArchived).toHaveBeenCalledWith(["g"], true);
+});

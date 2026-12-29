@@ -692,13 +692,15 @@ pub enum LeaseHold {
     Item,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Budgets {
     pub active_time_secs: u64,
     pub repair_rounds: u64,
     pub wait_per_head_secs: u64,
     pub run_deadline_secs: u64,
+    /// Estimated US dollars the item's agent steps may cost; `None` sets no limit.
+    pub cost_usd: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]

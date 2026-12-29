@@ -138,8 +138,11 @@ Verbs: `commit`, `push`, `force_push`, `pr_create`, `pr_update`, `pr_comment`, `
 | `repair_rounds` | `3`     | Named budget for `goto` transitions.                          |
 | `wait_per_head` | `60m`   | Default timeout for `pr_checks` and `command` waits per HEAD. |
 | `run_deadline`  | `2h`    | Routines: deadline of a run, excluding agent/GitHub outages.  |
+| `cost_usd`      | none    | Estimated US dollars of the item's agent steps.               |
 
 Exhausting a budget blocks the item with `budget:<name>`.
+
+`cost_usd` stops the agent's turn within a minute of being spent and asks in the Inbox whether to continue; continuing, or `wtm automation retry <run_id>`, goes on in the same conversation with another budget of the same size. The cost is the one the agent logged or an estimate at API list prices. Models without a known price count as free, and Grok turns are only counted once they end, so keep `active_time` as the other bound.
 
 ## Examples
 

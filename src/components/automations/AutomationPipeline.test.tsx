@@ -597,15 +597,15 @@ it("refreshes while the run is active and stops once it ends", async () => {
       item("only", { phase: "implement", steps: [attempt("implement", { status: "running" })] }),
     ],
   });
-  vi.mocked(invoke)
-    .mockResolvedValueOnce(page(live))
-    .mockResolvedValueOnce(
-      page({
-        ...live,
-        status: "completed",
-        items: [item("only", { status: "completed", steps: [attempt("implement")] })],
-      })
-    );
+  const ended = {
+    ...live,
+    status: "completed" as const,
+    items: [item("only", { status: "completed", steps: [attempt("implement")] })],
+  };
+  const pages = [page(live), page(ended)];
+  vi.mocked(invoke).mockImplementation(async (command) =>
+    command === "automation_runs_list" ? pages.shift() : null
+  );
   render(<AutomationPipeline name="babysitter" steps={STEPS} />);
   await act(async () => {});
   expect(screen.getByText("Live")).toBeInTheDocument();
@@ -614,7 +614,8 @@ it("refreshes while the run is active and stops once it ends", async () => {
   expect(within(node("Implement")).getByText("succeeded")).toBeInTheDocument();
   expect(screen.queryByText("Live")).not.toBeInTheDocument();
   await act(async () => void vi.advanceTimersByTime(4000));
-  expect(invoke).toHaveBeenCalledTimes(2);
+  const reads = vi.mocked(invoke).mock.calls.filter(([command]) => command !== "token_usage_run");
+  expect(reads).toHaveLength(2);
 });
 
 it("shows load errors", async () => {
@@ -825,5 +826,52 @@ it("shows the variables a run started with changed", async () => {
   render(<AutomationPipeline name="demo" steps={STEPS} onChanged={vi.fn()} />);
   expect(
     await screen.findByText("Variables set when it started parallel=3, notify=false")
+  ).toBeInTheDocument();
+});
+
+it("shows what the run spent, its limit and the times it was continued", async () => {
+  const usage = (cost: number, priced: boolean) => ({
+    totals: { cost },
+    models: [{ model: "opus", priced }],
+  });
+  let spent = usage(6.12, true);
+  const live = (overrides: Partial<AutomationItem>) =>
+    run("r1", { status: "running", items: [item("routine", overrides)] });
+  let current = live({ cost_resets: 1 });
+  vi.mocked(invoke).mockImplementation(async (command) =>
+    command === "token_usage_run" ? spent : page(current)
+  );
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  render(<AutomationPipeline name="babysitter" steps={STEPS} costLimit={5} />);
+  expect(await screen.findByText("$6.12 spent · $5.00 limit · continued once")).toBeInTheDocument();
+
+  spent = usage(7, false);
+  current = live({ cost_resets: 2 });
+  await act(() => vi.advanceTimersByTimeAsync(60_000));
+
+  const shown = screen.getByText("At least $7.00 spent · $5.00 limit · continued 2 times");
+  expect(shown).toHaveAttribute(
+    "title",
+    "Estimated cost, without models that have no known price: opus"
+  );
+});
+
+it("shows what each item of a campaign's run may cost, while any still works", async () => {
+  let cost = 1;
+  let items = [item("a", { status: "completed" }), item("b", { status: "active" })];
+  vi.mocked(invoke).mockImplementation(async (command) =>
+    command === "token_usage_run"
+      ? { totals: { cost }, models: [] }
+      : page(run("r1", { status: "completed", outcome: "dispatched", items }))
+  );
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  render(<AutomationPipeline name="babysitter" steps={STEPS} costLimit={5} />);
+  expect(await screen.findByText("$1.00 spent · $5.00 limit per item")).toBeInTheDocument();
+
+  cost = 2;
+  items = [items[0], item("b", { status: "completed", cost_resets: 1 })];
+  await act(() => vi.advanceTimersByTimeAsync(3_000));
+  expect(
+    screen.getByText("$2.00 spent · $5.00 limit per item · continued once")
   ).toBeInTheDocument();
 });

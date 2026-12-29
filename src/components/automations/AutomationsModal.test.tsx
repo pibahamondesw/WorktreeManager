@@ -221,3 +221,25 @@ it("answers an approval from the Inbox as the owner", async () => {
   });
   await screen.findByRole("button", { name: "Approve" });
 });
+
+it("continues an item past its cost limit from the Inbox as the owner", async () => {
+  const stopped: InboxItem = {
+    ...ENTRY,
+    key: "cost_limit:babysitter:7:routine:0",
+    kind: "cost_limit",
+    title: "Reached its cost limit at fix",
+    runId: "7",
+    costLimit: { item: "routine", limit: 5 },
+  };
+  render(<Harness items={[stopped]} />);
+  fireEvent.click(screen.getByRole("button", { name: "Open automations" }));
+  fireEvent.keyDown(screen.getByRole("tab", { name: /babysitter/ }), { key: "ArrowUp" });
+
+  fireEvent.click(screen.getByRole("button", { name: "Continue with another $5.00" }));
+
+  expect(invoke).toHaveBeenCalledWith("automation_retry", {
+    target: { name: "babysitter", runId: "7", item: "routine", by: "user" },
+    definition: "current",
+  });
+  await screen.findByRole("button", { name: "Continue with another $5.00" });
+});

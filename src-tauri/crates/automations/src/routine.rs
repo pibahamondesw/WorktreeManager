@@ -18,6 +18,7 @@ mod prompt;
 mod result;
 mod resume;
 mod selection_agent;
+mod spending;
 mod takeover;
 #[cfg(test)]
 pub(super) mod tests;
@@ -67,6 +68,8 @@ pub use leases::LeasePools;
 use leases::{item_pools_before, NoLeasePools, Quotas, StepLeases};
 pub use live_turns::LiveTurns;
 use prompt::{Briefing, PriorStep, PromptInput};
+use spending::SpendingCheck;
+pub use spending::{Spending, SpendingScope, COST_BUDGET};
 use takeover::Takeovers;
 pub use takeover::HUMAN_TAKEOVER;
 pub(super) use waits::is_waiting_routine;
@@ -228,6 +231,7 @@ pub struct RoutineExecutor {
     pull_requests: Arc<dyn OpenPullRequests>,
     item_sources: ItemSources,
     lease_pools: Arc<dyn LeasePools>,
+    spending: SpendingCheck,
     quotas: Arc<Quotas>,
     /// Runs this process is executing, with their automation.
     in_flight: Arc<Mutex<HashMap<String, String>>>,
@@ -339,6 +343,7 @@ impl RoutineExecutor {
             pull_requests: Arc::new(GithubPullRequests::new(Arc::new(CliWatchForge::default()))),
             item_sources: ItemSources::default(),
             lease_pools: Arc::new(NoLeasePools),
+            spending: SpendingCheck::default(),
             quotas: Arc::default(),
             in_flight: Arc::default(),
             driven: Arc::default(),
@@ -993,6 +998,10 @@ impl<'a> ItemSteps<'a> {
         remaining: Duration,
         env: Vec<(String, String)>,
     ) -> Result<StepReport, AgentBlock> {
+        let budget = self.cost_budget(request.item);
+        if budget.as_ref().is_some_and(|budget| budget.is_spent(None)) {
+            return Ok(spending::exhausted());
+        }
         let timeout = request
             .step
             .timeout_secs
@@ -1080,7 +1089,7 @@ impl<'a> ItemSteps<'a> {
         let live = self
             .live_turns
             .running(&session_id, &self.request.automation, &step.agent.id);
-        let end = self.sessions.run_turn(&session_id, &prompt, timeout);
+        let (end, stopped) = self.run_turn_within(budget.as_ref(), &session_id, &prompt, timeout);
         drop((live, item_turn));
         if !step.fresh_session && matches!(end, TurnEnd::Completed { .. }) {
             self.briefing = Some(sent);
@@ -1089,6 +1098,9 @@ impl<'a> ItemSteps<'a> {
             self.record_session(request, &session_id);
         }
         self.record_settled_requests(request, &session_id, step.agent.permission.mode);
+        if stopped {
+            return Ok(spending::exhausted());
+        }
         if end == TurnEnd::TimedOut && timeout == remaining {
             self.deadline_passed = true;
             return Ok(failed(ProcessEnd::TimedOut, "deadline"));

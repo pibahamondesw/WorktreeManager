@@ -10,11 +10,13 @@ import {
   ReportPolicy,
   StepAttempt,
   humanize,
+  isAtCostLimit,
   isRunActive,
   isTakenOver,
   runResult,
   runStartedAt,
 } from "./automations";
+import { formatCost } from "./tokenUsage";
 
 export type InboxKind =
   | "findings"
@@ -26,6 +28,7 @@ export type InboxKind =
   | "permission"
   | "approval"
   | "taken_over"
+  | "cost_limit"
   | "agent_out";
 
 /** Where an entry leads: an agent conversation in the run's task. */
@@ -53,6 +56,14 @@ export interface InboxEntry {
   notify: boolean;
   /** Set on approval entries. */
   approval?: ApprovalRequest;
+  /** Set on entries of an item that reached its cost limit. */
+  costLimit?: CostLimitStop;
+}
+
+/** The item to continue, and the budget it would get, as the definition sets it now. */
+export interface CostLimitStop {
+  item: string;
+  limit: number | null;
 }
 
 /** One attempt of an approval step, and how it was answered once it was. */
@@ -70,7 +81,8 @@ export interface ApprovalRequest {
 }
 
 /** Entries answered in the Inbox itself, so opening one shows it there rather than its task. */
-export const opensInInbox = (item: InboxEntry) => item.kind === "approval";
+export const opensInInbox = (item: InboxEntry) =>
+  item.kind === "approval" || item.kind === "cost_limit";
 
 /** Read and archived entry keys, kept in app data. */
 export interface InboxMarks {
@@ -121,6 +133,7 @@ export function inboxEntries(
       const entries = [
         ...approvalEntries(entry, run, policy),
         ...takeoverEntries(entry, run),
+        ...costLimitEntries(entry, run, policy),
         ...(policy.inbox === "never" ? [] : runEntries(entry, run, policy)),
       ];
       for (const inboxEntry of entries) {
@@ -229,6 +242,35 @@ function takeoverEntries(entry: AutomationEntry, run: AutomationRun): InboxEntry
   });
 }
 
+/** Items stopped at their cost limit, which ask to go on whatever `inbox` says, as approvals do. */
+function costLimitEntries(
+  entry: AutomationEntry,
+  run: AutomationRun,
+  policy: ReportPolicy
+): InboxEntry[] {
+  const steps = entry.definition?.steps ?? [];
+  const limit = entry.definition?.budgets?.costUsd ?? null;
+  const question = limit
+    ? `Continue with another ${formatCost(limit)}, or leave it stopped?`
+    : entry.definition
+      ? "Its definition no longer has a limit. Continue, or leave it stopped?"
+      : "Fix its definition to continue, or leave it stopped.";
+  return run.items.filter(isAtCostLimit).map((item) => {
+    const conversation = [...item.steps].reverse().find((attempt) => attempt.conversation_id);
+    return {
+      ...runFacts(entry, run),
+      key: `cost_limit:${entry.name}:${run.id}:${item.id}:${item.steps.length}`,
+      kind: "cost_limit" as const,
+      title: `Reached its cost limit at ${item.phase}`,
+      detail: [itemLabel(item), question].filter(Boolean).join(" · "),
+      target: conversationTarget(steps, inItemTask(run, item), conversation),
+      autoArchived: false,
+      notify: policy.notify,
+      costLimit: { item: item.id, limit },
+    };
+  });
+}
+
 /** A campaign item works in its own task, a routine's in its run's. */
 const inItemTask = (run: AutomationRun, item: AutomationItem): AutomationRun => ({
   ...run,
@@ -280,11 +322,13 @@ export function editedParams(
   return { params: edited };
 }
 
+const hasOwnEntry = (item: AutomationItem) => isTakenOver(item) || isAtCostLimit(item);
+
 function outcomeKind(run: AutomationRun, { inbox, archiveNoop }: ReportPolicy): InboxKind | null {
   if (run.status === "failed") return "failed";
   if (run.status !== "completed") return null;
   if (run.outcome === "needs_attention")
-    return run.items.length > 0 && run.items.every(isTakenOver) ? null : "needs_attention";
+    return run.items.length > 0 && run.items.every(hasOwnEntry) ? null : "needs_attention";
   if (run.outcome === "noop") return archiveNoop || inbox === "always" ? "noop" : null;
   if (run.outcome === "reported") return inbox === "on_failure" ? null : "findings";
   return inbox === "always" ? "completed" : null;

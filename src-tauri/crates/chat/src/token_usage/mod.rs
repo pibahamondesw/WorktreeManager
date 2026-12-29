@@ -173,7 +173,7 @@ pub struct UsageHistory {
 }
 
 impl UsageHistory {
-    fn of<R: Runtime>(app: &AppHandle<R>) -> Result<Self, String> {
+    pub fn of<R: Runtime>(app: &AppHandle<R>) -> Result<Self, String> {
         Ok(Self {
             agents: Agents::of(app),
             app_data: app
@@ -233,6 +233,18 @@ impl UsageHistory {
         tasks: &BTreeSet<&String>,
         period: RangeInclusive<i64>,
     ) -> Result<TokenUsage, String> {
+        let (usage, complete) = self.readable_conversations(conversations, tasks, period)?;
+        complete.map(|()| usage)
+    }
+
+    /// Like `conversations`, with what could be read even when an agent's logs could not, and that
+    /// failure.
+    pub fn readable_conversations(
+        &self,
+        conversations: Vec<String>,
+        tasks: &BTreeSet<&String>,
+        period: RangeInclusive<i64>,
+    ) -> Result<(TokenUsage, Result<(), String>), String> {
         let ledgers = self.ledgers();
         let mut records = Vec::new();
         for task_id in tasks {
@@ -243,14 +255,15 @@ impl UsageHistory {
                 .iter()
                 .any(|id| record.conversations.contains(id))
         });
+        let mut complete = Ok(());
         if !conversations.is_empty() {
-            let (logged, complete) = self.logged(&UsageScope::Conversations(conversations));
-            complete?;
+            let (logged, read) = self.logged(&UsageScope::Conversations(conversations));
+            complete = read;
             records.extend(logged);
         }
         let mut records = merge(records);
         records.retain(|record| period.contains(&record.at));
-        Ok(summarize(&records))
+        Ok((summarize(&records), complete))
     }
 }
 

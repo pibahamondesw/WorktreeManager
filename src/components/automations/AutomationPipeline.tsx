@@ -8,6 +8,7 @@ import {
   PipelineStep,
   TargetRepo,
   isRunActive,
+  isRunWorking,
   runResult,
   runStartedAt,
 } from "../../services/automations";
@@ -31,6 +32,7 @@ import { AutomationStepDetail } from "./AutomationStepDetail";
 import { AutomationPermissions } from "./AutomationPermissions";
 import { AutomationItemControls } from "./AutomationItemControls";
 import { AutomationRunCancel } from "./AutomationRunCancel";
+import { AutomationRunCost } from "./AutomationRunCost";
 import { JumpList, LANE_WIDTH, NODE_HEIGHT, NODE_WIDTH, PipelineJumps } from "./PipelineJumps";
 
 const LIVE_REFRESH_MS = 2000;
@@ -56,6 +58,8 @@ interface AutomationPipelineProps {
   initialRunId?: string | null;
   /** The definition's target repositories, to name a command step's repository. */
   repos?: TargetRepo[];
+  /** The definition's `cost_usd` budget. */
+  costLimit?: number | null;
   /** Called after the editor saved the definition. */
   onChanged?: () => void;
 }
@@ -65,6 +69,7 @@ export function AutomationPipeline({
   steps,
   initialRunId = null,
   repos = [],
+  costLimit = null,
   onChanged,
 }: AutomationPipelineProps) {
   const [editing, setEditing] = useState(false);
@@ -86,6 +91,7 @@ export function AutomationPipeline({
       steps={steps}
       initialRunId={initialRunId}
       repos={repos}
+      costLimit={costLimit}
       onEdit={() => setEditing(true)}
     />
   );
@@ -96,10 +102,11 @@ interface PipelineRunsProps {
   steps: PipelineStep[];
   initialRunId: string | null;
   repos: TargetRepo[];
+  costLimit: number | null;
   onEdit: () => void;
 }
 
-function PipelineRuns({ name, steps, initialRunId, repos, onEdit }: PipelineRunsProps) {
+function PipelineRuns({ name, steps, initialRunId, repos, costLimit, onEdit }: PipelineRunsProps) {
   const { runs, error, loading, reload } = useAutomationRuns(name);
   const [runId, setRunId] = useState(initialRunId);
   const [itemId, setItemId] = useState<string | null>(null);
@@ -112,12 +119,13 @@ function PipelineRuns({ name, steps, initialRunId, repos, onEdit }: PipelineRuns
     null;
   const item = run?.items.find((candidate) => candidate.id === itemId) ?? run?.items[0] ?? null;
   const live = run !== null && isRunActive(run);
+  const working = run !== null && isRunWorking(run);
 
   useEffect(() => {
-    if (!live) return;
+    if (!working) return;
     const interval = window.setInterval(reload, LIVE_REFRESH_MS);
     return () => window.clearInterval(interval);
-  }, [live, reload]);
+  }, [working, reload]);
 
   const progress = useMemo(() => stepProgress(steps, item), [steps, item]);
   const traversed = useMemo(() => (item ? traversedTransitions(steps, item) : null), [steps, item]);
@@ -153,6 +161,9 @@ function PipelineRuns({ name, steps, initialRunId, repos, onEdit }: PipelineRuns
           </span>
         )}
         {live && <span className="text-success">Live</span>}
+        {run && item && (
+          <AutomationRunCost key={`cost-${run.id}`} name={name} run={run} limit={costLimit} />
+        )}
         {run && live && (
           <AutomationRunCancel key={run.id} name={name} runId={run.id} onCanceled={reload} />
         )}

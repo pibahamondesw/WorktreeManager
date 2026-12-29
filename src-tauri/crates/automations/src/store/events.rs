@@ -232,7 +232,8 @@ pub enum RunEvent {
     /// The owner retries a failed or blocked item from `step`, on the definition with
     /// `definition_hash`, which the run pins from then on. `reset_counter` is the exhausted
     /// counter that blocked the item, which starts again from zero; `reset_active_time` likewise gives
-    /// an item blocked by `budget:active_time` a fresh budget, counting only later attempts. A
+    /// an item blocked by `budget:active_time` a fresh budget, counting only later attempts, and
+    /// `reset_cost` one blocked by `budget:cost_usd`, counting only later requests. A
     /// campaign item retried while its `pools.active` is full stays queued `awaiting_slot` until it
     /// takes a freed slot.
     ItemRetried {
@@ -244,6 +245,8 @@ pub enum RunEvent {
         reset_counter: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         reset_active_time: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reset_cost: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         awaiting_slot: bool,
     },
@@ -589,6 +592,9 @@ pub struct ItemState {
     pub steps: Vec<StepAttemptState>,
     /// The item's own task, in campaigns.
     pub task_id: Option<String>,
+    /// Times the owner continued it with another `cost_usd` budget.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub cost_resets: u32,
     /// The item a step of a routine defined, which its later steps work on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub defined: Option<DefinedItem>,
@@ -636,6 +642,10 @@ impl ItemStatus {
     pub fn is_terminal(self) -> bool {
         matches!(self, Self::Completed | Self::Failed | Self::Canceled)
     }
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 /// The cause of a retried or handed-back campaign item queued until a slot of `pools.active` frees.
@@ -1031,6 +1041,7 @@ impl RunState {
                 step,
                 definition_hash,
                 reset_counter,
+                reset_cost,
                 awaiting_slot,
                 ..
             } => {
@@ -1041,6 +1052,7 @@ impl RunState {
                     if let Some(counter) = reset_counter {
                         item.counters.remove(&counter);
                     }
+                    item.cost_resets += u32::from(reset_cost);
                     self.retried_hash = Some(definition_hash);
                     self.adopted_hash = None;
                 }
@@ -1127,6 +1139,7 @@ impl RunState {
             counters: BTreeMap::new(),
             steps: Vec::new(),
             task_id: None,
+            cost_resets: 0,
             defined: None,
         });
     }

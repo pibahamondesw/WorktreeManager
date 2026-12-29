@@ -7,7 +7,7 @@ use tauri::async_runtime::block_on;
 use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 
 use super::*;
-use crate::commands::agents::{claude::Claude, Agents};
+use crate::commands::agents::{claude::Claude, codex::Codex, Agents};
 use crate::commands::automations::store::events::{RunSource, RunTrigger};
 use crate::commands::automations::store::Claim;
 use crate::commands::token_usage::{token_usage_task, UsageTask};
@@ -27,8 +27,12 @@ impl Fixture {
         let mut context = mock_context(noop_assets());
         context.config_mut().identifier = home.join("app").to_string_lossy().into_owned();
         let claude = Claude::new("/missing-test-agent", Some(home.clone()));
+        let codex = Codex::new("/missing-test-agent", None, Some(home.join(".codex")));
         let app = mock_builder()
-            .manage(Agents::with_adapters(vec![Arc::new(claude)]))
+            .manage(Agents::with_adapters(vec![
+                Arc::new(claude),
+                Arc::new(codex),
+            ]))
             .build(context)
             .unwrap();
         let store = RunStore::of(app.handle()).unwrap();
@@ -154,6 +158,46 @@ fn a_run_counts_its_conversations_only_while_it_ran() {
 }
 
 #[test]
+fn a_campaigns_run_counts_its_items_until_the_last_one_rests() {
+    let fixture = Fixture::new();
+    let run_id = claimed_run(&fixture.store);
+    let status = |status: ItemStatus| RunEvent::ItemStatus {
+        item: "i1".into(),
+        status,
+        phase: Some("fix".into()),
+        stage: None,
+        cause: None,
+        counter: None,
+    };
+    let append = |event: RunEvent| {
+        let writer = fixture.store.writer("babysitter").unwrap();
+        writer.append(&run_id, &event).unwrap();
+    };
+    append(RunEvent::ItemCreated {
+        item: "i1".into(),
+        version: "1".into(),
+        title: None,
+        data: serde_json::Map::new(),
+    });
+    append(RunEvent::Completed {
+        outcome: RunOutcome::Dispatched,
+    });
+    append(status(ItemStatus::Active));
+    append(RunEvent::SessionStarted {
+        item: "i1".into(),
+        step: "fix".into(),
+        attempt: 1,
+        session_id: "s1".into(),
+        conversation_id: Some("c1".into()),
+    });
+    fixture.log("c1", &[reply("working", "2100-01-01T00:00:00Z")]);
+    assert_eq!(fixture.requests(&run_id), Ok(1));
+
+    append(status(ItemStatus::Blocked));
+    assert_eq!(fixture.requests(&run_id), Ok(0));
+}
+
+#[test]
 fn a_run_without_conversations_used_nothing() {
     let fixture = Fixture::new();
     fixture.log("c1", &[reply("m1", "2026-12-02T00:00:00Z")]);
@@ -164,4 +208,42 @@ fn a_run_without_conversations_used_nothing() {
 #[test]
 fn the_usage_of_a_missing_run_is_an_error() {
     assert!(Fixture::new().requests("missing").is_err());
+}
+
+fn cost(fixture: &Fixture, conversation: &str, since: &str) -> Result<f64, String> {
+    let since: jiff::Timestamp = since.parse().unwrap();
+    AgentSpending(fixture.app.handle().clone()).cost(&SpendingScope {
+        conversations: vec![conversation.into()],
+        task_id: Some("t1".into()),
+        since_ms: since.as_millisecond() as u64,
+    })
+}
+
+const ONE_REPLY: f64 = (10.0 * 4.0 + 20.0) / 1e6;
+
+#[test]
+fn a_cost_budget_counts_the_estimated_cost_of_its_conversations_since_it_began() {
+    let fixture = Fixture::new();
+    let began = "2026-12-02T00:00:00Z";
+    fixture.log(
+        "c1",
+        &[
+            reply("before", "2026-12-01T00:00:00Z"),
+            reply("during", began),
+        ],
+    );
+    assert!((cost(&fixture, "c1", began).unwrap() - ONE_REPLY).abs() < 1e-12);
+    assert_eq!(cost(&fixture, "c2", began), Ok(0.0));
+}
+
+#[test]
+fn a_cost_budget_still_counts_an_agent_when_the_logs_of_another_cannot_be_read() {
+    let fixture = Fixture::new();
+    let began = "2026-12-02T00:00:00Z";
+    fixture.log("c1", &[reply("during", began)]);
+    let codex_logs = fixture.home.join(".codex/sessions");
+    fs::create_dir_all(&codex_logs).unwrap();
+    fs::write(codex_logs.join("broken.jsonl.zst"), "not zstd").unwrap();
+
+    assert!((cost(&fixture, "c1", began).unwrap() - ONE_REPLY).abs() < 1e-12);
 }

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ApprovalAnswer,
   AutomationSummary,
+  retryItem,
   signalAutomationStep,
 } from "../../services/automations";
 import { EditorApp, Task } from "../../types";
@@ -121,6 +122,7 @@ export function AutomationsModal({
                   onSetRead={inbox.setRead}
                   onSetArchived={inbox.setArchived}
                   onAnswer={(item, answer) => answerApproval(item, answer).then(onChanged)}
+                  onContinue={(item) => continuePastCostLimit(item).then(onChanged)}
                   taskIds={taskIds}
                   focusKey={inbox.focusKey}
                   slackEventsOff={slackEventsOff}
@@ -144,6 +146,10 @@ export function AutomationsModal({
       )}
     </Modal>
   );
+}
+
+function continuePastCostLimit({ automation, runId, costLimit }: InboxItem) {
+  return retryItem({ name: automation, runId, item: costLimit?.item ?? "" }, "current");
 }
 
 function answerApproval(item: InboxItem, answer: ApprovalAnswer) {

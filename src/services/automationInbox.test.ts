@@ -650,3 +650,56 @@ describe("taken-over items", () => {
     );
   });
 });
+
+describe("items at their cost limit", () => {
+  const stopped = {
+    id: "routine",
+    title: null,
+    status: "blocked",
+    phase: "triage",
+    cause: "budget:cost_usd",
+    steps: [attempt({ status: "failed" })],
+  };
+  const limited = (costUsd: number | null, inbox: ReportPolicy["inbox"] = "never") => {
+    const automation = entry("babysitter", { inbox, archiveNoop: true, notify: true });
+    return { ...automation, definition: { ...automation.definition!, budgets: { costUsd } } };
+  };
+
+  it("ask whether to go on, whatever the report policy, without repeating the run's outcome", () => {
+    const runs = [run("2000", { outcome: "needs_attention", items: [stopped] })];
+
+    for (const inbox of ["never", "on_findings"] as const) {
+      const [asked, ...rest] = inboxEntries([{ entry: limited(5, inbox), runs }]);
+      expect(rest).toEqual([]);
+      expect(asked).toMatchObject({
+        key: "cost_limit:babysitter:2000:routine:1",
+        kind: "cost_limit",
+        title: "Reached its cost limit at triage",
+        detail: "Continue with another $5.00, or leave it stopped?",
+        notify: true,
+        costLimit: { item: "routine", limit: 5 },
+        target: { conversationId: "c1" },
+      });
+      expect(opensInInbox(asked)).toBe(true);
+    }
+  });
+
+  it("ask again each time they reach it, also once the definition lost its limit", () => {
+    const steps = [...stopped.steps, attempt({ status: "failed", attempt: 2 })];
+    const again = { ...stopped, title: "Unit 1", steps };
+    const runs = [run("2000", { outcome: "needs_attention", items: [again] })];
+
+    const [asked] = inboxEntries([{ entry: limited(null), runs }]);
+
+    expect(asked.key).toBe("cost_limit:babysitter:2000:routine:2");
+    expect(asked.detail).toBe(
+      "Item Unit 1 · Its definition no longer has a limit. Continue, or leave it stopped?"
+    );
+  });
+
+  it("ask to fix a definition that no longer loads before continuing", () => {
+    const runs = [run("2000", { outcome: "needs_attention", items: [stopped] })];
+    const [asked] = inboxEntries([{ entry: { ...limited(5), definition: null }, runs }]);
+    expect(asked.detail).toBe("Fix its definition to continue, or leave it stopped.");
+  });
+});
