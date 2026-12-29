@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::super::{shell, ChatSession, SessionSetup};
+use super::super::{shell, ChatOwner, ChatRegistry, ChatSession, SessionSetup};
 use super::transcript::Transcript;
 use super::*;
 use crate::agents::permission::PendingResolution;
@@ -553,6 +553,127 @@ fn the_remembered_model_and_effort_apply_once_the_session_opens() {
     assert!(out.writes.is_empty());
 }
 
+fn picked(model: Option<&str>, effort: Option<&str>) -> ModelSelection {
+    ModelSelection {
+        model: model.map(String::from),
+        effort: effort.map(String::from),
+    }
+}
+
+fn opened(provider: &mut AcpProvider) -> (ChatSnapshot, ProviderOutput) {
+    let (mut snapshot, _) = started(provider, capabilities());
+    let mut result = options("a");
+    result["sessionId"] = json!("ses");
+    let out = feed(provider, &mut snapshot, response(2, result));
+    (snapshot, out)
+}
+
+fn without_effort(model: &str) -> Value {
+    let mut options = options(model);
+    options["configOptions"].as_array_mut().unwrap().pop();
+    options
+}
+
+fn failed(message: &str) -> ChatStatus {
+    ChatStatus::Failed {
+        message: message.into(),
+    }
+}
+
+#[test]
+fn a_session_takes_messages_once_its_required_model_and_then_its_effort_apply() {
+    let mut provider = AcpProvider::new("/wt".into(), None);
+    provider.restore_selection(picked(Some("a"), Some("low")));
+    provider.require_selection(picked(Some("b"), Some("xhigh")));
+    let (mut snapshot, out) = opened(&mut provider);
+    assert_eq!(written(&out).len(), 1);
+    assert_eq!(written(&out)[0]["params"]["value"], "b");
+    assert_eq!(snapshot.status, ChatStatus::Starting);
+    let mut switched = options("b");
+    switched["configOptions"][1]["options"] = json!([{ "value": "xhigh" }]);
+    let out = feed(&mut provider, &mut snapshot, response(3, switched));
+    assert_eq!(written(&out)[0]["params"]["value"], "xhigh");
+    assert_eq!(snapshot.status, ChatStatus::Starting);
+    let out = feed(&mut provider, &mut snapshot, response(4, options("b")));
+    assert_eq!(out.conversation.as_deref(), Some("ses"));
+    assert_eq!(snapshot.status, ChatStatus::Idle);
+}
+
+#[test]
+fn a_required_model_the_agent_does_not_offer_fails_the_session() {
+    let mut provider = AcpProvider::new("/wt".into(), None);
+    provider.require_selection(picked(Some("huge"), Some("high")));
+    let (snapshot, out) = opened(&mut provider);
+    assert!(out.writes.is_empty());
+    assert_eq!(out.conversation, None);
+    assert_eq!(
+        snapshot.status,
+        failed("The agent could not start with the model huge: The agent does not offer huge")
+    );
+}
+
+#[test]
+fn a_required_effort_the_model_lacks_fails_the_session() {
+    let mut provider = AcpProvider::new("/wt".into(), None);
+    provider.require_selection(picked(Some("b"), Some("high")));
+    let (mut snapshot, _) = opened(&mut provider);
+    feed(
+        &mut provider,
+        &mut snapshot,
+        response(3, without_effort("b")),
+    );
+    assert_eq!(
+        snapshot.status,
+        failed("The agent could not start with the effort high: This agent offers no such setting")
+    );
+}
+
+#[test]
+fn a_required_model_the_agent_refuses_fails_the_session_with_why_it_is_blocked() {
+    let mut provider = AcpProvider::new("/wt".into(), None);
+    provider.require_selection(picked(Some("b"), None));
+    let (mut snapshot, _) = opened(&mut provider);
+    let refused = json!({ "jsonrpc": "2.0", "id": 3, "error": { "code": AUTH_REQUIRED, "message": "Sign in first" } });
+    let out = feed(&mut provider, &mut snapshot, refused);
+    assert_eq!(out.blocked, Some(BlockKind::SignedOut));
+    assert_eq!(
+        snapshot.status,
+        failed("The agent could not start with the model b: Sign in first")
+    );
+}
+
+#[test]
+fn a_remembered_model_the_agent_refuses_leaves_the_required_effort() {
+    let mut provider = AcpProvider::new("/wt".into(), None);
+    provider.restore_selection(picked(Some("b"), Some("low")));
+    provider.require_selection(picked(None, Some("high")));
+    let (mut snapshot, _) = opened(&mut provider);
+    let out = feed(&mut provider, &mut snapshot, session_error(3));
+    assert_eq!(written(&out)[0]["params"]["value"], "high");
+    assert_eq!(items_of(&snapshot, ItemKind::Error).len(), 1);
+    feed(&mut provider, &mut snapshot, response(4, options("a")));
+    assert_eq!(snapshot.status, ChatStatus::Idle);
+}
+
+#[test]
+fn a_remembered_model_no_longer_offered_is_skipped() {
+    let mut provider = AcpProvider::new("/wt".into(), None);
+    provider.restore_selection(picked(Some("gone"), Some("low")));
+    let (snapshot, out) = opened(&mut provider);
+    assert!(out.writes.is_empty());
+    assert_eq!(snapshot.status, ChatStatus::Idle);
+}
+
+#[test]
+fn a_turn_started_while_the_selection_applies_keeps_the_session_busy() {
+    let mut provider = AcpProvider::new("/wt".into(), None);
+    provider.restore_selection(picked(Some("b"), None));
+    let (mut snapshot, _) = opened(&mut provider);
+    send(&mut provider, &mut snapshot, "go");
+    feed(&mut provider, &mut snapshot, response(3, options("b")));
+    assert_eq!(snapshot.status, ChatStatus::Busy);
+}
+
 #[test]
 fn a_message_sent_during_a_turn_waits_and_runs_after_it_unless_removed() {
     let (mut provider, mut snapshot) = ready();
@@ -986,6 +1107,33 @@ fn a_fake_agent_holds_a_conversation_and_follows_model_and_mode_changes() {
     session.send("again", &[]).unwrap();
     idle_with(&session, "large plan: again");
     session.terminate();
+}
+
+#[test]
+fn a_live_session_changes_to_an_effort_only_the_new_model_offers() {
+    let session = fake_agent(None);
+    wait(&session, |snapshot| snapshot.status == ChatStatus::Idle);
+    let registry = ChatRegistry::default();
+    registry.sessions.lock().unwrap().insert(
+        "live".into(),
+        ChatOwner::user("task", "grok", None),
+        session,
+    );
+    let configure = |model, deadline| {
+        registry.configure_agent("live", Some(model), Some("high"), Instant::now() + deadline)
+    };
+    assert_eq!(configure("large", Duration::from_secs(30)), Ok(()));
+    let adopted = |session: &ChatSession| {
+        let controls = &session.shared.lock().unwrap().snapshot.controls;
+        (controls.effort.as_deref() == Some("high")).then_some(())
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    assert_eq!(registry.wait_for("live", deadline, adopted), Ok(()));
+    assert_eq!(
+        configure("stuck", Duration::ZERO),
+        Err("The agent did not switch to the model stuck".into())
+    );
+    registry.close("live");
 }
 
 #[test]

@@ -198,6 +198,8 @@ pub(crate) struct FakeSessions {
     /// Removed when a session starts, to lose the run log mid-run.
     doomed_log: Mutex<Option<PathBuf>>,
     settled: Vec<SettledRequest>,
+    /// Holds every session's start until it receives.
+    start_gate: Mutex<Option<mpsc::Receiver<()>>>,
     /// Holds every turn until it receives.
     gate: Mutex<Option<mpsc::Receiver<()>>>,
     /// Messages steered into turns, with the agent and session.
@@ -233,7 +235,12 @@ impl Sessions for FakeSessions {
         self.places.lock().unwrap().push(place.clone());
         let mut started = self.started.lock().unwrap();
         started.push(launch.clone());
-        Ok(format!("s{}", started.len()))
+        let session = format!("s{}", started.len());
+        drop(started);
+        if let Some(gate) = self.start_gate.lock().unwrap().as_ref() {
+            gate.recv().unwrap();
+        }
+        Ok(session)
     }
 
     /// Known once the session has run a turn, as for agents that report it late.

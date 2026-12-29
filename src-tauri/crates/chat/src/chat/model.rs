@@ -911,6 +911,9 @@ pub trait ChatProvider: Send {
     fn set_headless(&mut self) {}
     fn shutdown(&mut self, _reason: &str, _out: &mut ProviderOutput) {}
     fn restore_selection(&mut self, _selection: super::preferences::ModelSelection) {}
+    /// The model and effort the session must run with, given before `start` and over any restored
+    /// ones. The session fails, rather than run with others, when the agent refuses them.
+    fn require_selection(&mut self, selection: super::preferences::ModelSelection);
     fn fork(&mut self, _item_id: &str, _out: &mut ProviderOutput) -> Result<(), String> {
         Err("This agent cannot fork a running conversation".into())
     }

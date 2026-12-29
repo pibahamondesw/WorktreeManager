@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use super::mcp;
 use super::model::*;
-use super::preferences::ModelSelection;
+use super::preferences::{ModelSelection, StartKind, StartSelection, StartSetting};
 use super::sent_images;
 use super::shell;
 use crate::agents::permission::PendingDefault;
@@ -29,11 +29,7 @@ pub(crate) const FORWARD_SUBAGENT_TEXT_ENV: &str = "CLAUDE_CODE_FORWARD_SUBAGENT
 enum Control {
     Initialize,
     Settings,
-    RestoreModel {
-        model: String,
-        effort: Option<String>,
-    },
-    RestoreEffort(String),
+    StartWith(StartSetting),
     Mode(String),
     Rename,
     ContextUsage,
@@ -48,13 +44,15 @@ enum Control {
 
 pub struct ClaudeProvider {
     fork_start: bool,
+    /// The conversation already has a transcript, whatever becomes of this session.
+    resumed: bool,
     session_id: String,
     turns: u32,
     /// Messages sent mid-turn, steered ones first; a steer interrupts the turn so it runs next.
     queued: VecDeque<QueuedMessage>,
     interrupting: bool,
     controls: ChatControls,
-    initial_selection: Option<(String, Option<String>)>,
+    initial_selection: StartSelection,
     calls: HashMap<String, Control>,
     blocks: HashMap<u64, String>,
     block_counts: BlockCounts,
@@ -182,12 +180,13 @@ impl ClaudeProvider {
     pub fn new(session_id: String) -> Self {
         Self {
             fork_start: false,
+            resumed: false,
             session_id,
             turns: 0,
             queued: VecDeque::new(),
             interrupting: false,
             controls: ChatControls::default(),
-            initial_selection: None,
+            initial_selection: StartSelection::default(),
             calls: HashMap::new(),
             blocks: HashMap::new(),
             block_counts: BlockCounts::default(),
@@ -214,6 +213,11 @@ impl ClaudeProvider {
 
     pub fn forking(mut self) -> Self {
         self.fork_start = true;
+        self
+    }
+
+    pub fn resuming(mut self, resumed: bool) -> Self {
+        self.resumed = resumed;
         self
     }
 
@@ -278,13 +282,11 @@ impl ClaudeProvider {
     }
 
     fn restoring_selection(&self) -> bool {
-        self.initial_selection.is_some()
-            || self.calls.values().any(|call| {
-                matches!(
-                    call,
-                    Control::RestoreModel { .. } | Control::RestoreEffort(_)
-                )
-            })
+        !self.initial_selection.is_empty()
+            || self
+                .calls
+                .values()
+                .any(|call| matches!(call, Control::StartWith(_)))
     }
 
     fn read_initial_settings(&mut self, out: &mut ProviderOutput) {
@@ -296,8 +298,69 @@ impl ClaudeProvider {
         );
     }
 
+    fn offers_effort(&self, effort: &str) -> bool {
+        let model = self.controls.model.as_deref().unwrap_or("default");
+        let model = self.model_option(model);
+        let listed = self.controls.models.iter().find(|m| m.id == model);
+        listed.map_or(true, |m| {
+            m.efforts.is_empty() || m.efforts.iter().any(|level| level == effort)
+        })
+    }
+
+    /// Applies the next setting the session starts with; it takes messages once none is left.
+    /// Claude accepts any effort and ignores the ones it does not know, so those are told here.
+    fn apply_initial_selection(&mut self, out: &mut ProviderOutput) {
+        let Some(next) = self.initial_selection.take_next() else {
+            self.finish_restoring_selection(out);
+            return;
+        };
+        if next.required
+            && matches!(next.kind, StartKind::Effort)
+            && !self.offers_effort(&next.value)
+        {
+            let reason = "Claude does not offer it for this model";
+            self.refuse_initial_selection(next, reason, out);
+            return;
+        }
+        let request = match next.kind {
+            StartKind::Model => json!({ "subtype": "set_model", "model": next.value }),
+            StartKind::Effort => {
+                json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": next.value } })
+            }
+        };
+        self.control(out, Control::StartWith(next), request);
+    }
+
+    fn refuse_initial_selection(
+        &mut self,
+        refused: StartSetting,
+        message: &str,
+        out: &mut ProviderOutput,
+    ) {
+        if refused.required {
+            self.initial_selection = StartSelection::default();
+            out.blocked = unchecked_model(message);
+            out.status(ChatStatus::Failed {
+                message: refused.refusal(message),
+            });
+            return;
+        }
+        out.upsert(self.error_item(message));
+        self.initial_selection.keep_required();
+        self.apply_initial_selection(out);
+    }
+
+    /// A new conversation counts once the session can take its first message: Claude keeps nothing
+    /// of one refused before.
+    fn report_conversation(&self, out: &mut ProviderOutput) {
+        if !self.fork_start {
+            out.conversation = Some(self.session_id.clone());
+        }
+    }
+
     fn finish_restoring_selection(&mut self, out: &mut ProviderOutput) {
         self.read_initial_settings(out);
+        self.report_conversation(out);
         if self.fork_start {
             out.history_result = Some(Ok(()));
         }
@@ -322,19 +385,20 @@ impl ClaudeProvider {
                 out.status(ChatStatus::Failed { message });
                 return;
             }
-            if matches!(
-                call,
-                Control::RestoreModel { .. } | Control::RestoreEffort(_)
-            ) {
-                let message = response["error"]
-                    .as_str()
-                    .unwrap_or("Claude could not restore the saved model selection");
-                out.upsert(self.error_item(message));
-                self.finish_restoring_selection(out);
+            let refusal = response["error"]
+                .as_str()
+                .unwrap_or("Claude could not apply the model selection");
+            if let Control::StartWith(refused) = call {
+                self.refuse_initial_selection(refused, refusal, out);
                 return;
             }
-            if matches!(call, Control::Initialize) && self.initial_selection.take().is_some() {
-                self.finish_restoring_selection(out);
+            if matches!(call, Control::Initialize) && !self.initial_selection.is_empty() {
+                self.initial_selection.keep_required();
+                match self.initial_selection.take_next() {
+                    Some(required) => self.refuse_initial_selection(required, refusal, out),
+                    None => self.finish_restoring_selection(out),
+                }
+                return;
             }
             if let Control::Interrupt = call {
                 self.interrupting = false;
@@ -378,13 +442,9 @@ impl ClaudeProvider {
         let body = &response["response"];
         match call {
             Control::Initialize => {
-                if self.fork_start && self.initial_selection.is_none() {
+                if self.fork_start && self.initial_selection.is_empty() {
                     out.status(ChatStatus::Idle);
                     out.history_result = Some(Ok(()));
-                }
-                if let Some((model, effort)) = self.initial_selection.take() {
-                    let request = json!({ "subtype": "set_model", "model": model });
-                    self.control(out, Control::RestoreModel { model, effort }, request);
                 }
                 self.controls.models = body["models"]
                     .as_array()
@@ -437,6 +497,9 @@ impl ClaudeProvider {
                     self.controls.usage = Some(self.usage.clone());
                 }
                 out.controls(&self.controls);
+                if !self.initial_selection.is_empty() {
+                    self.apply_initial_selection(out);
+                }
             }
             Control::Usage => {
                 self.usage_in_flight = false;
@@ -451,18 +514,12 @@ impl ClaudeProvider {
                     self.publish_usage(out);
                 }
             }
-            Control::RestoreModel { model, effort } => {
-                self.controls.model = Some(model);
-                if let Some(effort) = effort {
-                    let request = json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": effort } });
-                    self.control(out, Control::RestoreEffort(effort), request);
-                } else {
-                    self.finish_restoring_selection(out);
+            Control::StartWith(applied) => {
+                match applied.kind {
+                    StartKind::Model => self.controls.model = Some(applied.value),
+                    StartKind::Effort => self.controls.effort = Some(applied.value),
                 }
-            }
-            Control::RestoreEffort(effort) => {
-                self.controls.effort = Some(effort);
-                self.finish_restoring_selection(out);
+                self.apply_initial_selection(out);
             }
             Control::Settings => {
                 let applied = &body["applied"];
@@ -870,18 +927,22 @@ impl ClaudeProvider {
 
 impl ChatProvider for ClaudeProvider {
     fn restore_selection(&mut self, selection: ModelSelection) {
-        self.initial_selection = selection.model.map(|model| (model, selection.effort));
+        self.initial_selection.restore(selection);
+    }
+
+    fn require_selection(&mut self, selection: ModelSelection) {
+        self.initial_selection.require(selection);
     }
 
     fn start(&mut self, out: &mut ProviderOutput) {
-        if !self.fork_start {
-            out.conversation = Some(self.session_id.clone());
+        if self.resumed || self.initial_selection.is_empty() {
+            self.report_conversation(out);
         }
         self.control(out, Control::Initialize, json!({ "subtype": "initialize" }));
-        if self.initial_selection.is_none() {
+        if self.initial_selection.is_empty() {
             self.read_initial_settings(out);
         }
-        out.status(if self.fork_start || self.initial_selection.is_some() {
+        out.status(if self.fork_start || !self.initial_selection.is_empty() {
             ChatStatus::Starting
         } else {
             ChatStatus::Idle
@@ -1454,6 +1515,19 @@ fn refusal(error: &Value) -> Option<BlockKind> {
         "authentication_failed" | "oauth_org_not_allowed" => Some(BlockKind::SignedOut),
         "rate_limit" | "billing_error" => Some(BlockKind::UsageLimit),
         _ => None,
+    }
+}
+
+/// Claude Code asks its service about a model it does not list, which refuses that check like a turn.
+fn unchecked_model(message: &str) -> Option<BlockKind> {
+    let message = message.to_lowercase();
+    let says = |phrases: &[&str]| phrases.iter().any(|phrase| message.contains(phrase));
+    if says(&["authentication"]) {
+        Some(BlockKind::SignedOut)
+    } else if says(&["rate_limit", "rate limit", "usage limit"]) {
+        Some(BlockKind::UsageLimit)
+    } else {
+        None
     }
 }
 
@@ -2408,6 +2482,132 @@ mod tests {
         );
         assert_eq!(snapshot.status, ChatStatus::Idle);
         assert_eq!(written(&rejected)[0]["request"]["subtype"], "get_settings");
+    }
+
+    fn start_requiring(
+        restored: Option<&str>,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> (ClaudeProvider, ChatSnapshot) {
+        let selection = |model: Option<&str>, effort: Option<&str>| ModelSelection {
+            model: model.map(String::from),
+            effort: effort.map(String::from),
+        };
+        let mut provider = ClaudeProvider::new("session".into());
+        provider.restore_selection(selection(restored, None));
+        provider.require_selection(selection(model, effort));
+        provider.start(&mut ProviderOutput::default());
+        let mut snapshot = ChatSnapshot::new(1);
+        snapshot.status = ChatStatus::Starting;
+        (provider, snapshot)
+    }
+
+    fn reject(
+        provider: &mut ClaudeProvider,
+        snapshot: &mut ChatSnapshot,
+        request_id: &str,
+        error: &str,
+    ) -> ProviderOutput {
+        let response = json!({ "subtype": "error", "request_id": request_id, "error": error });
+        feed(
+            provider,
+            snapshot,
+            json!({ "type": "control_response", "response": response }),
+        )
+    }
+
+    fn refused_conversation(resumed: bool) -> Option<String> {
+        let mut provider = ClaudeProvider::new("session".into()).resuming(resumed);
+        provider.require_selection(ModelSelection {
+            model: Some("huge".into()),
+            effort: None,
+        });
+        let mut started = ProviderOutput::default();
+        provider.start(&mut started);
+        let mut snapshot = ChatSnapshot::new(1);
+        confirm_startup_control(&mut provider, &mut snapshot, "wm-1", json!({}));
+        let refused = reject(&mut provider, &mut snapshot, "wm-2", "Model not found");
+        started.conversation.or(refused.conversation)
+    }
+
+    #[test]
+    fn a_session_refused_at_the_start_only_counts_a_conversation_it_resumed() {
+        assert_eq!(refused_conversation(false), None);
+        assert_eq!(refused_conversation(true).as_deref(), Some("session"));
+    }
+
+    #[test]
+    fn a_required_effort_claude_does_not_list_for_the_model_fails_the_session() {
+        let (mut provider, mut snapshot) = start_requiring(None, None, Some("huge"));
+        let models = json!({ "models": [
+            { "value": "default", "supportedEffortLevels": ["low", "high"] },
+        ] });
+        let out = confirm_startup_control(&mut provider, &mut snapshot, "wm-1", models);
+        assert!(out.writes.is_empty());
+        let message = "The agent could not start with the effort huge: \
+                       Claude does not offer it for this model"
+            .to_string();
+        assert_eq!(snapshot.status, ChatStatus::Failed { message });
+    }
+
+    #[test]
+    fn a_required_effort_of_a_model_without_listed_efforts_applies() {
+        let (mut provider, mut snapshot) = start_requiring(None, None, Some("low"));
+        let models = json!({ "models": [{ "value": "default" }] });
+        let out = confirm_startup_control(&mut provider, &mut snapshot, "wm-1", models);
+        assert_eq!(
+            written(&out)[0]["request"]["settings"]["effortLevel"],
+            "low"
+        );
+    }
+
+    fn refusal_of_model(error: &str) -> (ChatStatus, Option<BlockKind>) {
+        let (mut provider, mut snapshot) = start_requiring(None, Some("huge"), Some("high"));
+        confirm_startup_control(&mut provider, &mut snapshot, "wm-1", json!({}));
+        let out = reject(&mut provider, &mut snapshot, "wm-2", error);
+        assert!(out.writes.is_empty());
+        (snapshot.status, out.blocked)
+    }
+
+    #[test]
+    fn a_required_model_claude_does_not_find_fails_the_session() {
+        let message =
+            "The agent could not start with the model huge: Model 'huge' not found".to_string();
+        assert_eq!(
+            refusal_of_model("Model 'huge' not found"),
+            (ChatStatus::Failed { message }, None)
+        );
+    }
+
+    #[test]
+    fn a_required_model_claude_cannot_check_tells_why_the_service_refused() {
+        let signed_out = "Unable to validate model: Could not resolve authentication method";
+        assert_eq!(refusal_of_model(signed_out).1, Some(BlockKind::SignedOut));
+        let limited = "Unable to validate model: rate_limit_error";
+        assert_eq!(refusal_of_model(limited).1, Some(BlockKind::UsageLimit));
+    }
+
+    #[test]
+    fn a_rejected_saved_model_leaves_the_required_effort() {
+        let (mut provider, mut snapshot) = start_requiring(Some("gone"), None, Some("high"));
+        confirm_startup_control(&mut provider, &mut snapshot, "wm-1", json!({}));
+        let out = reject(&mut provider, &mut snapshot, "wm-2", "Model not found");
+        assert_eq!(
+            written(&out)[0]["request"]["settings"]["effortLevel"],
+            "high"
+        );
+        confirm_startup_control(&mut provider, &mut snapshot, "wm-3", json!({}));
+        assert_eq!(snapshot.status, ChatStatus::Idle);
+        assert_eq!(snapshot.controls.effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn a_failed_initialization_fails_a_session_with_a_required_selection() {
+        let (mut provider, mut snapshot) = start_requiring(None, None, Some("high"));
+        reject(&mut provider, &mut snapshot, "wm-1", "Initialize rejected");
+        let message =
+            "The agent could not start with the effort high: Initialize rejected".to_string();
+        assert_eq!(snapshot.status, ChatStatus::Failed { message });
     }
 
     #[test]

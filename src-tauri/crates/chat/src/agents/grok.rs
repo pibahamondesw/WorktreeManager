@@ -43,7 +43,7 @@ pub struct Grok {
 }
 
 impl Grok {
-    pub(crate) fn new(program: impl Into<String>, grok_home: Option<PathBuf>) -> Self {
+    pub fn new(program: impl Into<String>, grok_home: Option<PathBuf>) -> Self {
         Self {
             program: program.into(),
             grok_home,

@@ -10,7 +10,7 @@ use super::agents::permission::{PermissionPolicy, UnattendedPolicy};
 use super::agents::Agents;
 use super::automations::routine::{ResolvedTask, SessionLaunch, Sessions};
 use super::automations::store::RunStore;
-use super::chat::{ChatRegistry, HeadlessRequest, ItemTab};
+use super::chat::{ChatRegistry, HeadlessRequest, ItemTab, ModelSelection};
 
 const DEFAULT_MODEL: &str = "default";
 
@@ -44,6 +44,10 @@ impl<R: Runtime> Sessions for ChatSessions<R> {
             output_schema: launch.output_schema.clone(),
             env: launch.env.clone(),
             name: Some(launch.name.clone()),
+            selection: ModelSelection {
+                model: Some(agent.model.clone()).filter(|model| model != DEFAULT_MODEL),
+                effort: agent.effort.clone(),
+            },
         };
         let policy = PermissionPolicy::Unattended(UnattendedPolicy {
             grants: launch.grants.clone(),
@@ -60,11 +64,8 @@ impl<R: Runtime> Sessions for ChatSessions<R> {
             }
             None => registry.start_headless(&self.0, &task.id, &agent.id, request, policy)?,
         };
-        let model = Some(agent.model.as_str()).filter(|model| *model != DEFAULT_MODEL);
-        registry
-            .configure_agent(&session_id, model, agent.effort.as_deref())
-            .inspect_err(|_| registry.close(&session_id))
-            .map(|()| session_id)
+        registry.settle_start(&session_id);
+        Ok(session_id)
     }
 
     fn run_turn(&self, session_id: &str, prompt: &str, timeout: Duration) -> TurnEnd {

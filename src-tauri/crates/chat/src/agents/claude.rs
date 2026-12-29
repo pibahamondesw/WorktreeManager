@@ -276,6 +276,7 @@ impl AgentAdapter for Claude {
                 .command(),
             provider: Box::new(
                 ClaudeProvider::new(session_id)
+                    .resuming(resume.is_some())
                     .continuing(request.handoff.filter(|_| resume.is_none())),
             ),
             history,

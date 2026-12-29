@@ -16,7 +16,7 @@ use std::time::Instant;
 use serde_json::{json, Value};
 
 use super::model::*;
-use super::preferences::ModelSelection;
+use super::preferences::{ModelSelection, StartKind, StartSelection, StartSetting};
 use super::sent_images;
 use crate::agents::permission::PendingDefault;
 use config::AgentConfig;
@@ -128,6 +128,8 @@ enum Call {
     Prompt(Turn),
     /// Carries the mode an older-API agent switches to.
     Configure(Option<String>),
+    /// Applies a setting the session starts with.
+    StartWith(StartSetting),
 }
 
 struct Turn {
@@ -202,7 +204,7 @@ pub struct AcpProvider {
     config: AgentConfig,
     agent_commands: Vec<CommandOption>,
     controls: ChatControls,
-    selection: Option<ModelSelection>,
+    selection: StartSelection,
     errors: u64,
     output: Option<HeldOutput>,
     session_meta: Option<Value>,
@@ -234,7 +236,7 @@ impl AcpProvider {
             config: AgentConfig::default(),
             agent_commands: Vec::new(),
             controls: ChatControls::default(),
-            selection: None,
+            selection: StartSelection::default(),
             errors: 0,
             output: None,
             session_meta: None,
@@ -336,6 +338,7 @@ impl AcpProvider {
     }
 
     fn adopt_session(&mut self, result: &Value, out: &mut ProviderOutput) {
+        let resumed = self.session_id.is_some();
         if let Some(id) = result["sessionId"].as_str() {
             self.session_id = Some(id.to_string());
         }
@@ -348,7 +351,7 @@ impl AcpProvider {
                 return;
             }
         }
-        out.conversation = self.session_id.clone();
+        out.conversation = self.session_id.clone().filter(|_| resumed);
         if let (Some(hooks), Some(wake), Some(session)) =
             (&mut self.hooks, &self.wake, &self.session_id)
         {
@@ -366,7 +369,6 @@ impl AcpProvider {
         }
         self.config.adopt(result);
         self.publish(out);
-        out.status(ChatStatus::Idle);
         self.apply_selection(out);
     }
 
@@ -382,29 +384,45 @@ impl AcpProvider {
         fail(out, message);
     }
 
-    /// Applies the model and effort the user last picked, once the agent offers them.
+    /// Applies the model and effort the session starts with, each once the agent adopted the
+    /// previous one. When none is left the session takes messages, and a new conversation counts.
     fn apply_selection(&mut self, out: &mut ProviderOutput) {
-        let Some(selection) = self.selection.take() else {
-            return;
-        };
-        let differs = |current: &Option<String>, wanted: &String| current.as_ref() != Some(wanted);
-        let model = selection
-            .model
-            .filter(|model| differs(&self.controls.model, model))
-            .map(ChatSetting::Model)
-            .filter(|setting| self.config.offers(setting));
-        let effort = selection
-            .effort
-            .filter(|effort| differs(&self.controls.effort, effort));
-        if let Some(model) = model {
-            self.selection = Some(ModelSelection {
-                model: None,
-                effort,
-            });
-            let _ = self.configure(&model, out);
-        } else if let Some(effort) = effort.map(ChatSetting::Effort) {
-            let _ = self.configure(&effort, out);
+        while let Some(next) = self.selection.take_next() {
+            let current = match next.kind {
+                StartKind::Model => &self.controls.model,
+                StartKind::Effort => &self.controls.effort,
+            };
+            if current.as_ref() == Some(&next.value) {
+                continue;
+            }
+            let session = self.session_id.as_deref().unwrap_or_default();
+            match self.config.change(session, &next.setting()) {
+                Ok(change) => {
+                    self.call(out, Call::StartWith(next), change.method, change.params);
+                    return;
+                }
+                Err(reason) if next.required => {
+                    fail(out, next.refusal(&reason));
+                    return;
+                }
+                Err(_) => {}
+            }
         }
+        out.conversation = self.session_id.clone();
+        if !self.busy {
+            out.status(ChatStatus::Idle);
+        }
+    }
+
+    fn refuse_selection(&mut self, refused: StartSetting, error: &str, out: &mut ProviderOutput) {
+        if refused.required {
+            fail(out, refused.refusal(error));
+            return;
+        }
+        let item = self.error_item(error);
+        out.upsert(item);
+        self.selection.keep_required();
+        self.apply_selection(out);
     }
 
     fn publish(&mut self, out: &mut ProviderOutput) {
@@ -692,7 +710,10 @@ impl AcpProvider {
             self.controls.sign_in = true;
             out.controls(&self.controls);
         }
-        if matches!(call, Call::OpenSession | Call::Prompt(_)) {
+        if matches!(
+            call,
+            Call::OpenSession | Call::StartWith(_) | Call::Prompt(_)
+        ) {
             out.blocked = refusal(&message["error"]);
         }
         let error = self.error_text(&message["error"]);
@@ -714,6 +735,11 @@ impl AcpProvider {
                 if let Some(mode) = mode {
                     self.config.adopt_mode(&mode);
                 }
+                self.config.adopt(result);
+                self.publish(out);
+            }
+            (Call::StartWith(refused), Some(error)) => self.refuse_selection(refused, &error, out),
+            (Call::StartWith(_), None) => {
                 self.config.adopt(result);
                 self.publish(out);
                 self.apply_selection(out);
@@ -818,7 +844,11 @@ impl AcpProvider {
 
 impl ChatProvider for AcpProvider {
     fn restore_selection(&mut self, selection: ModelSelection) {
-        self.selection = Some(selection);
+        self.selection.restore(selection);
+    }
+
+    fn require_selection(&mut self, selection: ModelSelection) {
+        self.selection.require(selection);
     }
 
     fn start(&mut self, out: &mut ProviderOutput) {

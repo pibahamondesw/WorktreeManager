@@ -127,6 +127,10 @@ pub struct CodexProvider {
     errors: u64,
     controls: ChatControls,
     selection_restored: bool,
+    /// Unlike the model, the effort was given for this session, so the config does not replace it.
+    effort_required: bool,
+    /// The effort was restored with another model than the one the session must run with.
+    effort_of_other_model: bool,
     skills: HashMap<String, String>,
     config_approval: Option<Value>,
     config_reviewer: Option<Value>,
@@ -218,6 +222,8 @@ impl CodexProvider {
             },
             skills: HashMap::new(),
             selection_restored: false,
+            effort_required: false,
+            effort_of_other_model: false,
             queued: VecDeque::new(),
             steered_echoes: 0,
             steered_items: HashSet::new(),
@@ -357,6 +363,18 @@ impl CodexProvider {
                 .map(String::from);
         }
         self.keep_selected_model_listed();
+        if std::mem::take(&mut self.effort_of_other_model) {
+            self.drop_unsupported_effort();
+        }
+    }
+
+    fn drop_unsupported_effort(&mut self) {
+        let efforts = self.controls.efforts();
+        if let Some(effort) = &self.controls.effort {
+            if !efforts.is_empty() && !efforts.contains(effort) {
+                self.controls.effort = None;
+            }
+        }
     }
 
     fn keep_selected_model_listed(&mut self) {
@@ -381,7 +399,8 @@ impl CodexProvider {
             if let Some(model) = config["model"].as_str() {
                 self.controls.model = Some(model.to_string());
             }
-            if let Some(effort) = config["model_reasoning_effort"].as_str() {
+            let effort = config["model_reasoning_effort"].as_str();
+            if let Some(effort) = effort.filter(|_| !self.effort_required) {
                 self.controls.effort = Some(effort.to_string());
             }
         }
@@ -1434,6 +1453,15 @@ impl ChatProvider for CodexProvider {
         self.selection_restored = true;
     }
 
+    /// Every turn names both, so Codex itself refuses the first one when it does not offer them.
+    fn require_selection(&mut self, selection: super::preferences::ModelSelection) {
+        self.effort_of_other_model = selection.model.is_some() && selection.effort.is_none();
+        self.controls.model = selection.model.or(self.controls.model.take());
+        self.controls.effort = selection.effort.or(self.controls.effort.take());
+        self.selection_restored = self.controls.model.is_some();
+        self.effort_required = self.controls.effort.is_some();
+    }
+
     fn fork(&mut self, item_id: &str, out: &mut ProviderOutput) -> Result<(), String> {
         if self.busy {
             return Err("Stop the agent before forking".into());
@@ -1653,12 +1681,7 @@ impl ChatProvider for CodexProvider {
             ChatSetting::Model(model) => {
                 self.selection_restored = true;
                 self.controls.model = Some(model.clone());
-                let efforts = self.controls.efforts();
-                if let Some(effort) = &self.controls.effort {
-                    if !efforts.is_empty() && !efforts.contains(effort) {
-                        self.controls.effort = None;
-                    }
-                }
+                self.drop_unsupported_effort();
             }
             ChatSetting::Effort(effort) => {
                 self.selection_restored = true;
@@ -3788,6 +3811,51 @@ mod tests {
                 assert_eq!(turn["params"]["effort"], "low");
             }
         }
+    }
+
+    fn requiring(model: Option<&str>, effort: Option<&str>) -> (Option<String>, Option<String>) {
+        let selection =
+            |model: Option<&str>, effort: Option<&str>| super::super::preferences::ModelSelection {
+                model: model.map(String::from),
+                effort: effort.map(String::from),
+            };
+        let (mut provider, _) = ready(None);
+        provider.restore_selection(selection(Some("expensive"), Some("high")));
+        provider.require_selection(selection(model, effort));
+        provider.adopt_config(&json!({ "config": { "model": "configured" } }));
+        provider.adopt_models(&json!({ "data": [
+            { "id": "economical", "supportedReasoningEfforts": [{ "reasoningEffort": "low" }] },
+            { "id": "expensive", "supportedReasoningEfforts": [{ "reasoningEffort": "high" }] },
+        ] }));
+        (provider.controls.model, provider.controls.effort)
+    }
+
+    #[test]
+    fn a_required_effort_alone_keeps_the_model_of_the_config() {
+        let (mut provider, _) = ready(None);
+        provider.require_selection(super::super::preferences::ModelSelection {
+            model: None,
+            effort: Some("high".into()),
+        });
+        provider.adopt_config(
+            &json!({ "config": { "model": "configured", "model_reasoning_effort": "low" } }),
+        );
+        assert_eq!(provider.controls.model.as_deref(), Some("configured"));
+        assert_eq!(provider.controls.effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn a_required_selection_replaces_the_remembered_one_where_it_says() {
+        let named = |model: &str, effort: &str| (Some(model.into()), Some(effort.into()));
+        assert_eq!(
+            requiring(Some("economical"), Some("low")),
+            named("economical", "low")
+        );
+        assert_eq!(requiring(None, Some("low")), named("expensive", "low"));
+        assert_eq!(
+            requiring(Some("economical"), None),
+            (Some("economical".into()), None)
+        );
     }
 
     #[test]
