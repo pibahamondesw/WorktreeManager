@@ -65,8 +65,15 @@ enum Call {
     Account,
     Resume,
     Start,
-    Turn,
+    Turn {
+        context: Vec<Value>,
+        /// Describes a message that waited in the queue, whose item is gone by now.
+        queued: Option<String>,
+    },
     Steer,
+    Compact {
+        mid_turn: bool,
+    },
     Review,
     Models,
     Config,
@@ -75,7 +82,10 @@ enum Call {
     Hooks,
     HookWrite,
     McpConfig,
-    McpStatus { config: Value, servers: Vec<Value> },
+    McpStatus {
+        config: Value,
+        servers: Vec<Value>,
+    },
     McpWrite,
     McpReload,
     McpSignIn,
@@ -505,12 +515,30 @@ impl CodexProvider {
         ChatItem::new(format!("error-{}", self.errors), ItemKind::Error, message)
     }
 
-    fn start_turn(&mut self, input: Vec<Value>, out: &mut ProviderOutput) {
+    fn reject_turn(&mut self, error: impl Into<String>, out: &mut ProviderOutput) {
+        out.completes_turn = true;
+        let item = self.error_item(error);
+        out.upsert(item);
+        self.turn_id = None;
+        self.busy = false;
+        out.status(ChatStatus::Idle);
+        self.run_next_queued(out);
+    }
+
+    fn start_turn(&mut self, input: Vec<Value>, queued: Option<String>, out: &mut ProviderOutput) {
         let mut params = self.turn_overrides();
         params.insert("threadId".into(), json!(self.thread_id));
-        params.insert("input".into(), json!(input));
+        params.insert("input".into(), json!(&input));
         params.insert("summary".into(), json!("auto"));
-        self.call(out, Call::Turn, "turn/start", Value::Object(params));
+        self.call(
+            out,
+            Call::Turn {
+                context: input_context(&input),
+                queued,
+            },
+            "turn/start",
+            Value::Object(params),
+        );
         out.starts_turn = true;
         self.busy = true;
         out.status(ChatStatus::Busy);
@@ -527,7 +555,9 @@ impl CodexProvider {
     fn start_compaction(&mut self, out: &mut ProviderOutput) {
         self.call(
             out,
-            Call::Ignore,
+            Call::Compact {
+                mid_turn: self.busy,
+            },
             "thread/compact/start",
             json!({ "threadId": self.thread_id }),
         );
@@ -561,7 +591,10 @@ impl CodexProvider {
         };
         out.event(ChatEvent::Remove { id: next.item.id });
         match next.action {
-            QueuedAction::Message(input) => self.start_turn(input, out),
+            QueuedAction::Message(input) => {
+                let message = message_with_image_count(&next.text, next.image_paths.len());
+                self.start_turn(input, Some(message), out)
+            }
             QueuedAction::Compact => self.start_compaction(out),
         }
     }
@@ -781,15 +814,27 @@ impl CodexProvider {
                     out.upsert(item);
                 }
             }
-            Call::Turn | Call::Review => match error {
-                Some(error) => {
-                    out.completes_turn = true;
-                    let item = self.error_item(error);
-                    out.upsert(item);
-                    self.turn_id = None;
-                    self.busy = false;
-                    out.status(ChatStatus::Idle);
+            Call::Compact { mid_turn } => {
+                if let Some(error) = error {
+                    let error = format!("Codex did not compact the conversation: {error}");
+                    if mid_turn {
+                        let item = self.error_item(error);
+                        out.upsert(item);
+                    } else {
+                        self.reject_turn(error, out);
+                    }
                 }
+            }
+            Call::Turn { context, queued } if error.is_some() => {
+                self.restore_context(context);
+                let mut error = error.unwrap_or_default().to_string();
+                if let Some(message) = queued {
+                    error.push_str(&format!("\n\nMessage not sent: {message}"));
+                }
+                self.reject_turn(error, out);
+            }
+            Call::Turn { .. } | Call::Review => match error {
+                Some(error) => self.reject_turn(error, out),
                 None => {
                     if let Some(turn) = result["turn"]["id"].as_str() {
                         self.turn_id = Some(turn.to_string());
@@ -1470,7 +1515,7 @@ impl ChatProvider for CodexProvider {
             });
             return Ok(());
         }
-        self.start_turn(input, out);
+        self.start_turn(input, None, out);
         Ok(())
     }
 
@@ -2086,11 +2131,23 @@ fn queued_context(action: &QueuedAction) -> Vec<Value> {
     let QueuedAction::Message(input) = action else {
         return Vec::new();
     };
+    input_context(input)
+}
+
+fn input_context(input: &[Value]) -> Vec<Value> {
     input
         .iter()
         .filter(|part| is_context(part))
         .cloned()
         .collect()
+}
+
+fn message_with_image_count(text: &str, images: usize) -> String {
+    match images {
+        0 => text.to_string(),
+        1 => format!("{text} (1 image)").trim_start().to_string(),
+        _ => format!("{text} ({images} images)").trim_start().to_string(),
+    }
 }
 
 /// The rows of the commands the user ran that a message carried.
@@ -2786,7 +2843,13 @@ mod tests {
             json!({ "method": "item/agentMessage/delta", "params": { "threadId": "th1", "itemId": "a1", "delta": "ne" } }),
             json!({ "method": "made/up", "params": {} }),
         ];
-        provider.calls.insert(99, Call::Turn);
+        provider.calls.insert(
+            99,
+            Call::Turn {
+                context: Vec::new(),
+                queued: None,
+            },
+        );
         for line in lines {
             feed(&mut provider, &mut snapshot, line);
         }
@@ -3208,6 +3271,118 @@ mod tests {
             json!({ "method": "turn/completed", "params": { "threadId": "th1", "turn": { "id": "t1", "status": "interrupted" } } }),
         );
         assert!(end.writes.is_empty());
+    }
+
+    fn rejection(out: &ProviderOutput, method: &str) -> Value {
+        json!({ "id": request(out, method)["id"], "error": { "code": -32600, "message": "not now" } })
+    }
+
+    #[test]
+    fn a_rejected_compaction_shows_the_error_and_leaves_the_chat_ready() {
+        let (mut provider, mut snapshot) = resumed();
+        let mut out = ProviderOutput::default();
+        provider.compact(None, &mut out).unwrap();
+        feed(
+            &mut provider,
+            &mut snapshot,
+            rejection(&out, "thread/compact/start"),
+        );
+        assert_eq!(snapshot.status, ChatStatus::Idle);
+        let error = snapshot.items.last().unwrap();
+        assert_eq!(
+            (&error.kind, error.text.as_str()),
+            (
+                &ItemKind::Error,
+                "Codex did not compact the conversation: not now"
+            )
+        );
+        let mut out = ProviderOutput::default();
+        provider.send("go on", &[], &mut out).unwrap();
+        request(&out, "turn/start");
+    }
+
+    #[test]
+    fn a_rejected_compaction_runs_the_message_queued_behind_it() {
+        let (mut provider, mut snapshot) = resumed();
+        let mut out = ProviderOutput::default();
+        provider.compact(None, &mut out).unwrap();
+        queue(&mut provider, &mut snapshot, "then continue");
+        let next = feed(
+            &mut provider,
+            &mut snapshot,
+            rejection(&out, "thread/compact/start"),
+        );
+        assert_eq!(
+            request(&next, "turn/start")["params"]["input"][0]["text"],
+            "then continue"
+        );
+        assert_eq!(snapshot.status, ChatStatus::Busy);
+    }
+
+    #[test]
+    fn a_compaction_rejected_mid_turn_leaves_the_turn_running() {
+        let (mut provider, mut snapshot) = busy();
+        let compact = compacted_mid_turn(&mut provider, &mut snapshot);
+        queue(&mut provider, &mut snapshot, "then continue");
+        let mut out = ProviderOutput::default();
+        provider.steer_queued(&compact, &mut out).unwrap();
+        let rejected = feed(
+            &mut provider,
+            &mut snapshot,
+            rejection(&out, "thread/compact/start"),
+        );
+        assert!(rejected.writes.is_empty() && !rejected.completes_turn);
+        assert_eq!(snapshot.items.last().unwrap().kind, ItemKind::Error);
+        let mut out = ProviderOutput::default();
+        provider.interrupt(&mut out);
+        assert_eq!(request(&out, "turn/interrupt")["params"]["turnId"], "t1");
+    }
+
+    #[test]
+    fn a_rejected_turn_runs_the_next_queued_message() {
+        let (mut provider, mut snapshot) = resumed();
+        let mut out = ProviderOutput::default();
+        provider.send("go", &[], &mut out).unwrap();
+        queue(&mut provider, &mut snapshot, "use rebase");
+        let next = feed(&mut provider, &mut snapshot, rejection(&out, "turn/start"));
+        assert!(next.completes_turn && next.starts_turn);
+        assert_eq!(
+            request(&next, "turn/start")["params"]["input"][0]["text"],
+            "use rebase"
+        );
+        assert_eq!(snapshot.items.last().unwrap().text, "not now");
+        assert_eq!(snapshot.status, ChatStatus::Busy);
+    }
+
+    #[test]
+    fn a_rejected_queued_message_keeps_its_text_in_the_error() {
+        let (mut provider, mut snapshot) = busy();
+        queue(&mut provider, &mut snapshot, "use rebase");
+        let next = feed(&mut provider, &mut snapshot, turn_completed());
+        feed(&mut provider, &mut snapshot, rejection(&next, "turn/start"));
+        assert_eq!(
+            snapshot.items.last().unwrap().text,
+            "not now\n\nMessage not sent: use rebase"
+        );
+        assert_eq!(snapshot.status, ChatStatus::Idle);
+    }
+
+    #[test]
+    fn an_unsent_message_is_described_with_its_image_count() {
+        assert_eq!(message_with_image_count("look", 0), "look");
+        assert_eq!(message_with_image_count("", 1), "(1 image)");
+        assert_eq!(message_with_image_count("look", 2), "look (2 images)");
+    }
+
+    #[test]
+    fn a_rejected_message_leaves_its_commands_for_the_next() {
+        let (mut provider, mut snapshot) = resumed();
+        provider.add_context(shell_context("ls"));
+        let mut out = ProviderOutput::default();
+        provider.send("go", &[], &mut out).unwrap();
+        assert!(provider.context.is_empty());
+        feed(&mut provider, &mut snapshot, rejection(&out, "turn/start"));
+        assert_eq!(provider.context, [shell_context("ls")]);
     }
 
     #[test]
