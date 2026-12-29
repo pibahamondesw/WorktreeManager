@@ -520,7 +520,7 @@ it("reads automations and their runs through the Rust commands", async () => {
     data: { command: "automations_list" },
   });
   expect(await call("automation.get", { name: " babysitter " })).toMatchObject({ ok: true });
-  expect(invokeCommand).toHaveBeenLastCalledWith("automations_get", { name: "babysitter" });
+  expect(invokeCommand).toHaveBeenCalledWith("automations_get", { name: "babysitter" });
   await call("automation.runs", { name: "babysitter" });
   expect(invokeCommand).toHaveBeenLastCalledWith("automation_runs_list", {
     name: "babysitter",
@@ -556,6 +556,27 @@ it("reads automations and their runs through the Rust commands", async () => {
       error: { code: "invalid_params" },
     });
   expect(invokeCommand).toHaveBeenCalledTimes(calls);
+});
+
+it("tells the CLI why an automation is paused, and gets it even without its state", async () => {
+  const state = { enabled: false, pause_reason: "stop_after" };
+  invokeCommand.mockImplementation((command) =>
+    Promise.resolve(command === "automation_state" ? state : { name: "nightly", errors: [] })
+  );
+  expect(await call("automation.get", { name: "nightly" })).toMatchObject({
+    ok: true,
+    data: { name: "nightly", errors: [], state },
+  });
+
+  invokeCommand.mockImplementation((command) =>
+    command === "automation_state"
+      ? Promise.reject("state.json: malformed")
+      : Promise.resolve({ name: "nightly", errors: [] })
+  );
+  expect(await call("automation.get", { name: "nightly" })).toMatchObject({
+    ok: true,
+    data: { name: "nightly", state: null },
+  });
 });
 
 it("signals a waiting step for the CLI", async () => {
