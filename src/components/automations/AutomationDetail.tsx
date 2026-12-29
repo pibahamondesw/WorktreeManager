@@ -17,6 +17,7 @@ import { AutomationActions } from "./AutomationActions";
 import { AutomationItems } from "./AutomationItems";
 import { AutomationDecisions } from "./AutomationDecisions";
 import { AutomationVariables } from "./AutomationVariables";
+import { useUnsavedSteps } from "./unsavedSteps";
 import { isCampaign } from "../../services/automationBoard";
 
 type Tab = "items" | "runs" | "pipeline" | "variables" | "decisions" | "definition";
@@ -58,6 +59,14 @@ export function AutomationDetail({
   const tabsRef = useRef<HTMLDivElement>(null);
   useSlidingIndicator(tabsRef, tab);
   const [revision, setRevision] = useState(0);
+  const { leave } = useUnsavedSteps();
+  const selectTab = (next: Tab) => {
+    if (next === tab) return;
+    leave(() => {
+      setTab(next);
+      tabsRef.current?.querySelector<HTMLElement>(`#automation-tab-${next}`)?.focus();
+    });
+  };
   const { entry } = summary;
   const status = automationStatus(summary);
   const changed = () => {
@@ -71,10 +80,7 @@ export function AutomationDetail({
     const step = event.key === "ArrowRight" ? 1 : -1;
     const index = tabs.findIndex((t) => t.id === tab);
     const next = tabs[(index + step + tabs.length) % tabs.length].id;
-    setTab(next);
-    event.currentTarget.parentElement
-      ?.querySelector<HTMLElement>(`#automation-tab-${next}`)
-      ?.focus();
+    selectTab(next);
   };
 
   return (
@@ -107,7 +113,7 @@ export function AutomationDetail({
             aria-selected={tab === id}
             aria-controls="automation-tab-panel"
             tabIndex={tab === id ? 0 : -1}
-            onClick={() => setTab(id)}
+            onClick={() => selectTab(id)}
             onKeyDown={switchTabWithArrows}
             className={`relative px-3 py-2 text-xs font-medium cursor-pointer transition-colors focus-visible:-outline-offset-2 ${
               tab === id ? "text-text-primary" : "text-text-muted hover:text-text-primary"
@@ -138,8 +144,8 @@ export function AutomationDetail({
         {tab === "pipeline" &&
           (entry.definition ? (
             <AutomationPipeline
-              key={`${entry.name}:${revision}`}
               name={entry.name}
+              revision={revision}
               initialRunId={runId}
               steps={entry.definition.steps}
               repos={entry.definition.target?.repos}

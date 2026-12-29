@@ -55,6 +55,8 @@ const humanize = (value: string) => value.replace(/_/g, " ");
 interface AutomationPipelineProps {
   name: string;
   steps: PipelineStep[];
+  /** Reloads the runs when it changes, without closing the steps editor. */
+  revision?: number;
   /** The run to show first; the newest one with items by default. */
   initialRunId?: string | null;
   /** The definition's target repositories, to name a command step's repository. */
@@ -68,6 +70,7 @@ interface AutomationPipelineProps {
 export function AutomationPipeline({
   name,
   steps,
+  revision = 0,
   initialRunId = null,
   repos = [],
   costLimit = null,
@@ -88,6 +91,7 @@ export function AutomationPipeline({
   }
   return (
     <PipelineRuns
+      key={revision}
       name={name}
       steps={steps}
       initialRunId={initialRunId}
