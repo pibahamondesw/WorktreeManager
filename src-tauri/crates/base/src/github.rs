@@ -9,7 +9,7 @@ mod checks;
 mod error;
 mod launch;
 
-pub use checks::CheckState;
+pub use checks::{current_checks, Check, CheckContext, CheckState, CHECK_CONTEXT_FIELDS};
 pub use error::{GithubError, GithubFailure};
 pub use launch::run_gh_launch;
 

@@ -403,6 +403,51 @@ fn without_required_contexts_every_reported_check_counts() {
     );
 }
 
+/// Check `tests` of run `id` of a workflow; a higher `id` started later.
+fn workflow_check(id: u64, workflow: u64, conclusion: &str) -> Value {
+    let mut check = check_run("tests", "COMPLETED", Some(conclusion));
+    check["databaseId"] = json!(id);
+    check["startedAt"] = json!(format!("2026-11-05T12:0{id}:00Z"));
+    check["checkSuite"] = json!({ "app": { "databaseId": 1 }, "workflowRun": {
+        "databaseId": id, "event": "pull_request", "workflow": { "databaseId": workflow } } });
+    check
+}
+
+fn verdict_on(contexts: Vec<Value>) -> WatchVerdict {
+    let watchers = inline_registry(&FakeForge::answering(open_pr(HEAD, contexts)));
+    Waiting::published().checks(&watchers, json!({ "required": ["tests"] }), NOW)
+}
+
+fn ci_failed_on_tests() -> WatchVerdict {
+    let evidence = json!({ "verdict": "ci_failed", "pr": PR_URL, "head": HEAD, "failed_checks": [
+        { "name": "tests", "conclusion": "FAILURE", "url": "https://ci/tests" },
+    ] });
+    WatchVerdict::Failed("ci_failed".into(), Some(evidence))
+}
+
+#[test]
+fn a_check_that_ran_again_counts_by_its_newest_execution_whatever_the_order() {
+    let (old, new) = (
+        workflow_check(1, 7, "SUCCESS"),
+        workflow_check(2, 7, "FAILURE"),
+    );
+    assert_eq!(verdict_on(vec![new, old]), ci_failed_on_tests());
+    let (old, new) = (
+        workflow_check(1, 7, "FAILURE"),
+        workflow_check(2, 7, "SUCCESS"),
+    );
+    assert_eq!(verdict_on(vec![new, old]), green());
+}
+
+#[test]
+fn checks_of_different_workflows_that_share_a_name_all_count() {
+    let (failed, passed) = (
+        workflow_check(1, 7, "FAILURE"),
+        workflow_check(2, 8, "SUCCESS"),
+    );
+    assert_eq!(verdict_on(vec![failed, passed]), ci_failed_on_tests());
+}
+
 #[test]
 fn the_bot_lgtm_counts_only_on_the_exact_head() {
     let mut pr = open_pr(HEAD, vec![passed("tests")]);
@@ -600,6 +645,7 @@ fn expected_checks_must_appear_besides_every_reported_one() {
         verdict(covered.clone(), NOW + 60_000),
         WatchVerdict::Pending
     );
+    covered.pop();
     covered.push(passed("coverage"));
     assert_eq!(verdict(covered, NOW + 120_000), green());
     let mut coverage_failed = before_coverage();

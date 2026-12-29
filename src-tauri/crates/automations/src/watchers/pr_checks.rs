@@ -16,7 +16,7 @@ use super::{
     WatchParams, PR_CHECKS,
 };
 use crate::wait::{Watch, WatchVerdict, Watcher};
-use wtm_base::github::CheckState;
+use wtm_base::github::{current_checks, Check, CheckContext, CheckState, CHECK_CONTEXT_FIELDS};
 
 /// The longest review or thread text kept as evidence.
 const MAX_EVIDENCE_TEXT: usize = 2_000;
@@ -39,11 +39,11 @@ fn fields() -> String {
 }
 
 fn checks_page(after: Option<&str>) -> String {
-    let check = "nodes { __typename
-        ... on CheckRun { name status conclusion detailsUrl checkSuite { app { databaseId } } }
-        ... on StatusContext { context state targetUrl } }
-        checkRunCountsByState { state count } statusContextCountsByState { state count }";
-    let contexts = page("contexts", after, check);
+    let checks = format!(
+        "nodes {{ {CHECK_CONTEXT_FIELDS} }}
+        checkRunCountsByState {{ state count }} statusContextCountsByState {{ state count }}"
+    );
+    let contexts = page("contexts", after, &checks);
     format!(
         "commits(last: 1) {{ nodes {{ commit {{ committedDate statusCheckRollup {{ {contexts} }} }} }} }}"
     )
@@ -242,7 +242,7 @@ struct StateCount {
     count: usize,
 }
 
-impl Page<Context> {
+impl Page<CheckContext> {
     /// Whether the checks read are as many in each state as GitHub counted with the last page.
     fn matches_counts(&self) -> bool {
         let mut read: HashMap<&str, usize> = HashMap::new();
@@ -281,7 +281,7 @@ impl OpenHead<'_> {
 
     /// GitHub reorders the checks as they finish, so one may move past the page being read and
     /// leave another unread in a list of the same size: the count of each state tells.
-    fn complete_checks(&self, checks: &mut Page<Context>) -> Result<(), String> {
+    fn complete_checks(&self, checks: &mut Page<CheckContext>) -> Result<(), String> {
         if !checks.page_info.has_next_page {
             return Ok(());
         }
@@ -336,37 +336,7 @@ struct Commit {
 
 #[derive(Debug, Deserialize)]
 struct Rollup {
-    contexts: Page<Context>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "__typename")]
-enum Context {
-    #[serde(rename_all = "camelCase")]
-    CheckRun {
-        name: String,
-        status: String,
-        conclusion: Option<String>,
-        details_url: Option<String>,
-        check_suite: Option<CheckSuite>,
-    },
-    #[serde(rename_all = "camelCase")]
-    StatusContext {
-        context: String,
-        state: String,
-        target_url: Option<String>,
-    },
-}
-
-#[derive(Debug, Deserialize)]
-struct CheckSuite {
-    app: Option<App>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct App {
-    database_id: u64,
+    contexts: Page<CheckContext>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -456,48 +426,6 @@ struct Comment {
     created_at: String,
 }
 
-struct Check<'a> {
-    name: &'a str,
-    state: CheckState,
-    conclusion: &'a str,
-    url: Option<&'a str>,
-    app_id: Option<u64>,
-}
-
-impl Context {
-    fn check(&self) -> Check<'_> {
-        match self {
-            Self::CheckRun {
-                name,
-                status,
-                conclusion,
-                details_url,
-                check_suite,
-            } => Check {
-                name,
-                state: CheckState::of_check_run(status, conclusion.as_deref()),
-                conclusion: conclusion.as_deref().unwrap_or(status),
-                url: details_url.as_deref(),
-                app_id: check_suite
-                    .as_ref()
-                    .and_then(|suite| suite.app.as_ref())
-                    .map(|app| app.database_id),
-            },
-            Self::StatusContext {
-                context,
-                state,
-                target_url,
-            } => Check {
-                name: context,
-                state: CheckState::of(state),
-                conclusion: state,
-                url: target_url.as_deref(),
-                app_id: None,
-            },
-        }
-    }
-}
-
 impl PullRequest {
     fn read_remaining_pages(&mut self, github: &Github, now_ms: u64) -> Result<(), String> {
         let head = OpenHead {
@@ -524,18 +452,10 @@ impl PullRequest {
             .and_then(epoch_ms)
     }
 
-    /// The newest check of each name, in the order GitHub lists them.
     fn checks(&self) -> Vec<Check<'_>> {
-        let contexts = self
-            .head_commit()
+        self.head_commit()
             .and_then(|commit| commit.status_check_rollup.as_ref())
-            .map_or(&[][..], |rollup| &rollup.contexts.nodes[..]);
-        let mut checks: Vec<Check> = Vec::new();
-        for check in contexts.iter().map(Context::check) {
-            checks.retain(|kept| kept.name != check.name);
-            checks.push(check);
-        }
-        checks
+            .map_or_else(Vec::new, |rollup| current_checks(&rollup.contexts.nodes))
     }
 
     /// The bot's newest review of the HEAD.
