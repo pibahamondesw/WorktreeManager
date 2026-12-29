@@ -866,11 +866,33 @@ fn runs_an_earlier_process_left_active_end_interrupted_without_counting() {
     );
     assert!(!scratch.0.join("automations").join("never-ran").exists());
     assert_eq!(store.state("quit").unwrap().consecutive_failures, 0);
+}
 
-    let current = manual(&store, "quit", "manual:current", false);
-    clock.set(SystemClock.now() - SignedDuration::from_mins(1));
+#[test]
+fn runs_started_or_reopened_before_the_recovery_reads_them_are_not_interrupted() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let reopened = manual(&store, "quit", "manual:reopened", false);
+    let failed = RunEvent::Failed {
+        reason: FailureReason::StepFailed,
+    };
+    let append = |event| {
+        let writer = store.writer("quit").unwrap();
+        writer.append(&reopened, event).unwrap();
+    };
+    append(&failed);
+    thread::sleep(Duration::from_millis(5));
+    let clock = FakeClock::at(SystemClock.now());
+    let (mut scheduler, _) = scheduler(&scratch, &clock);
+    let started = manual(&store, "quit", "manual:started", false);
+    append(&RunEvent::Reopened);
+    clock.set(SystemClock.now() + SignedDuration::from_secs(1));
+
     scheduler.recover_interrupted(&[hourly("quit")]);
-    assert_eq!(status(&current), RunStatus::Starting);
+
+    let status = |id: &str| store.run("quit", id).unwrap().status;
+    assert_eq!(status(&started), RunStatus::Starting);
+    assert_eq!(status(&reopened), RunStatus::Running);
 }
 
 #[test]
@@ -883,6 +905,14 @@ fn stagger_is_stable_and_bounded_per_automation() {
 }
 
 fn app(data_dir: &Path, automations_dir: &Path) -> App<MockRuntime> {
+    app_with_agents(data_dir, automations_dir, AgentCatalog::new(missing_agents))
+}
+
+fn app_with_agents(
+    data_dir: &Path,
+    automations_dir: &Path,
+    agents: AgentCatalog,
+) -> App<MockRuntime> {
     fs::write(
         data_dir.join("store.json"),
         json!({
@@ -898,10 +928,7 @@ fn app(data_dir: &Path, automations_dir: &Path) -> App<MockRuntime> {
     .unwrap();
     let mut context = mock_context(noop_assets());
     context.config_mut().identifier = data_dir.to_string_lossy().into_owned();
-    mock_builder()
-        .manage(AgentCatalog::new(missing_agents))
-        .build(context)
-        .unwrap()
+    mock_builder().manage(agents).build(context).unwrap()
 }
 
 struct ChannelExecutor(Mutex<mpsc::Sender<RunRequest>>);
@@ -912,9 +939,7 @@ impl Executor for ChannelExecutor {
     }
 }
 
-#[test]
-fn the_app_scheduler_fires_due_slots_of_loaded_definitions() {
-    let scratch = Scratch::new();
+fn demo_definition(scratch: &Scratch) -> PathBuf {
     let automations = scratch.0.join("definitions");
     fs::create_dir_all(automations.join("demo")).unwrap();
     fs::write(
@@ -922,6 +947,51 @@ fn the_app_scheduler_fires_due_slots_of_loaded_definitions() {
         "---\nschema: 1\nname: demo\ntarget:\n  workspace: Acme\n  repos: [api]\nagent: { id: claude }\ntrigger:\n  schedule: { cron: '*/15 * * * *', tz: UTC }\n---\nDo the work.",
     )
     .unwrap();
+    automations
+}
+
+struct TickedExecutor(Mutex<mpsc::Sender<()>>);
+
+impl Executor for TickedExecutor {
+    fn execute(&self, _: RunRequest, _: Option<Value>) {}
+
+    fn wake_waiting(&self) {
+        let _ = self.0.lock().unwrap().send(());
+    }
+}
+
+#[test]
+fn a_run_started_while_the_app_loads_the_definitions_is_not_interrupted() {
+    let scratch = Scratch::new();
+    let automations = demo_definition(&scratch);
+    let store = scratch.store();
+    let left_active = manual(&store, "demo", "manual:left", false);
+    thread::sleep(Duration::from_millis(5));
+    let loading = scratch.store();
+    let agents = AgentCatalog::new(move || {
+        manual(&loading, "demo", "manual:loading", false);
+        thread::sleep(Duration::from_millis(5));
+        missing_agents()
+    });
+    let app = app_with_agents(&scratch.0, &automations, agents);
+    let (sender, ticked) = mpsc::channel();
+    let executor = Arc::new(TickedExecutor(Mutex::new(sender)));
+    executor.execute(scheduler_request(), None);
+
+    start_scheduler(app.handle().clone(), executor).unwrap();
+
+    ticked.recv_timeout(Duration::from_secs(20)).unwrap();
+    let left_active = store.run("demo", &left_active).unwrap();
+    assert_eq!(left_active.failure_reason, Some(FailureReason::Interrupted));
+    let started = manual(&store, "demo", "manual:loading", false);
+    let started = store.run("demo", &started).unwrap();
+    assert_eq!(started.status, RunStatus::Starting);
+}
+
+#[test]
+fn the_app_scheduler_fires_due_slots_of_loaded_definitions() {
+    let scratch = Scratch::new();
+    let automations = demo_definition(&scratch);
     let app = app(&scratch.0, &automations);
     let store = scratch.store();
     let mut state = AutomationState {

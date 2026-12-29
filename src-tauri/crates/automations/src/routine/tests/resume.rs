@@ -41,12 +41,12 @@ impl Harness {
         let definition = DirectoryDefinitions(self.scratch.0.join("automations"))
             .current("demo")
             .unwrap();
+        thread::sleep(Duration::from_millis(5));
         let mut scheduler = Scheduler::new(
             self.scratch.store(),
             SystemClock,
             Arc::new(restarted.clone()),
         );
-        thread::sleep(Duration::from_millis(5));
         scheduler.recover_interrupted(&[Automation::of(&definition, &Default::default())]);
         wait_until(|| !restarted.owns(&request.run_id));
         restarted
