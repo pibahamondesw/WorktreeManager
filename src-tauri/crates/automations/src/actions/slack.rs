@@ -27,7 +27,6 @@ use super::events::EventRun;
 use super::fire::{fire_trigger, Fired, FiredRun};
 use super::*;
 use crate::definition::{SlackEventKind, SlackEventTrigger, SlackReactor, SlackThread};
-use crate::scheduler::pool_skip;
 use crate::store::SlackCursor;
 use crate::watchers::backoff_ms;
 use api::{Channel, Mention, Message, Reaction, SlackAccount, SlackError, SlackReader};
@@ -1047,30 +1046,7 @@ fn fire(
         payload: Some(payload),
         now,
     };
-    let thread = concurrency_key(event);
-    fire_trigger(store, executor, definition, fired, |automation, active| {
-        thread_capacity_skip(store, automation, active, &thread)
-    })
-}
-
-/// `concurrency.max_runs` counts the active runs for the same thread, as their payloads tell;
-/// the `active` pool counts every run.
-fn thread_capacity_skip(
-    store: &RunStore,
-    automation: &Automation,
-    active: &[RunState],
-    thread: &str,
-) -> Option<SkipReason> {
-    let same_thread = active
-        .iter()
-        .filter_map(|run| store.payload(&automation.name, &run.id).ok().flatten())
-        .filter(|payload| payload["concurrencyKey"] == thread)
-        .count() as u64;
-    if same_thread >= automation.max_runs {
-        Some(SkipReason::AlreadyRunning)
-    } else {
-        pool_skip(automation, active)
-    }
+    fire_trigger(store, executor, definition, fired)
 }
 
 /// `slack:<channel>:<ts>:message`, or `slack:<channel>:<ts>:reaction:<emoji>:<user>`.

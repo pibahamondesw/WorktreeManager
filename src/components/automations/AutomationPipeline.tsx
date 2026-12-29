@@ -8,6 +8,7 @@ import {
   PipelineStep,
   TargetRepo,
   isRunActive,
+  isRunQueued,
   isRunWorking,
   runResult,
   runStartedAt,
@@ -119,13 +120,14 @@ function PipelineRuns({ name, steps, initialRunId, repos, costLimit, onEdit }: P
     null;
   const item = run?.items.find((candidate) => candidate.id === itemId) ?? run?.items[0] ?? null;
   const live = run !== null && isRunActive(run);
-  const working = run !== null && isRunWorking(run);
+  const queued = run !== null && isRunQueued(run);
+  const changing = queued || (run !== null && isRunWorking(run));
 
   useEffect(() => {
-    if (!working) return;
+    if (!changing) return;
     const interval = window.setInterval(reload, LIVE_REFRESH_MS);
     return () => window.clearInterval(interval);
-  }, [working, reload]);
+  }, [changing, reload]);
 
   const progress = useMemo(() => stepProgress(steps, item), [steps, item]);
   const traversed = useMemo(() => (item ? traversedTransitions(steps, item) : null), [steps, item]);
@@ -164,7 +166,7 @@ function PipelineRuns({ name, steps, initialRunId, repos, costLimit, onEdit }: P
         {run && item && (
           <AutomationRunCost key={`cost-${run.id}`} name={name} run={run} limit={costLimit} />
         )}
-        {run && live && (
+        {run && (live || queued) && (
           <AutomationRunCancel key={run.id} name={name} runId={run.id} onCanceled={reload} />
         )}
         <div className="ml-auto flex gap-2">

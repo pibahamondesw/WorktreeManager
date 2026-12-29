@@ -32,6 +32,10 @@ pub enum RunEvent {
         reason: SkipReason,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         missed: Option<MissedSlots>,
+        /// An event waiting for a slot, which another `claimed` starts. Older versions read it as
+        /// skipped.
+        #[serde(default, skip_serializing_if = "is_false")]
+        queued: bool,
     },
     Started,
     Interrupted,
@@ -379,6 +383,8 @@ pub enum RunSource {
 #[serde(rename_all = "snake_case")]
 pub enum RunStatus {
     Skipped,
+    /// An event waiting for a slot; `skip_reason` tells which limit it waits on.
+    Queued,
     Starting,
     Running,
     Interrupted,
@@ -644,6 +650,10 @@ impl ItemStatus {
     }
 }
 
+fn is_false(flag: &bool) -> bool {
+    !flag
+}
+
 fn is_zero(count: &u32) -> bool {
     *count == 0
 }
@@ -785,7 +795,9 @@ impl RunState {
     fn apply(&mut self, LoggedEvent { at_ms, event }: LoggedEvent) {
         match event {
             RunEvent::Claimed { trigger, variables } => {
-                if self.trigger.is_none() {
+                if self.trigger.is_none() || self.status == RunStatus::Queued {
+                    self.status = RunStatus::Starting;
+                    self.skip_reason = None;
                     self.variables = variables;
                     self.trigger = Some(trigger);
                     self.claimed_at_ms = Some(at_ms);
@@ -798,7 +810,15 @@ impl RunState {
             ),
             RunEvent::Resumed => self.transition(&[RunStatus::Interrupted], RunStatus::Running),
             RunEvent::Reopened => self.reopen(at_ms),
-            RunEvent::Skipped { reason, missed } => {
+            RunEvent::Skipped {
+                reason,
+                queued: true,
+                ..
+            } => {
+                self.transition(&[RunStatus::Starting], RunStatus::Queued);
+                self.skip_reason = Some(reason);
+            }
+            RunEvent::Skipped { reason, missed, .. } => {
                 if self.end(at_ms, RunStatus::Skipped) {
                     self.skip_reason = Some(reason);
                     self.missed_slots = missed;

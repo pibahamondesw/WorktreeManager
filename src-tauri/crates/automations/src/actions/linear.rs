@@ -374,7 +374,7 @@ fn fire(
         payload: Some(payload),
         now,
     };
-    fire_trigger(store, executor, definition, fired, capacity_skip)
+    fire_trigger(store, executor, definition, fired)
 }
 
 /// `issue:<id>:<event>:<at>`, where `<at>` is the issue's `updatedAt` for that change: when it

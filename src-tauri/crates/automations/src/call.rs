@@ -38,7 +38,9 @@ pub fn outcome(called: &CalledRun, run: &RunState, history: &[LoggedEvent]) -> O
         ))),
         RunStatus::Canceled => Some(failure("call_canceled".into())),
         RunStatus::Completed => item_outcome(called, run, history),
-        RunStatus::Starting | RunStatus::Running | RunStatus::Interrupted => None,
+        RunStatus::Queued | RunStatus::Starting | RunStatus::Running | RunStatus::Interrupted => {
+            None
+        }
     }
 }
 

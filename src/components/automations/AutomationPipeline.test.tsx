@@ -765,6 +765,22 @@ it("says when a step taken over is still stopping", async () => {
   ).toBeInTheDocument();
 });
 
+it("offers to cancel an event queued for a slot", async () => {
+  const queued = run("1761800000004-dddddddd", {
+    status: "queued",
+    skip_reason: "capped",
+    outcome: null,
+    items: [],
+  });
+  vi.mocked(invoke).mockResolvedValue(page(queued));
+
+  render(<AutomationPipeline name="babysitter" steps={STEPS} />);
+
+  expect(await screen.findByText(/Queued: capped/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Cancel run" })).toBeInTheDocument();
+  expect(screen.queryByText("Live")).not.toBeInTheDocument();
+});
+
 it("cancels an active run once the owner confirms and shows why a cancel was refused", async () => {
   let current = run("1761800000003-cccccccc", {
     status: "running",
@@ -785,7 +801,7 @@ it("cancels an active run once the owner confirms and shows why a cancel was ref
   render(<AutomationPipeline name="babysitter" steps={STEPS} />);
 
   fireEvent.click(await screen.findByRole("button", { name: "Cancel run" }));
-  fireEvent.click(screen.getByRole("button", { name: "Keep running" }));
+  fireEvent.click(screen.getByRole("button", { name: "Keep run" }));
   expect(invoke).not.toHaveBeenCalledWith("automation_cancel", expect.anything());
 
   fireEvent.click(screen.getByRole("button", { name: "Cancel run" }));

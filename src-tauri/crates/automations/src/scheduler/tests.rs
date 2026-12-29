@@ -50,7 +50,7 @@ impl Clock for FakeClock {
 }
 
 #[derive(Default)]
-struct FakeExecutor(Mutex<Vec<RunRequest>>);
+struct FakeExecutor(Mutex<Vec<RunRequest>>, Mutex<Vec<String>>);
 
 impl FakeExecutor {
     fn taken(&self) -> Vec<RunRequest> {
@@ -61,6 +61,10 @@ impl FakeExecutor {
 impl Executor for FakeExecutor {
     fn execute(&self, request: RunRequest, _: Option<Value>) {
         self.0.lock().unwrap().push(request);
+    }
+
+    fn start_queued(&self, automation: &str) {
+        self.1.lock().unwrap().push(automation.into());
     }
 }
 
@@ -414,6 +418,45 @@ fn skips_slots_while_running_capped_or_paused() {
     );
 }
 
+fn queued_run(store: &RunStore, name: &str) -> String {
+    let id = manual(store, name, "first", false);
+    let queued = RunEvent::Skipped {
+        reason: SkipReason::Capped,
+        missed: None,
+        queued: true,
+    };
+    let writer = store.writer(name).unwrap();
+    writer.append(&id, &queued).unwrap();
+    id
+}
+
+#[test]
+fn ticks_start_queued_events_and_still_sweep_them_once_claimed() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let job = hourly("busy");
+    let clock = FakeClock::at(Timestamp::now());
+    let (mut scheduler, executor) = scheduler(&scratch, &clock);
+    let id = queued_run(&store, "busy");
+    scheduler.tick(std::slice::from_ref(&job));
+    assert_eq!(*executor.1.lock().unwrap(), ["busy"]);
+
+    let trigger = store.run("busy", &id).unwrap().trigger.unwrap();
+    let claimed = RunEvent::Claimed {
+        trigger,
+        variables: Default::default(),
+    };
+    let writer = store.writer("busy").unwrap();
+    writer.append(&id, &claimed).unwrap();
+    drop(writer);
+    clock.set(Timestamp::now() + SignedDuration::from_mins(6));
+    scheduler.tick(std::slice::from_ref(&job));
+
+    let run = store.run("busy", &id).unwrap();
+    assert_eq!(run.failure_reason, Some(FailureReason::StartTimeout));
+    assert_eq!(executor.1.lock().unwrap().len(), 1);
+}
+
 #[test]
 fn a_new_automation_never_fires_until_resumed() {
     let scratch = Scratch::new();
@@ -710,6 +753,20 @@ fn a_run_its_executor_is_still_starting_only_fails_at_its_deadline() {
     scheduler.tick(std::slice::from_ref(&job));
     let run = store.run("slow", &starting).unwrap();
     assert_eq!(run.failure_reason, Some(FailureReason::Deadline));
+}
+
+#[test]
+fn an_event_its_executor_cannot_start_stays_queued() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let id = queued_run(&store, "busy");
+    let clock = FakeClock::at(SystemClock.now() + SignedDuration::from_hours(3));
+    let mut scheduler = Scheduler::new(scratch.store(), clock, Arc::new(BusyExecutor));
+
+    scheduler.tick(&[hourly("busy")]);
+
+    let run = store.run("busy", &id).unwrap();
+    assert_eq!(run.status, RunStatus::Queued);
 }
 
 fn scheduler_request() -> RunRequest {

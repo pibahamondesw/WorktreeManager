@@ -26,7 +26,6 @@ use super::fire::{fire_trigger, Fired, FiredRun};
 use super::*;
 use crate::definition::{GithubEventKind, GithubEventTrigger, TargetRepo, GITHUB_OWNER};
 use crate::instants::{parse_rfc3339, rfc3339_millis};
-use crate::scheduler::pool_skip;
 use crate::store::{AutomationState, GithubCursor, MissedActivity};
 use crate::watchers::backoff_ms;
 pub(super) use api::github_slug;
@@ -784,30 +783,7 @@ fn fire(
         payload: Some(payload),
         now,
     };
-    fire_trigger(store, executor, definition, fired, |automation, active| {
-        pull_request_capacity_skip(store, automation, active, slug, change.pr.number)
-    })
-}
-
-/// `concurrency.max_runs` counts the active runs for the same pull request, as their payloads
-/// tell; the `active` pool counts every run.
-fn pull_request_capacity_skip(
-    store: &RunStore,
-    automation: &Automation,
-    active: &[RunState],
-    slug: &str,
-    number: u64,
-) -> Option<SkipReason> {
-    let same_pr = active
-        .iter()
-        .filter_map(|run| store.payload(&automation.name, &run.id).ok().flatten())
-        .filter(|payload| payload["repo"] == slug && payload["pr"]["number"] == number)
-        .count() as u64;
-    if same_pr >= automation.max_runs {
-        Some(SkipReason::AlreadyRunning)
-    } else {
-        pool_skip(automation, active)
-    }
+    fire_trigger(store, executor, definition, fired)
 }
 
 /// `pr:<n>:<action>:<head sha>` for opened and pushed pull requests, the review, comment or

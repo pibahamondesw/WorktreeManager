@@ -120,7 +120,7 @@ fn a_run_that_ended_or_a_cancel_not_from_the_owner_is_refused() {
     assert_eq!(
         harness.cancel(target(&completed, Some("demo"), Actor::Cli)),
         Err(format!(
-            "Run {completed} is completed; only a starting, running or interrupted run can be canceled"
+            "Run {completed} is completed; only a queued, starting, running or interrupted run can be canceled"
         ))
     );
     assert_eq!(

@@ -44,7 +44,7 @@ pub fn fire(
         payload,
         now,
     };
-    fire_trigger(store, executor, definition, fired, capacity_skip)
+    fire_trigger(store, executor, definition, fired)
 }
 
 /// A trigger firing with the untrusted data it carries.
@@ -55,28 +55,45 @@ pub(super) struct Fired {
 }
 
 /// Claims the run for the trigger key and launches it, unless the key already fired or the
-/// automation is archived. A paused automation records it skipped, as does `capacity` given its
-/// limits in force and the active runs.
+/// automation is archived. A paused automation records it skipped. Without a free slot, or behind
+/// others waiting for one, an event is queued; any other trigger is skipped.
 pub(super) fn fire_trigger(
     store: &RunStore,
     executor: &dyn Executor,
     definition: &AutomationDefinition,
     fired: Fired,
-    capacity: impl FnOnce(&Automation, &[RunState]) -> Option<SkipReason>,
 ) -> Result<FiredRun, String> {
     let name = &definition.name;
     let writer = store.writer(name)?;
     archive::ensure_unarchived(store, name)?;
     let active = active_runs(store, name)?;
-    let run_id = match writer.claim(fired.trigger)? {
+    let run_id = match writer.claim(fired.trigger.clone())? {
         Claim::Existing(run_id) => return existing(store, name, &run_id),
         Claim::Created(run_id) => run_id,
     };
     let state = store.state(name)?;
-    let skip = if state.enabled {
-        capacity(&Automation::of(definition, &state), &active)
-    } else {
-        Some(SkipReason::Paused)
+    let event = fired
+        .payload
+        .as_ref()
+        .filter(|_| state.enabled && fired.trigger.source == RunSource::Event);
+    if let Some(payload) = event {
+        let behind = queue::has_queued(store, name)?.then_some(SkipReason::Capped);
+        let skip = queue::event_skip(store, definition, &state, &active, &fired.trigger, payload)?;
+        if let Some(reason) = skip.or(behind) {
+            queue::enqueue(store, &writer, name, &run_id, reason, payload)?;
+            drop(writer);
+            queue::start_queued(store, executor, definition, fired.now)?;
+            let run = existing(store, name, &run_id)?;
+            return Ok(FiredRun {
+                deduped: false,
+                ..run
+            });
+        }
+    }
+    let skip = match event {
+        _ if !state.enabled => Some(SkipReason::Paused),
+        Some(_) => None,
+        None => capacity_skip(&Automation::of(definition, &state), &active),
     };
     let request = run_request(definition, run_id, false, fired.now);
     let run = launch(writer, executor, request, skip, fired.payload)?;

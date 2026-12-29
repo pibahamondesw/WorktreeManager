@@ -373,6 +373,7 @@ export interface PermissionRequest {
 
 type RunStatus =
   | "skipped"
+  | "queued"
   | "starting"
   | "running"
   | "interrupted"
@@ -665,6 +666,9 @@ const ACTIVE_RUN_STATUSES: RunStatus[] = ["starting", "running", "interrupted"];
 
 export const isRunActive = (run: AutomationRun) => ACTIVE_RUN_STATUSES.includes(run.status);
 
+/** An event waiting for a slot, which starts by itself once one frees. */
+export const isRunQueued = (run: AutomationRun) => run.status === "queued";
+
 /** A campaign's run ends when it dispatches its items, which go on. */
 export const isRunWorking = (run: AutomationRun) =>
   isRunActive(run) ||
@@ -674,7 +678,8 @@ export const isRunWorking = (run: AutomationRun) =>
 export function automationStatus({ entry, state, latestRun }: AutomationSummary): AutomationStatus {
   if (entry.archived) return "archived";
   if (entry.errors.length > 0) return "invalid";
-  if (latestRun && isRunActive(latestRun)) return "running";
+  const queued = !!latestRun && isRunQueued(latestRun) && !!state?.enabled;
+  if (queued || (latestRun && isRunActive(latestRun))) return "running";
   if (!state || !state.enabled) return "paused";
   return state.consecutive_failures > 0 ? "degraded" : "active";
 }
@@ -751,6 +756,8 @@ export function runResult(run: AutomationRun): string {
   switch (run.status) {
     case "skipped":
       return run.skip_reason ? `Skipped: ${humanize(run.skip_reason)}` : "Skipped";
+    case "queued":
+      return run.skip_reason ? `Queued: ${humanize(run.skip_reason)}` : "Queued";
     case "failed":
       return run.failure_reason ? `Failed: ${humanize(run.failure_reason)}` : "Failed";
     case "completed":

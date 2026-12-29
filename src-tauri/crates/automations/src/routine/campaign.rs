@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::super::actions::intervene::start_items_due_a_slot;
+use super::super::actions::queue::{has_queued, start_queued};
 use super::super::actions::{self, now, Refill};
 use super::super::definition::{
     AutomationDefinition, ItemSource, LinearOverrides, SelectorSettings, Target, TaskMode,
@@ -108,6 +109,7 @@ impl RoutineExecutor {
             let skipped = RunEvent::Skipped {
                 reason,
                 missed: None,
+                queued: false,
             };
             self.store.writer(name)?.append(&request.run_id, &skipped)?;
             (self.runs_changed)(name);
@@ -180,6 +182,7 @@ impl RoutineExecutor {
             return;
         };
         let refilled = start_items_due_a_slot(&self.store, self, &definition, now())
+            .and_then(|()| start_queued(&self.store, self, &definition, now()))
             .and_then(|()| actions::refill(&self.store, self, &definition, now()));
         match refilled {
             Ok(Refill::Busy) => {
@@ -190,6 +193,20 @@ impl RoutineExecutor {
             }
             Ok(_) => {}
             Err(error) => log::warn!("Automation {automation} did not refill: {error}"),
+        }
+    }
+
+    /// Starts the queued events that fit in the free slots, unless the app quits.
+    pub(super) fn start_queued(&self, automation: &str) {
+        if self.halted() || !has_queued(&self.store, automation).unwrap_or_default() {
+            return;
+        }
+        let started = self
+            .definitions
+            .current(automation)
+            .map(|definition| start_queued(&self.store, self, &definition, now()));
+        if let Some(Err(error)) = started {
+            log::warn!("Automation {automation} did not start its queued events: {error}");
         }
     }
 

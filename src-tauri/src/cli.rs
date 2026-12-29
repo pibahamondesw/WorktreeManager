@@ -207,7 +207,7 @@ automation inbox [--archived]        The Inbox entries, newest first, each with 
                                      not be read.
 automation inbox-read <key>          Also inbox-unread, inbox-archive, inbox-unarchive.
 automation inbox-read-all            Marks every entry not archived as read.
-automation cancel <run_id>           Stops a starting, running or interrupted run:
+automation cancel <run_id>           Stops a queued, starting, running or interrupted run:
                                      open items end canceled, agent turns in
                                      progress stop and runs it called are canceled.
                                      Tasks, PRs and issues stay; never counts

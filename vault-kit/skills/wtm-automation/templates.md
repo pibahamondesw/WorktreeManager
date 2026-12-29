@@ -15,7 +15,7 @@ To plug in the user's own skills, set `skill:` on the agent step that does the w
 - **Step prompts are not templated.** Only `{steps.<id>.result…}` is filled in; the item, its data and the trigger payload reach the agent as context blocks, so the body refers to them by name ("the files in the item data").
 - **Only agents see the trigger payload.** Commands and templated fields do not. To use a payload value in a command, a branch or an effect, an agent step returns it with a `result` schema and later steps read `{steps.<id>.result.<key>}`.
 - **Fixed tasks.** An `existing_task` id ties the automation to one task forever. Work in the event's task (`task: existing` with an app event), a new one (`per-run`, `per-item`) or the one `wtm.task_create` resolves from a step's output.
-- **Lost firings.** A firing over `concurrency.max_runs` is skipped with `already_running`, and one over `pools.active` (default `1`) with `capped`; neither reaches the Inbox nor fires again. Event runs count `max_runs` per PR or per task, so raise `pools.active` to the events that may overlap.
+- **Firings without a slot.** Over `concurrency.max_runs` or `pools.active` (default `1`), events queue and start one after another as slots free, while schedule, manual and CLI firings are skipped with `already_running` or `capped` and never fire again. Event runs count `max_runs` per PR or per task, so raise `pools.active` to the events worth attending at once.
 - **Races between automations.** Two automations that touch the same files or the same checks need a shared lease pool (`pools.toml` and `uses` on the step); inside one campaign `exclusive_on` keeps items apart.
 - **Agents that publish.** Every granted verb also reaches the non-read-only agent steps as a tool rule, so an agent granted `push` could push itself. Agents commit; `publish` steps push and open PRs, idempotent and staged in Test runs. Deny the publishing commands on the steps that should not use them (`permission: { deny: [...] }`).
 - **Untested events.** Linear, GitHub, CircleCI and Slack event cursors start at enabling: activity before it never fires. Test event templates with a sample payload (`wtm automation run <name> --test --payload @payload.json`).
@@ -27,7 +27,7 @@ A read-only review in the Inbox within a minute of someone requesting the owner'
 
 **Adapt:** `target.workspace` and `target.repos` (the repositories whose PRs it listens to); `where.reviewer` (`me`, or a team as `org/team`); the agent and the review criteria in the body.
 
-**Traps:** with `manual: true` a Run now would have no PR to review. `pools.active` lets reviews of several PRs run at once instead of losing the later requests. `readonly` needs `fresh_session: true`. Posting the review on GitHub needs a later `github.pr_comment` step with the `pr_comment` verb; keep it in the Inbox until the user trusts the findings.
+**Traps:** with `manual: true` a Run now would have no PR to review. `pools.active` lets reviews of several PRs run at once instead of one after another. `readonly` needs `fresh_session: true`. Posting the review on GitHub needs a later `github.pr_comment` step with the `pr_comment` verb; keep it in the Inbox until the user trusts the findings.
 
 ```markdown
 ---

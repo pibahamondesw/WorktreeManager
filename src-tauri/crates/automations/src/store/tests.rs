@@ -143,6 +143,7 @@ fn ignores_transitions_out_of_order_or_after_a_terminal_status() {
                 RunEvent::Skipped {
                     reason: SkipReason::Deduped,
                     missed: None,
+                    queued: false,
                 },
             ),
             at(8, RunEvent::Canceled),
@@ -164,6 +165,7 @@ fn records_skips_and_cancellations() {
             RunEvent::Skipped {
                 reason: SkipReason::Paused,
                 missed: None,
+                queued: false,
             },
         )],
     );

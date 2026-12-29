@@ -725,7 +725,7 @@ fn app_events_fire_matching_automations_once_per_trigger_key() {
 fn task_and_pr_events_never_fire_the_automation_that_created_the_task() {
     let harness = Harness::enabled(&on_events(
         "    - { source: app, type: task.created }\n    - { source: app, type: pr.merged }\n    - { source: app, type: agent.waiting }\n",
-        "concurrency: { max_runs: 9 }\n",
+        "concurrency: { max_runs: 9 }\npools: { active: 9 }\n",
     ));
 
     assert_eq!(
@@ -748,7 +748,7 @@ fn task_and_pr_events_never_fire_the_automation_that_created_the_task() {
 }
 
 #[test]
-fn runs_for_one_task_serialize_and_paused_automations_skip_events() {
+fn runs_for_one_task_serialize_and_only_paused_automations_skip_events() {
     let events = "    - { source: app, type: agent.done }\n";
     let harness = Harness::enabled(&on_events(events, "pools: { active: 5 }\n"));
     assert_eq!(
@@ -759,7 +759,7 @@ fn runs_for_one_task_serialize_and_paused_automations_skip_events() {
         harness.fired(agent_done("t1", "claude", 2)),
         vec![(
             "demo".into(),
-            RunStatus::Skipped,
+            RunStatus::Queued,
             Some(SkipReason::AlreadyRunning),
             false
         )]
@@ -843,6 +843,7 @@ fn an_automation_that_cannot_fire_does_not_stop_the_others() {
 mod archive;
 mod cancel;
 mod intervene;
+mod queue;
 
 const CAMPAIGN: &str = "target: { workspace: Acme, repos: [api], task: per-item }\nagent: { id: claude }\nselector: { run: [/bin/true] }\npools: { active: 2 }\ntrigger: { manual: false, cli: true }\n";
 

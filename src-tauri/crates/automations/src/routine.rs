@@ -309,6 +309,10 @@ impl Executor for RoutineExecutor {
     fn inbox_changed(&self, automation: &str) {
         (self.runs_changed)(automation);
     }
+
+    fn start_queued(&self, automation: &str) {
+        RoutineExecutor::start_queued(self, automation);
+    }
 }
 
 fn did_not_resume(request: &RunRequest, error: &str) {
@@ -504,6 +508,7 @@ impl RoutineExecutor {
         }
         self.finish(drive.request, ending)?;
         let request = drive.request;
+        self.start_queued(&request.automation);
         if drive.definition.trigger.capacity {
             self.refill_routine(request);
         }

@@ -178,6 +178,7 @@ pub fn select(
             let skipped = RunEvent::Skipped {
                 reason,
                 missed: None,
+                queued: false,
             };
             let writer = pass.store.writer(pass.automation)?;
             writer.append(pass.run_id, &skipped)?;
