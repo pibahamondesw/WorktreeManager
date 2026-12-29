@@ -1,6 +1,9 @@
 use super::*;
 use crate::actions::cancel::{cancel_run, OWNER_CANCELED};
-use crate::actions::intervene::{self, retry_definition, ItemControl, ItemRef, RetryDefinition};
+use crate::actions::intervene::{
+    self, hand_back_definition, retry_definition, ItemControl, ItemRef, RetryDefinition,
+};
+use crate::scheduler::recorded_request;
 use crate::store::events::{ItemStatus, StepAttemptState};
 use crate::store::{Actor, Decision};
 
@@ -46,10 +49,15 @@ impl Harness {
         run_id: &str,
         note: Option<&str>,
     ) -> Result<ItemControl, String> {
+        let store = self.scratch.store();
+        let definitions = DirectoryDefinitions(self.scratch.0.join("automations"));
+        let current = definitions.current("demo");
+        let kept = |text: &str| definitions.kept("demo", text);
+        let definition = hand_back_definition(&store, current, "demo", run_id, kept)?;
         intervene::hand_back(
-            &self.scratch.store(),
+            &store,
             &self.executor,
-            &self.definition(),
+            &definition,
             only_item(run_id),
             note.map(String::from),
             Actor::User,
@@ -310,29 +318,133 @@ steps:
     assert_eq!(git(&remote.0, &["rev-parse", "wtm/demo/branch"]), pushed);
 }
 
-#[test]
-fn handing_back_needs_the_definition_the_run_drives_its_items_with() {
+const BLOCKING_THEN_REVIEW: &str = "steps:
+  - id: fix
+    on_fail: block
+    agent: { fresh_session: true, prompt: Fix it }
+  - id: review
+    agent: { prompt: Review it }
+";
+
+/// A routine taken over at `fix`, whose definition then changed what both of its steps ask.
+fn taken_over_then_redefined() -> (Harness, RunState) {
     let harness = Harness::routine(
-        "steps:\n  - id: main\n    on_fail: block\n    agent: {}\n",
+        BLOCKING_THEN_REVIEW,
         FakeSessions::ending([TurnEnd::TimedOut]),
     );
     let run = harness.run();
     harness.take_over(&run.id, Duration::ZERO).unwrap();
-    harness.redefine("steps:\n  - id: main\n    on_fail: fail\n    agent: {}\n");
+    harness.redefine(&BLOCKING_THEN_REVIEW.replace(" it }", " it on the new definition }"));
+    (harness, run)
+}
+
+#[test]
+fn an_item_handed_back_after_its_definition_changed_goes_on_with_the_one_its_run_kept() {
+    let (harness, run) = taken_over_then_redefined();
+
+    harness.hand_back(&run.id, Some("Use rebase")).unwrap();
+    let run = harness.settled(&run.id);
+
+    assert_eq!(run.outcome, Some(RunOutcome::Reported));
+    assert_eq!(run.retried_hash, None);
+    let prompts = harness.prompts();
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[1].contains("Use rebase"));
+    assert!(prompts[2].contains("Review it"));
+    assert!(!prompts.concat().contains("on the new definition"));
+}
+
+#[test]
+fn a_handed_back_item_adopts_the_current_definition_at_its_next_wait_and_keeps_it() {
+    let steps = BLOCKING_THEN_REVIEW.replace(
+        "  - id: review",
+        "  - id: go\n    wait: { signal: deploy }\n  - id: review",
+    );
+    let harness = Harness::routine(&steps, FakeSessions::ending([TurnEnd::TimedOut]));
+    let run = harness.run();
+    harness.take_over(&run.id, Duration::ZERO).unwrap();
+    harness.redefine(&steps.replace(" it }", " it on the new definition }"));
+    harness.hand_back(&run.id, None).unwrap();
+    assert_eq!(
+        harness.settled(&run.id).items[0].status,
+        ItemStatus::Waiting
+    );
+
+    harness.executor.wake_ready();
+    let adopted = harness.settled(&run.id);
+
+    assert_eq!(adopted.adopted_hash, Some(harness.hash()));
+    let store = harness.scratch.store();
+    let kept = store.kept_definition("demo", &harness.hash()).unwrap();
+    assert!(kept.unwrap().contains("Review it on the new definition"));
+}
+
+#[test]
+fn a_taken_over_item_retried_on_the_current_definition_goes_on_in_its_conversation() {
+    let (harness, run) = taken_over_then_redefined();
+
+    harness.retry(&run.id, RetryDefinition::Current).unwrap();
+    let run = harness.settled(&run.id);
+
+    assert_eq!(run.outcome, Some(RunOutcome::Reported));
+    assert_eq!(run.items[0].cost_resets, 1);
+    let prompts = harness.prompts();
+    assert!(prompts[1].contains("Fix it on the new definition"));
+    assert!(prompts[2].contains("Review it on the new definition"));
+    let started = harness.sessions.started.lock().unwrap();
+    assert_eq!(started[1].resume.as_deref(), Some("c-s1"));
+}
+
+#[test]
+fn without_the_kept_definition_a_hand_back_points_to_the_retry_that_works() {
+    let (harness, run) = taken_over_then_redefined();
+    let kept = harness.scratch.0.join("data/automations/demo/definitions");
+    fs::remove_dir_all(kept).unwrap();
 
     assert_eq!(
         harness.hand_back(&run.id, None).unwrap_err(),
         format!(
-            "demo changed since run {} started; retry item routine on the current definition instead",
+            "demo changed and the definition run {} goes on with was not kept; retry the item on \
+             the current definition instead",
             run.id
         )
     );
+    harness.retry(&run.id, RetryDefinition::Current).unwrap();
+    let run = harness.settled(&run.id);
+
+    assert_eq!(run.outcome, Some(RunOutcome::Reported));
+}
+
+#[test]
+fn a_handed_back_item_whose_kept_definition_is_gone_on_resuming_fails_open_to_retry() {
+    let (harness, run) = taken_over_then_redefined();
+    let store = harness.scratch.store();
+    let handed_back = RunEvent::ItemHandedBack {
+        item: ROUTINE_ITEM.into(),
+        note: None,
+        by: Actor::User,
+        awaiting_slot: false,
+    };
+    let writer = store.writer("demo").unwrap();
+    writer.append(&run.id, &RunEvent::Reopened).unwrap();
+    writer.append(&run.id, &handed_back).unwrap();
+    drop(writer);
+    fs::remove_dir_all(harness.scratch.0.join("data/automations/demo/definitions")).unwrap();
+    let request = recorded_request("demo", &store.run("demo", &run.id).unwrap()).unwrap();
+
+    harness
+        .executor
+        .resume_run(&request, &[ROUTINE_ITEM.to_string()])
+        .unwrap();
+
+    let failed = store.run("demo", &run.id).unwrap();
     assert_eq!(
-        harness
-            .retry(&run.id, RetryDefinition::Current)
-            .unwrap_err(),
-        "Item routine is paused; only a failed or blocked item can be retried"
+        failed.failure_reason,
+        Some(FailureReason::DefinitionChanged)
     );
+    assert_eq!(failed.items[0].status, ItemStatus::Failed);
+    harness.retry(&run.id, RetryDefinition::Current).unwrap();
+    assert_eq!(harness.settled(&run.id).outcome, Some(RunOutcome::Reported));
 }
 
 #[test]

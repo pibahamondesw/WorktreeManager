@@ -365,7 +365,7 @@ fn a_routine_run_with_a_task_that_never_had_it_leaves_nothing_open_to_retry() {
 
     assert!(refused
         .unwrap_err()
-        .contains("only a failed or blocked item"));
+        .contains("only a failed, blocked or taken-over item"));
 }
 
 fn counted(status: ItemStatus, cause: Option<&str>, counter: Option<&str>) -> RunEvent {
@@ -920,6 +920,103 @@ fn a_campaign_item_handed_back_with_a_free_slot_or_in_a_test_run_goes_on_at_once
         .unwrap();
     assert_eq!(handed.cause, None);
     assert_eq!(harness.driven_again()[0].1, ["t"]);
+}
+
+#[test]
+fn a_campaign_item_handed_back_goes_on_with_its_run_definition_though_the_file_changed_or_broke() {
+    let harness = Harness::new(&format!("{CAMPAIGN}{STEPS}"));
+    let original = harness.campaign();
+    let text = definition::source_text(&original).unwrap();
+    let store = harness.scratch.store();
+    store
+        .keep_definition("demo", &original.hash, &text)
+        .unwrap();
+    let run_id = campaign_full(&harness);
+    harness.append(&run_id, &taken_over("c"));
+    harness.scratch.define("demo", "schema: 2\n");
+
+    let handed = harness
+        .hand_back(request(&run_id, Some("c"), Actor::User), None)
+        .unwrap();
+    assert_eq!(handed.cause.as_deref(), Some(AWAITING_SLOT));
+
+    harness
+        .scratch
+        .define("demo", &format!("{CAMPAIGN}\n{STEPS}"));
+    assert_ne!(harness.hash(), original.hash);
+    harness.append(&run_id, &moved("a", ItemStatus::Completed, Some("check")));
+    harness.start_items_due_a_slot();
+
+    let (driven, items) = harness.driven_again().remove(0);
+    assert_eq!(items, ["c"]);
+    assert_eq!(driven.definition_hash, original.hash);
+    let run = store.run("demo", &run_id).unwrap();
+    assert!(run.goes_on_with_kept_definition());
+}
+
+#[test]
+fn a_taken_over_item_is_not_handed_back_to_a_definition_without_its_step() {
+    let harness = Harness::new(&format!("{CAMPAIGN}{STEPS}"));
+    let run_id = campaign_full(&harness);
+    harness.append(&run_id, &moved("a", ItemStatus::Completed, Some("check")));
+    harness.append(&run_id, &moved("b", ItemStatus::Failed, Some("check")));
+    harness.append(&run_id, &taken_over("c"));
+    let renamed = STEPS.replace("id: fix", "id: repair");
+    harness
+        .scratch
+        .define("demo", &format!("{CAMPAIGN}{renamed}"));
+    harness
+        .retry(
+            request(&run_id, Some("b"), Actor::User),
+            RetryDefinition::Current,
+        )
+        .unwrap();
+
+    assert_eq!(
+        harness.hand_back(request(&run_id, Some("c"), Actor::User), None),
+        Err(
+            "The definition its run goes on with has no step fix; retry item c from another step \
+             with `wtm automation retry --from <step>` instead"
+                .into()
+        )
+    );
+    let retried = harness.retry_from(
+        request(&run_id, Some("c"), Actor::User),
+        RetryDefinition::Current,
+        Some("repair"),
+    );
+    assert_eq!(retried.unwrap().step.as_deref(), Some("repair"));
+}
+
+#[test]
+fn a_taken_over_item_whose_run_has_others_going_on_is_pointed_to_its_hand_back() {
+    let harness = Harness::new(&format!("{CAMPAIGN}{STEPS}"));
+    let run_id = campaign_full(&harness);
+    harness.append(&run_id, &taken_over("c"));
+    harness
+        .scratch
+        .define("demo", &format!("{CAMPAIGN}\n{STEPS}"));
+
+    assert_eq!(
+        harness.retry(
+            request(&run_id, Some("c"), Actor::User),
+            RetryDefinition::Current
+        ),
+        Err(format!(
+            "Other items of run {run_id} are still going on its definition; hand item c back instead"
+        ))
+    );
+}
+
+#[test]
+fn a_hand_back_needs_a_run_that_recorded_its_definition() {
+    let harness = Harness::new(&format!("{TARGET}{STEPS}"));
+    let run_id = harness.recorded(None, &routine_with(vec![taken_over("routine")]));
+
+    assert_eq!(
+        harness.hand_back(request(&run_id, None, Actor::User), None),
+        Err(format!("Run {run_id} did not record its definition"))
+    );
 }
 
 #[test]

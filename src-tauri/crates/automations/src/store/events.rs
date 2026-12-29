@@ -604,6 +604,8 @@ pub struct ItemState {
     /// The item a step of a routine defined, which its later steps work on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub defined: Option<DefinedItem>,
+    #[serde(skip)]
+    pub handed_back: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -712,6 +714,10 @@ impl ItemState {
         self.agent_wait().is_some()
     }
 
+    pub fn goes_on_handed_back(&self) -> bool {
+        self.handed_back && matches!(self.status, ItemStatus::Queued | ItemStatus::Active)
+    }
+
     fn agent_wait(&self) -> Option<&StepAttemptState> {
         let on_a_step = matches!(self.status, ItemStatus::Active | ItemStatus::Waiting);
         let latest = self.steps.last().filter(|_| on_a_step)?;
@@ -772,6 +778,15 @@ pub fn reduce(id: &str, events: impl IntoIterator<Item = LoggedEvent>) -> RunSta
 impl RunState {
     pub fn waits_for_agent(&self) -> bool {
         self.items.iter().any(ItemState::waits_for_agent)
+    }
+
+    /// Whether its items go on with the text it kept of the definition it pins once the file
+    /// changes: a retry chose it, or an item waits for an agent out of service or goes on handed
+    /// back.
+    pub fn goes_on_with_kept_definition(&self) -> bool {
+        self.retried_hash.is_some()
+            || self.waits_for_agent()
+            || self.items.iter().any(ItemState::goes_on_handed_back)
     }
 
     /// Time its items spent waiting for an agent out of service, which its deadline leaves out.
@@ -1052,6 +1067,7 @@ impl RunState {
                 ..
             } => {
                 if let Some(item) = self.open_item(&item) {
+                    item.handed_back = true;
                     item.status = ItemStatus::Queued;
                     item.cause = awaiting_slot.then(|| AWAITING_SLOT.to_string());
                 }
@@ -1161,6 +1177,7 @@ impl RunState {
             task_id: None,
             cost_resets: 0,
             defined: None,
+            handed_back: false,
         });
     }
 

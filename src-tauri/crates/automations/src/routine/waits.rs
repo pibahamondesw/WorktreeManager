@@ -148,7 +148,7 @@ impl RoutineExecutor {
             drop(adoption);
             return self.redrive(request, items, false);
         }
-        if run.waits_for_agent() {
+        if run.waits_for_agent() || handed_back(run, items) {
             drop(adoption);
             return self.fail_without_definition(request, run, items);
         }
@@ -176,6 +176,7 @@ impl RoutineExecutor {
         }
         let adopting = adoptable.filter(|_| !adopted.is_empty());
         if let Some(definition) = &adopting {
+            self.keep(definition);
             let event = RunEvent::DefinitionAdopted {
                 definition_hash: definition.hash.clone(),
                 items: adopted.clone(),
@@ -202,8 +203,8 @@ impl RoutineExecutor {
         self.redrive(&request, &driven, false)
     }
 
-    /// An item that waited for an agent goes on with the definition its run kept; without that
-    /// text it fails, for a retry to choose another.
+    /// An item that waited for an agent or was handed back goes on with the definition its run
+    /// kept; without that text it fails, for a retry to choose another.
     fn fail_without_definition(
         &self,
         request: &RunRequest,
@@ -212,7 +213,10 @@ impl RoutineExecutor {
     ) -> Result<(), String> {
         self.park_again(request, run, items);
         let writer = self.store.writer(&request.automation)?;
-        let held = run.items.iter().filter(|item| item.waits_for_agent());
+        let held = run
+            .items
+            .iter()
+            .filter(|item| item.waits_for_agent() || item.goes_on_handed_back());
         for item in held.filter(|item| items.contains(&item.id)) {
             self.unpark(request, &item.id);
             fail_item(&writer, run, item, DEFINITION_CHANGED_CAUSE)?;
@@ -391,6 +395,12 @@ fn waiting(run: &RunState) -> impl Iterator<Item = &ItemState> {
     run.items
         .iter()
         .filter(|item| item.status == ItemStatus::Waiting)
+}
+
+fn handed_back(run: &RunState, items: &[String]) -> bool {
+    run.items
+        .iter()
+        .any(|item| items.contains(&item.id) && item.goes_on_handed_back())
 }
 
 /// An item driven, or about to be, on the definition its run pinned.

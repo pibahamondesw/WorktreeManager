@@ -707,6 +707,7 @@ it("takes over an item's agent step, opens its conversation and hands it back wi
     agent: "claude",
     conversationId: "c1",
   });
+  expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
   fireEvent.change(screen.getByRole("textbox", { name: "Note for the next step" }), {
     target: { value: " Keep it small " },
   });

@@ -519,7 +519,8 @@ impl RoutineExecutor {
         Ok(())
     }
 
-    /// Keeps the definition's text, so a retry can go back to it once the file changes.
+    /// Keeps the definition's text, so a retry or a hand back can go on with it once the file
+    /// changes.
     fn keep(&self, definition: &AutomationDefinition) {
         let kept = super::definition::source_text(definition)
             .ok_or_else(|| "the file changed".to_string())
@@ -537,7 +538,7 @@ impl RoutineExecutor {
 
     /// The definition the run drives its items with: the file when it still has the hash the run
     /// pins, which a request for it from before it adopted another may not, else the text kept for
-    /// a run an item of which was retried or waits for an agent out of service.
+    /// a run that goes on with it.
     fn pinned(&self, request: &RunRequest, run: &RunState) -> Option<AutomationDefinition> {
         let name = &request.automation;
         let hash = run.pinned_hash().unwrap_or(&request.definition_hash);
@@ -545,7 +546,7 @@ impl RoutineExecutor {
         if let Some(definition) = current.filter(|definition| definition.hash == hash) {
             return Some(definition);
         }
-        if run.retried_hash.is_none() && !run.waits_for_agent() {
+        if !run.goes_on_with_kept_definition() {
             return None;
         }
         let text = self.store.kept_definition(name, hash).ok()??;

@@ -192,14 +192,17 @@ automation take-over <run_id> [--item <id>]
                                      step (human_takeover) so you continue its
                                      conversation in the task's chat.
 automation hand-back <run_id> [--item <id>] [--note <text>]
-                                     Goes on from the step taken over; the next
-                                     agent step reads the note.
+                                     Goes on from the step taken over, on the
+                                     definition its run goes on with even if the
+                                     file changed; the next agent step reads the
+                                     note.
 automation retry <run_id> [--item <id>] [--definition <current|original>] [--from <step>]
-                                     Runs a failed or blocked item again from the
-                                     step it stopped at (or --from another step),
-                                     on the current definition (default) or the one
-                                     its run started with. An item blocked by an
-                                     exhausted budget gets a fresh count of it.
+                                     Runs a failed, blocked or taken-over item
+                                     again from the step it stopped at (or --from
+                                     another step), on the current definition
+                                     (default) or the one its run started with. An
+                                     item blocked by an exhausted budget gets a
+                                     fresh count of it.
                                      Publish effects already done are not repeated.
 automation inbox [--archived]        The Inbox entries, newest first, each with its key;
                                      --archived lists the archived ones instead.

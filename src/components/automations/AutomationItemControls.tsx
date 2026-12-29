@@ -83,7 +83,7 @@ export function AutomationItemControls({
       {takenOver && (
         <p className="flex items-center gap-2 text-text-secondary">
           <Badge variant="warning">Taken over</Badge>
-          <span>The engine sends no prompts until you hand it back.</span>
+          <span>The engine sends no prompts until you hand it back or retry it.</span>
         </p>
       )}
       <div className="flex flex-wrap items-center gap-2">
@@ -108,7 +108,7 @@ export function AutomationItemControls({
               disabled={busy !== null}
               onChange={(event) => setNote(event.target.value)}
               onKeyDown={(event) => event.key === "Enter" && void handBack()}
-              className="min-w-0 flex-1 rounded-md border border-border bg-bg-tertiary px-2 py-1 text-text-primary outline-none focus:border-accent"
+              className="min-w-40 flex-1 rounded-md border border-border bg-bg-tertiary px-2 py-1 text-text-primary outline-none focus:border-accent"
             />
             <Button
               variant="secondary"
@@ -123,7 +123,7 @@ export function AutomationItemControls({
           </>
         )}
         {actions.includes("retry") && (
-          <>
+          <div className="flex items-center gap-2">
             <select
               aria-label="Definition to retry with"
               value={definition}
@@ -144,7 +144,7 @@ export function AutomationItemControls({
             >
               Retry
             </Button>
-          </>
+          </div>
         )}
       </div>
       {error && <p className="text-danger break-words select-text">{error}</p>}

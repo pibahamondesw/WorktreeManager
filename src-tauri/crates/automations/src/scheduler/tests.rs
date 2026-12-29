@@ -1082,6 +1082,54 @@ fn items_the_app_quit_while_driving_resume_and_the_rest_end_interrupted() {
 }
 
 #[test]
+fn a_handed_back_item_the_app_quit_while_driving_resumes_even_if_its_definition_changed() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let campaign = quit_run(&store, "campaign", "hash", &[("quit", 0)], false);
+    let writer = store.writer("quit").unwrap();
+    let moved = |status, cause: Option<&str>| RunEvent::ItemStatus {
+        item: "quit".into(),
+        status,
+        phase: Some("fix".into()),
+        stage: None,
+        cause: cause.map(String::from),
+        counter: None,
+    };
+    let handed_back = RunEvent::ItemHandedBack {
+        item: "quit".into(),
+        note: None,
+        by: Actor::User,
+        awaiting_slot: false,
+    };
+    let quit = RunEvent::ItemInterrupted {
+        item: "quit".into(),
+    };
+    for event in [
+        moved(ItemStatus::Paused, Some("human_takeover")),
+        handed_back,
+        moved(ItemStatus::Active, None),
+        quit,
+    ] {
+        writer.append(&campaign, &event).unwrap();
+    }
+    drop(writer);
+    let executor = Arc::new(ResumingExecutor::default());
+    let clock = FakeClock::at(SystemClock.now() + SignedDuration::from_secs(1));
+    let mut scheduler = Scheduler::new(scratch.store(), clock, executor.clone());
+    let edited = Automation {
+        definition_hash: "edited".into(),
+        ..hourly("quit")
+    };
+
+    scheduler.recover_interrupted(&[edited]);
+
+    assert_eq!(
+        *executor.0.lock().unwrap(),
+        [(campaign, vec!["quit".to_string()])]
+    );
+}
+
+#[test]
 fn an_executor_that_cannot_resume_ends_the_quit_items_as_interrupted() {
     let scratch = Scratch::new();
     let store = scratch.store();
