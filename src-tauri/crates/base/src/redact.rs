@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
-const REPLACEMENTS: [(&str, &str); 6] = [
+const REPLACEMENTS: [(&str, &str); 7] = [
     (
         r"\b(?:gh[oprsu]_|github_pat_|xox[a-z]-|xapp-|lin_api_|lin_oauth_|CCIPAT_|sk-ant-|eyJ[\w-]+\.)[\w.-]+",
         "<redacted>",
@@ -22,7 +22,11 @@ const REPLACEMENTS: [(&str, &str); 6] = [
         r#"(?i)((?:token|secret|password|api_?key)=["']?)[^&\s"']+"#,
         "${1}<redacted>",
     ),
-    (r"(?i)(\bhttps?://)[^/\s@?#]+@", "${1}<redacted>@"),
+    (r"(?i)(\bhttps?://)[^/\s?#]+@", "${1}<redacted>@"),
+    (
+        r"(?i)(\b[a-z][a-z0-9+.-]*://)[^/\s?#:<]*:[^/\s?#]+@",
+        "${1}<redacted>@",
+    ),
 ];
 
 fn replacements() -> &'static [(Regex, &'static str)] {
@@ -78,6 +82,14 @@ mod tests {
                 "clone https://user:pw@github.com/o/r",
                 "clone https://<redacted>@github.com/o/r",
             ),
+            (
+                "clone https://user:p@ss@github.com/o/r",
+                "clone https://<redacted>@github.com/o/r",
+            ),
+            (
+                "clone ssh://user:pw@git.example.com/o/r",
+                "clone ssh://<redacted>@git.example.com/o/r",
+            ),
         ] {
             assert_eq!(redact(text), expected);
         }
@@ -90,6 +102,8 @@ mod tests {
             "commit 0123456789abcdef0123456789abcdef01234567",
             "Post \"https://api.github.com/graphql\": connection refused",
             "git@github.com:org/repo.git",
+            "ssh://git@github.com:22/org/repo.git",
+            "https://registry.example.com:8080/@scope/package",
             "the bearer of news",
         ] {
             assert_eq!(redact(text), text);
