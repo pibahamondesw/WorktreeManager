@@ -71,7 +71,7 @@ fn call(environments: &ProfileEnvironments, launch: &LoginShell) -> Result<Strin
     run_gh_launch_in(environments, launch, |command| {
         let output = command
             .output()
-            .map_err(|error| GithubError::from_spawn(&error))?;
+            .map_err(|error| GithubError::from_run(&error))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(GithubError::from_exit(output.status.code(), &stderr));
