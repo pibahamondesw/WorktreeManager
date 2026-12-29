@@ -506,6 +506,19 @@ impl AutomationWriter {
     /// run that already holds either key. Test runs are never deduplicated. The run keeps the
     /// variables changed by now, whatever is set later.
     pub fn claim(&self, trigger: RunTrigger) -> Result<Claim, String> {
+        self.claim_with(trigger, None)
+    }
+
+    /// Claims a run that counts toward `concurrency.max_runs` under `key`.
+    pub fn claim_keyed(&self, trigger: RunTrigger, key: String) -> Result<Claim, String> {
+        self.claim_with(trigger, Some(key))
+    }
+
+    fn claim_with(
+        &self,
+        trigger: RunTrigger,
+        concurrency_key: Option<String>,
+    ) -> Result<Claim, String> {
         let keys = if trigger.test {
             Vec::new()
         } else {
@@ -527,6 +540,7 @@ impl AutomationWriter {
         let claimed = RunEvent::Claimed {
             trigger,
             variables: self.state()?.changed_variables(),
+            concurrency_key,
         };
         let line = line(&logged(&claimed))?;
         write_atomically(&self.events_path(&id), line.as_bytes()).map_err(|e| e.to_string())?;

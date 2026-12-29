@@ -192,7 +192,7 @@ fn minimal_routine_fills_every_default() {
     assert_eq!(definition.description, None);
     assert!(definition.trigger.manual);
     assert!(definition.trigger.schedule.is_none());
-    assert_eq!(definition.concurrency.key, "{automation}");
+    assert_eq!(definition.concurrency.key, None);
     assert_eq!(definition.concurrency.max_runs, 1);
     assert_eq!(definition.target.workspace_id, "w1");
     assert_eq!(definition.target.task, TaskMode::PerRun);
@@ -688,7 +688,7 @@ fn app_events_supply_the_task_of_an_existing_target() {
         "trigger: { manual: false, event: [{ source: app, type: agent.done }] }\n",
     ));
     assert_eq!(definition.target.existing_task, None);
-    assert_eq!(definition.concurrency.key, "task:{task.id}");
+    assert_eq!(definition.concurrency.key, None);
     assert_eq!(
         message(&existing(""), "target.existing_task"),
         "is required when task is existing, unless an event trigger supplies the task"
@@ -696,11 +696,36 @@ fn app_events_supply_the_task_of_an_existing_target() {
 }
 
 #[test]
+fn concurrency_keys_only_use_what_is_known_before_the_run_starts() {
+    let keyed = |key: &str| routine(&format!("concurrency: {{ key: \"{key}\" }}\n"));
+    let problem = |name: &str| {
+        format!("uses {{{name}}}, unknown before the run starts; use {{automation}}, {{vars.<name>}} or, with target.task: existing, {{task.id}}")
+    };
+    for name in ["item.data.repo", "run.id", "task.id"] {
+        assert_eq!(
+            message(&keyed(&format!("{{{name}}}")), "concurrency.key"),
+            problem(name)
+        );
+    }
+    let existing = keyed("lane:{task.id}").replace(
+        "repos: [app]",
+        "repos: [app]\n  task: existing\n  existing_task: t1",
+    );
+    assert_eq!(
+        valid(&existing).concurrency.key.as_deref(),
+        Some("lane:{task.id}")
+    );
+}
+
+#[test]
 fn concurrency_keys_are_templates() {
     let definition = valid(&routine(
-        "concurrency: { key: \"repo:{item.data.repo}\", max_runs: 2 }\n",
+        "variables: { lane: { type: string, default: a } }\nconcurrency: { key: \"{automation}:{vars.lane}\", max_runs: 2 }\n",
     ));
-    assert_eq!(definition.concurrency.key, "repo:{item.data.repo}");
+    assert_eq!(
+        definition.concurrency.key.as_deref(),
+        Some("{automation}:{vars.lane}")
+    );
     assert_eq!(definition.concurrency.max_runs, 2);
     assert_issue(
         &routine("concurrency: { key: \"{nope}\" }\n"),
@@ -796,7 +821,7 @@ fn task_modes_other_than_per_run_have_their_own_rules() {
     assert_eq!(definition.target.task, TaskMode::Existing);
     assert_eq!(definition.target.existing_task.as_deref(), Some("t1"));
     assert_eq!(definition.target.branch, None);
-    assert_eq!(definition.concurrency.key, "task:{task.id}");
+    assert_eq!(definition.concurrency.key, None);
     let with_task =
         |task: &str| routine("").replace("repos: [app]", &format!("repos: [app]\n  task: {task}"));
     assert_issue(
@@ -2028,7 +2053,7 @@ fn campaigns_read_their_selector_and_work_in_per_item_tasks() {
         definition.target.repos[0].local_path.as_deref(),
         Some("/repos/rails")
     );
-    assert_eq!(definition.concurrency.key, "{automation}");
+    assert_eq!(definition.concurrency.key, None);
 
     let defaults = load_campaign(&campaign("selector: { run: [scripts/queue.sh] }\n"));
     let selector = defaults.definition.unwrap().selector.unwrap();

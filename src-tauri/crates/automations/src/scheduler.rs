@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Runtime};
 
 use super::call;
+use super::concurrency::ConcurrencyKeys;
 use super::definition::{self, AutomationDefinition, CatchUp, Completion, Schedule};
 use super::instants::{iana_zone, parse_rfc3339, rfc3339};
 use super::limits;
@@ -121,6 +122,7 @@ pub struct Automation {
     pub name: String,
     pub definition_hash: String,
     pub schedule: Option<Slots>,
+    pub concurrency: ConcurrencyKeys,
     pub max_runs: u64,
     pub active_pool: u64,
     pub run_deadline: SignedDuration,
@@ -135,6 +137,7 @@ impl Automation {
             name: definition.name.clone(),
             definition_hash: definition.hash.clone(),
             schedule: definition.trigger.schedule.as_ref().and_then(Slots::of),
+            concurrency: ConcurrencyKeys::of(definition, state),
             max_runs: definition.max_runs(&changed),
             active_pool: definition.active_pool(&changed),
             run_deadline: SignedDuration::from_secs(definition.budgets.run_deadline_secs as i64),
@@ -341,7 +344,7 @@ impl<C: Clock> Scheduler<C> {
         let request = match plan.fire {
             Some(slot) => {
                 let active = self.active_runs(name)?;
-                claim_slot(&writer, automation, &state, &active, slot, now)?
+                claim_slot(&self.store, &writer, automation, &state, &active, slot, now)?
             }
             None => None,
         };
@@ -665,6 +668,7 @@ fn record_asleep(
 /// Claims the slot; a new run that may not start is recorded as skipped, otherwise it is returned
 /// for the executor. A slot claimed by an earlier, interrupted tick is left to that run.
 fn claim_slot(
+    store: &RunStore,
     writer: &AutomationWriter,
     automation: &Automation,
     state: &AutomationState,
@@ -681,10 +685,15 @@ fn claim_slot(
         test: false,
         task_id: None,
     };
-    let Claim::Created(run_id) = writer.claim(trigger)? else {
+    let key = automation.concurrency.key(&trigger, None);
+    let Claim::Created(run_id) = writer.claim_keyed(trigger, key.clone())? else {
         return Ok(None);
     };
-    if let Some(reason) = skip_reason(automation, state, active) {
+    let skip = match state.enabled {
+        true => capacity_skip(store, automation, active, &key),
+        false => Some(SkipReason::Paused),
+    };
+    if let Some(reason) = skip {
         let skipped = RunEvent::Skipped {
             reason,
             missed: None,
@@ -703,30 +712,25 @@ fn claim_slot(
     }))
 }
 
-fn skip_reason(
+/// Why a run with `key` may not start beside the `active` ones, paused or not. The runs of other
+/// keys take their place in the `active` pool even before they create their item.
+pub(super) fn capacity_skip(
+    store: &RunStore,
     automation: &Automation,
-    state: &AutomationState,
     active: &[RunState],
+    key: &str,
 ) -> Option<SkipReason> {
-    if state.enabled {
-        capacity_skip(automation, active)
-    } else {
-        Some(SkipReason::Paused)
+    let sharing = automation.concurrency.sharing(store, active, key);
+    if sharing.len() as u64 >= automation.max_runs {
+        return Some(SkipReason::AlreadyRunning);
     }
+    let starting = without_items(active) - without_items(sharing);
+    (busy_items(active) + starting >= automation.active_pool).then_some(SkipReason::Capped)
 }
 
-/// Why a run may not start beside the `active` ones, paused or not.
-pub(super) fn capacity_skip(automation: &Automation, active: &[RunState]) -> Option<SkipReason> {
-    if active.len() as u64 >= automation.max_runs {
-        Some(SkipReason::AlreadyRunning)
-    } else {
-        pool_skip(automation, active)
-    }
-}
-
-/// Whether the automation's `active` pool has no room for another item.
-fn pool_skip(automation: &Automation, active: &[RunState]) -> Option<SkipReason> {
-    (busy_items(active) >= automation.active_pool).then_some(SkipReason::Capped)
+fn without_items<'a>(runs: impl IntoIterator<Item = &'a RunState>) -> u64 {
+    let runs = runs.into_iter();
+    runs.filter(|run| run.items.is_empty()).count() as u64
 }
 
 fn busy_items(active: &[RunState]) -> u64 {
@@ -736,8 +740,7 @@ fn busy_items(active: &[RunState]) -> u64 {
 /// Whether the `active` pool is full counting the runs yet to create their item, for firings that
 /// may come right after another one started.
 pub(super) fn pool_is_full(automation: &Automation, active: &[RunState]) -> bool {
-    let without_items = active.iter().filter(|run| run.items.is_empty()).count() as u64;
-    busy_items(active) + without_items >= automation.active_pool
+    busy_items(active) + without_items(active) >= automation.active_pool
 }
 
 fn overdue(

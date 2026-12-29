@@ -27,7 +27,7 @@ A condensed v1 summary for authors. The contract, with every rule and default, i
 | `name`          | required                                                 | `^[a-z0-9][a-z0-9-]{0,62}$`, equals the folder name.                           |
 | `description`   | none                                                     | ≤ 500 characters.                                                              |
 | `trigger`       | `{manual: true}`                                         | See below.                                                                     |
-| `concurrency`   | `{key: "{automation}", max_runs: 1}`                     | Runs sharing a key serialize; extra firings skip `already_running`, except events, which queue. |
+| `concurrency`   | `{max_runs: 1}`                                          | `max_runs` counts active runs per `key`; extra firings skip `already_running`, except events, which queue. Default key: the task with `task: existing`, else what an event is about (task, PR, thread), else the automation. `key` takes only `{automation}`, `{vars.*}` and, with `task: existing`, `{task.id}`. |
 | `target`        | required                                                 | `workspace`, `repos`, `base`, `task`, `existing_task`, `branch`.               |
 | `agent`         | required with agent steps                                | Default agent for agent steps.                                                 |
 | `steps`         | one agent step `main`                                    | The pipeline every item runs.                                                  |

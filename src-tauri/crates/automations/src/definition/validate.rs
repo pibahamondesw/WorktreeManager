@@ -15,14 +15,16 @@ use super::defined_item::check_defined_item;
 use super::fields::{
     boolean, choice, dollars, duration, duration_secs, each, each_entry, index, integer,
     is_automation_name, is_instant, is_step_id, join, map, mentions_task, string, string_list,
-    template, template_list, Fields, Report,
+    template, template_list, template_variables, Fields, Report,
 };
 use super::github_trigger::{github_event_trigger, resolve_repos};
 use super::item_source::{item_source, AgentSource};
 use super::linear_trigger::linear_event_trigger;
 use super::slack_trigger::slack_event_trigger;
 use super::step_outputs::check_output_references;
-use super::variables::{check_variable_references, declared_names, resolve_limits, variables};
+use super::variables::{
+    check_variable_references, declared_names, resolve_limits, variables, PREFIX as VARIABLE_PREFIX,
+};
 use super::{
     AgentSettings, AgentStep, AppEventKind, ApprovalDefault, ApprovalStep, Authorization,
     AutomationDefinition, Bind, Budgets, Capacity, CatchUp, ChatOpenEffect, CommandStep,
@@ -33,6 +35,7 @@ use super::{
     ValuedPool, Verb, WaitStep, WorkspaceRef, APP_EVENT_KINDS, EFFECT_VERBS,
 };
 use crate::instants::iana_zone;
+use crate::outputs::output_reference;
 use crate::watchers::{COMMAND, PR_CHECKS, PR_INTEGRATED};
 use wtm_base::agents::permission::{
     PendingDefault, PermissionMode, UnattendedMode, UnattendedPolicy, UnenforcedRules,
@@ -154,7 +157,7 @@ pub(super) fn definition(
     let concurrency = fields.or(
         report,
         "concurrency",
-        default_concurrency(task_mode),
+        Concurrency::default(),
         |report, value, field| concurrency(report, value, field, task_mode),
     );
     let agent = fields.or(
@@ -578,14 +581,12 @@ fn wall_clock(slot: &Zoned) -> String {
     slot.strftime("%Y-%m-%d %H:%M:%S %Z").to_string()
 }
 
-fn default_concurrency(task: TaskMode) -> Concurrency {
-    let key = match task {
-        TaskMode::PerRun | TaskMode::PerItem | TaskMode::None => "{automation}",
-        TaskMode::Existing => "task:{task.id}",
-    };
-    Concurrency {
-        key: key.into(),
-        max_runs: 1,
+impl Default for Concurrency {
+    fn default() -> Self {
+        Self {
+            key: None,
+            max_runs: 1,
+        }
     }
 }
 
@@ -596,12 +597,13 @@ fn concurrency(
     task: TaskMode,
 ) -> Option<Concurrency> {
     let mut fields = Fields::of(report, value, field)?;
-    let defaults = default_concurrency(task);
-    let key = fields.or(report, "key", defaults.key, template);
+    let key = fields.optional(report, "key", |report, value, field| {
+        concurrency_key(report, value, field, task)
+    });
     let max_runs = fields.or(
         report,
         "max_runs",
-        defaults.max_runs,
+        Concurrency::default().max_runs,
         |report, value, field| integer(report, value, field, 1),
     );
     fields.finish(report);
@@ -609,6 +611,34 @@ fn concurrency(
         key: key?,
         max_runs: max_runs?,
     })
+}
+
+/// The key decides whether a run starts, before it has an item or a task of its own.
+fn concurrency_key(
+    report: &mut Report,
+    value: &Value,
+    field: &str,
+    task: TaskMode,
+) -> Option<String> {
+    let key = template(report, value, field)?;
+    let known = |name: &str| {
+        name == "automation"
+            || name.starts_with(VARIABLE_PREFIX)
+            || (name == "task.id" && task == TaskMode::Existing)
+            || output_reference(name).is_some()
+    };
+    let unknown = template_variables(&key)
+        .into_iter()
+        .find(|name| !known(name));
+    if let Some(name) = unknown {
+        report.error(
+            IssueKind::Invalid,
+            field,
+            format!("uses {{{name}}}, unknown before the run starts; use {{automation}}, {{vars.<name>}} or, with target.task: existing, {{task.id}}"),
+        );
+        return None;
+    }
+    Some(key)
 }
 
 /// App events supply the task a `task: existing` target works in when it names none.

@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use super::super::call::{self, failure, MAX_CALL_DEPTH};
+use super::super::concurrency::ConcurrencyKeys;
 use super::super::definition::CallStep;
 use super::super::definition::Input;
 use super::super::pipeline::{Execution, StepRequest};
@@ -103,10 +104,12 @@ impl ItemSteps<'_> {
             task_id: Some(self.workplace(request.step).id.clone()).filter(|id| !id.is_empty()),
         };
         let writer = store.writer(&callee.name)?;
-        if store.state(&callee.name)?.archived.is_some() {
+        let state = store.state(&callee.name)?;
+        if state.archived.is_some() {
             return Err(format!("call_unavailable: {} is archived", callee.name));
         }
-        let run_id = match writer.claim(trigger)? {
+        let key = ConcurrencyKeys::of(&callee, &state).key(&trigger, None);
+        let run_id = match writer.claim_keyed(trigger, key)? {
             Claim::Existing(run_id) => return Ok(CalledRun { run_id, ..called }),
             Claim::Created(run_id) => run_id,
         };
