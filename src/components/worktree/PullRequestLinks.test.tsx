@@ -247,10 +247,13 @@ it("shows a distinct state icon for draft, open, merged, closed and conflicting 
 it("loads checks only when the CI popover opens and opens their links", async () => {
   vi.mocked(invoke).mockImplementation(async (command) =>
     command === "github_pr_checks"
-      ? [
-          { name: "test", state: "failing", url: "https://ci/test" },
-          { name: "docs", state: "skipped" },
-        ]
+      ? {
+          checks: [
+            { name: "test", state: "failing", url: "https://ci/test" },
+            { name: "docs", state: "skipped" },
+          ],
+          total: 2,
+        }
       : { "org/repo#1": { ...status, isDraft: false, ci: "failing" } }
   );
   const parentClick = vi.fn();
@@ -267,12 +270,27 @@ it("loads checks only when the CI popover opens and opens their links", async ()
   expect(invoke).toHaveBeenCalledWith("github_pr_checks", { repoSlug: "org/repo", prNumber: 1 });
   const dialog = screen.getByRole("dialog", { name: "Checks for #1" });
   expect(dialog).toHaveTextContent("docs");
+  expect(dialog).not.toHaveTextContent("Showing");
   fireEvent.click(screen.getByRole("button", { name: "test" }));
   expect(openUrl).toHaveBeenCalledWith("https://ci/test");
   expect(screen.queryByRole("button", { name: "docs" })).not.toBeInTheDocument();
   expect(parentClick).not.toHaveBeenCalled();
   fireEvent.keyDown(dialog, { key: "Escape" });
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+it("says when the popover lists only some of the checks", async () => {
+  vi.mocked(invoke).mockImplementation(async (command) =>
+    command === "github_pr_checks"
+      ? { checks: [{ name: "test", state: "passing" }], total: 130 }
+      : { "org/repo#1": { ...status, isDraft: false, ci: "failing" } }
+  );
+  render(<PullRequestLinks prs={[pr]} />);
+  await act(() => refreshGithubPrs([pr]));
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "CI failing" }));
+  });
+  expect(screen.getByRole("dialog")).toHaveTextContent("Showing 1 of 130 checks");
 });
 
 it("shows the checks error inside the popover", async () => {
@@ -291,7 +309,7 @@ it("shows the checks error inside the popover", async () => {
 it("keeps popover interactions away from the card and closes when focus leaves", async () => {
   vi.mocked(invoke).mockImplementation(async (command) =>
     command === "github_pr_checks"
-      ? [{ name: "test", state: "failing", url: "https://ci/test" }]
+      ? { checks: [{ name: "test", state: "failing", url: "https://ci/test" }], total: 1 }
       : { "org/repo#1": { ...status, isDraft: false, ci: "failing" } }
   );
   const parentMouseDown = vi.fn();
@@ -329,8 +347,8 @@ it("ignores checks from a previous opening of the popover", async () => {
   fireEvent.pointerDown(document.body);
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   fireEvent.click(trigger);
-  await act(async () => pending[1]([{ name: "fresh", state: "passing" }]));
-  await act(async () => pending[0]([{ name: "stale", state: "failing" }]));
+  await act(async () => pending[1]({ checks: [{ name: "fresh", state: "passing" }], total: 1 }));
+  await act(async () => pending[0]({ checks: [{ name: "stale", state: "failing" }], total: 1 }));
   expect(screen.getByRole("dialog")).toHaveTextContent("fresh");
   expect(screen.getByRole("dialog")).not.toHaveTextContent("stale");
 });

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
-import { GithubPrCheck, GithubPrStatus, PullRequestInfo } from "../types";
+import { GithubPrChecks, GithubPrStatus, PullRequestInfo } from "../types";
 
 /** Under the one-minute refresh cycle, so a cycle that starts slightly early still finds open PRs due. */
 const OPEN_PR_REFRESH_INTERVAL_MS = 50 * 1000;
@@ -170,8 +170,8 @@ export function resetGithubCache() {
   publish({});
 }
 
-export function fetchGithubPrChecks(pr: PullRequestInfo): Promise<GithubPrCheck[]> {
-  return invoke<GithubPrCheck[]>("github_pr_checks", {
+export function fetchGithubPrChecks(pr: PullRequestInfo): Promise<GithubPrChecks> {
+  return invoke<GithubPrChecks>("github_pr_checks", {
     repoSlug: pr.repoSlug.toLowerCase(),
     prNumber: pr.number,
   });

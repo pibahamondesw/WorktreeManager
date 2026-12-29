@@ -964,7 +964,8 @@ impl WatchForge for ClosedPullRequest {
             "url": "https://github.com/o/r/pull/7", "number": 7, "state": "CLOSED",
             "mergedAt": null, "headRefOid": "abc", "baseRefName": "main", "mergeable": "MERGEABLE",
             "commits": { "nodes": [] }, "reviews": { "nodes": [] },
-            "reviewThreads": { "nodes": [] }, "comments": { "nodes": [] },
+            "reviewThreads": { "nodes": [], "totalCount": 0, "pageInfo": { "hasNextPage": false, "endCursor": null } },
+            "comments": { "nodes": [] },
         });
         Ok(json!({ "data": { "repo0": { "pr7": pr } } }))
     }

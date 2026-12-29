@@ -2,13 +2,13 @@ import { FocusEvent, KeyboardEvent, ReactNode, useEffect, useId, useRef, useStat
 import { createPortal } from "react-dom";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { fetchGithubPrChecks } from "../../services/github";
-import { GithubPrCheck, PullRequestInfo } from "../../types";
+import { GithubPrCheck, GithubPrChecks, PullRequestInfo } from "../../types";
 import { CheckIcon, CloseIcon, SpinnerIcon } from "../ui/Icons";
 import { Popover } from "../ui/Popover";
 
 type ChecksLoad =
   | { status: "loading" }
-  | { status: "loaded"; checks: GithubPrCheck[] }
+  | ({ status: "loaded" } & GithubPrChecks)
   | { status: "error"; message: string };
 
 const POPOVER_WIDTH_REM = 20;
@@ -109,8 +109,8 @@ export function PullRequestChecksPopover({
     setLoad({ status: "loading" });
     const request = ++requestRef.current;
     fetchGithubPrChecks(pr)
-      .then((checks) => {
-        if (request === requestRef.current) setLoad({ status: "loaded", checks });
+      .then((loaded) => {
+        if (request === requestRef.current) setLoad({ status: "loaded", ...loaded });
       })
       .catch((error) => {
         if (request === requestRef.current) setLoad({ status: "error", message: String(error) });
@@ -188,8 +188,13 @@ export function PullRequestChecksPopover({
             {load.status === "error" && (
               <div className="px-2 py-1.5 text-danger select-text">{load.message}</div>
             )}
-            {load.status === "loaded" && load.checks.length === 0 && (
+            {load.status === "loaded" && load.total === 0 && (
               <div className="px-2 py-1.5 text-text-muted">No checks reported</div>
+            )}
+            {load.status === "loaded" && load.checks.length < load.total && (
+              <div className="px-2 py-1.5 text-text-muted">
+                Showing {load.checks.length} of {load.total} checks
+              </div>
             )}
             {load.status === "loaded" &&
               load.checks.map((check, index) => {

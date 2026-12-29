@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 
 use super::login_shell::LoginShell;
 
+use wtm_base::github::CheckState;
 pub use wtm_base::github::{repo_alias, run_gh_launch, run_process, GithubError, GithubFailure};
 
 #[derive(serde::Serialize, Debug, PartialEq)]
@@ -109,30 +110,12 @@ fn batch_payload(repos: &PrsByRepo) -> Value {
     json!({"query": query, "variables": variables})
 }
 
-const UNFINISHED_CHECK_STATES: [&str; 6] = [
-    "EXPECTED",
-    "IN_PROGRESS",
-    "PENDING",
-    "QUEUED",
-    "REQUESTED",
-    "WAITING",
-];
-
-const FAILED_CHECK_STATES: [&str; 6] = [
-    "ACTION_REQUIRED",
-    "CANCELLED",
-    "ERROR",
-    "FAILURE",
-    "STARTUP_FAILURE",
-    "TIMED_OUT",
-];
-
-fn count_checks_in(contexts: &Value, states: &[&str]) -> u64 {
+fn count_checks_in(contexts: &Value, state: CheckState) -> u64 {
     ["checkRunCountsByState", "statusContextCountsByState"]
         .iter()
         .filter_map(|field| contexts[field].as_array())
         .flatten()
-        .filter(|entry| states.contains(&entry["state"].as_str().unwrap_or("")))
+        .filter(|entry| entry["state"].as_str().map(CheckState::of) == Some(state))
         .filter_map(|entry| entry["count"].as_u64())
         .sum()
 }
@@ -146,11 +129,11 @@ struct ChecksProgress {
 fn checks_progress(pr: &Value) -> Option<ChecksProgress> {
     let contexts = pr.pointer("/commits/nodes/0/commit/statusCheckRollup/contexts")?;
     let total = contexts["totalCount"].as_u64()?;
-    let unfinished = count_checks_in(contexts, &UNFINISHED_CHECK_STATES);
+    let unfinished = count_checks_in(contexts, CheckState::Running);
     Some(ChecksProgress {
         total,
         done: total.saturating_sub(unfinished),
-        failed: count_checks_in(contexts, &FAILED_CHECK_STATES),
+        failed: count_checks_in(contexts, CheckState::Failing),
     })
 }
 
@@ -302,12 +285,17 @@ pub async fn github_pr_status_batch(prs: Vec<GithubPrRef>) -> Result<PrStatuses,
 #[derive(serde::Serialize, Debug, PartialEq)]
 pub struct GithubPrCheck {
     name: String,
-    state: &'static str,
+    state: CheckState,
     #[serde(skip_serializing_if = "Option::is_none")]
     url: Option<String>,
 }
 
-const CHECK_STATE_ORDER: [&str; 4] = ["failing", "running", "passing", "skipped"];
+/// The PR's checks GitHub answered, out of `total`.
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct GithubPrChecks {
+    checks: Vec<GithubPrCheck>,
+    total: u64,
+}
 
 fn checks_payload(repo_slug: &str, number: u32) -> Result<Value, String> {
     let (owner, name) = validate_repo(repo_slug)?;
@@ -315,54 +303,35 @@ fn checks_payload(repo_slug: &str, number: u32) -> Result<Value, String> {
         return Err("Invalid pull request number".into());
     }
     Ok(json!({
-        "query": "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { __typename ... on CheckRun { name status conclusion detailsUrl } ... on StatusContext { context state targetUrl } } } } } } } } } }",
+        "query": "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename ... on CheckRun { name status conclusion detailsUrl } ... on StatusContext { context state targetUrl } } } } } } } } } }",
         "variables": {"owner": owner, "name": name, "number": number},
     }))
 }
 
-fn check_run_state(status: Option<&str>, conclusion: Option<&str>) -> &'static str {
-    if status != Some("COMPLETED") {
-        return "running";
-    }
-    match conclusion {
-        Some("SUCCESS") => "passing",
-        Some("SKIPPED" | "NEUTRAL" | "STALE") => "skipped",
-        _ => "failing",
-    }
-}
-
-fn status_context_state(state: Option<&str>) -> &'static str {
-    match state {
-        Some("SUCCESS") => "passing",
-        Some("PENDING" | "EXPECTED") => "running",
-        _ => "failing",
-    }
-}
-
-fn parse_checks(bytes: &[u8]) -> Result<Vec<GithubPrCheck>, String> {
+fn parse_checks(bytes: &[u8]) -> Result<GithubPrChecks, String> {
     let value: Value = serde_json::from_slice(bytes).map_err(|_| "Invalid GitHub response")?;
     let pr = value
         .pointer("/data/repository/pullRequest")
         .filter(|pr| pr.is_object())
         .ok_or("GitHub pull request unavailable")?;
     let contexts = pr
-        .pointer("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut checks: Vec<_> = contexts
-        .iter()
+        .pointer("/commits/nodes/0/commit/statusCheckRollup/contexts")
+        .unwrap_or(&Value::Null);
+    let mut checks: Vec<_> = contexts["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
         .filter_map(|node| {
             let text = |key: &str| node[key].as_str();
             let (name, state, url) = match text("__typename")? {
                 "CheckRun" => (
                     text("name")?,
-                    check_run_state(text("status"), text("conclusion")),
+                    CheckState::of_check_run(text("status")?, text("conclusion")),
                     text("detailsUrl"),
                 ),
                 "StatusContext" => (
                     text("context")?,
-                    status_context_state(text("state")),
+                    CheckState::of(text("state")?),
                     text("targetUrl"),
                 ),
                 _ => return None,
@@ -374,20 +343,14 @@ fn parse_checks(bytes: &[u8]) -> Result<Vec<GithubPrCheck>, String> {
             })
         })
         .collect();
-    checks.sort_by(|a, b| {
-        let rank = |check: &GithubPrCheck| CHECK_STATE_ORDER.iter().position(|s| *s == check.state);
-        rank(a).cmp(&rank(b)).then_with(|| a.name.cmp(&b.name))
-    });
-    Ok(checks)
+    checks.sort_by(|a, b| (a.state, &a.name).cmp(&(b.state, &b.name)));
+    let total = contexts["totalCount"].as_u64().unwrap_or_default();
+    Ok(GithubPrChecks { checks, total })
 }
 
 pub(super) type GhRunner = fn(&[&str], &[u8]) -> Result<Vec<u8>, GithubError>;
 
-fn query_checks(
-    repo_slug: &str,
-    pr_number: u32,
-    gh: GhRunner,
-) -> Result<Vec<GithubPrCheck>, String> {
+fn query_checks(repo_slug: &str, pr_number: u32, gh: GhRunner) -> Result<GithubPrChecks, String> {
     let payload = checks_payload(repo_slug, pr_number)?;
     let bytes = gh(
         &["api", "graphql", "--hostname", "github.com", "--input", "-"],
@@ -397,10 +360,7 @@ fn query_checks(
 }
 
 #[tauri::command]
-pub async fn github_pr_checks(
-    repo_slug: String,
-    pr_number: u32,
-) -> Result<Vec<GithubPrCheck>, String> {
+pub async fn github_pr_checks(repo_slug: String, pr_number: u32) -> Result<GithubPrChecks, String> {
     tauri::async_runtime::spawn_blocking(move || query_checks(&repo_slug, pr_number, run_gh))
         .await
         .map_err(|_| "GitHub task failed".to_string())?
@@ -555,10 +515,10 @@ mod tests {
 
     #[test]
     fn counts_failed_checks_of_every_failing_conclusion() {
-        let bytes = br#"{"data":{"repository":{"pr1":{"state":"OPEN","isDraft":false,"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE","contexts":{"totalCount":8,"checkRunCountsByState":[{"state":"SUCCESS","count":2},{"state":"FAILURE","count":1},{"state":"TIMED_OUT","count":1},{"state":"CANCELLED","count":1},{"state":"ACTION_REQUIRED","count":1},{"state":"STARTUP_FAILURE","count":1}],"statusContextCountsByState":[{"state":"ERROR","count":1}]}}}}]}}}}}"#;
+        let bytes = br#"{"data":{"repository":{"pr1":{"state":"OPEN","isDraft":false,"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE","contexts":{"totalCount":9,"checkRunCountsByState":[{"state":"SUCCESS","count":2},{"state":"STALE","count":1},{"state":"FAILURE","count":1},{"state":"TIMED_OUT","count":1},{"state":"CANCELLED","count":1},{"state":"ACTION_REQUIRED","count":1},{"state":"STARTUP_FAILURE","count":1}],"statusContextCountsByState":[{"state":"ERROR","count":1}]}}}}]}}}}}"#;
         let status = &parse_statuses(bytes).unwrap()[&1];
-        assert_eq!(status.checks_done, Some(8));
-        assert_eq!(status.checks_failed, Some(6));
+        assert_eq!(status.checks_done, Some(9));
+        assert_eq!(status.checks_failed, Some(7));
     }
 
     fn approval_author(reviews: Value) -> Option<String> {
@@ -688,31 +648,34 @@ mod tests {
 
     #[test]
     fn parses_check_runs_and_status_contexts_sorted_by_state() {
-        let bytes = serde_json::to_vec(&json!({"data": {"repository": {"pullRequest": {"commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": [
+        let bytes = serde_json::to_vec(&json!({"data": {"repository": {"pullRequest": {"commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"totalCount": 130, "nodes": [
             {"__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://ci/lint"},
             {"__typename": "CheckRun", "name": "docs", "status": "COMPLETED", "conclusion": "SKIPPED", "detailsUrl": ""},
             {"__typename": "CheckRun", "name": "test", "status": "IN_PROGRESS", "conclusion": null, "detailsUrl": "https://ci/test"},
             {"__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "TIMED_OUT", "detailsUrl": "https://ci/build"},
             {"__typename": "StatusContext", "context": "deploy", "state": "ERROR", "targetUrl": "https://ci/deploy"},
             {"__typename": "StatusContext", "context": "preview", "state": "PENDING", "targetUrl": null},
+            {"__typename": "CheckRun", "name": "audit", "status": "COMPLETED", "conclusion": "STALE", "detailsUrl": null},
             {"__typename": "FutureContext", "name": "ignored"}
         ]}}}}]}}}}}))
         .unwrap();
-        let checks = parse_checks(&bytes).unwrap();
+        let GithubPrChecks { checks, total } = parse_checks(&bytes).unwrap();
+        assert_eq!(total, 130);
         let summary: Vec<_> = checks.iter().map(|c| (c.name.as_str(), c.state)).collect();
         assert_eq!(
             summary,
             [
-                ("build", "failing"),
-                ("deploy", "failing"),
-                ("preview", "running"),
-                ("test", "running"),
-                ("lint", "passing"),
-                ("docs", "skipped"),
+                ("audit", CheckState::Failing),
+                ("build", CheckState::Failing),
+                ("deploy", CheckState::Failing),
+                ("preview", CheckState::Running),
+                ("test", CheckState::Running),
+                ("lint", CheckState::Passing),
+                ("docs", CheckState::Skipped),
             ]
         );
-        assert_eq!(checks[0].url.as_deref(), Some("https://ci/build"));
-        assert_eq!(checks[5].url, None);
+        assert_eq!(checks[1].url.as_deref(), Some("https://ci/build"));
+        assert_eq!(checks[6].url, None);
     }
 
     #[test]
@@ -724,7 +687,7 @@ mod tests {
             Ok(br#"{"data":{"repository":{"pullRequest":{"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":[{"__typename":"CheckRun","name":"lint","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":null}]}}}}]}}}}}"#.to_vec())
         })
         .unwrap();
-        assert_eq!(checks[0].name, "lint");
+        assert_eq!(checks.checks[0].name, "lint");
         assert_eq!(
             query_checks("org/repo", 7, |_, _| Err("denied".into())).unwrap_err(),
             "denied"
@@ -737,7 +700,7 @@ mod tests {
     #[test]
     fn checks_without_rollup_are_empty_and_missing_prs_fail() {
         let bytes = br#"{"data":{"repository":{"pullRequest":{"commits":{"nodes":[{"commit":{"statusCheckRollup":null}}]}}}}}"#;
-        assert!(parse_checks(bytes).unwrap().is_empty());
+        assert!(parse_checks(bytes).unwrap().checks.is_empty());
         assert!(parse_checks(br#"{"data":{"repository":{"pullRequest":null}}}"#).is_err());
         assert!(parse_checks(b"bad").is_err());
     }
