@@ -454,7 +454,7 @@ impl Publisher {
             Effect::PrReady { repo } => self.ready(scope, repo),
             Effect::LinearUpsert(overrides) => Ok(self.upsert_issue(scope, overrides)?),
             Effect::LinearState { state } => Ok(self.move_issue(scope, state)?),
-            Effect::TaskCreate(task) => Ok(self.create_task(scope, task)?),
+            Effect::TaskCreate(task) => self.create_task(scope, task),
             Effect::TaskLog { entry } => Ok(self.log(request, scope, entry)?),
             Effect::TaskDeleteClean => Ok(self.delete_clean_task(scope)?),
             Effect::ChatOpen(chat) => Ok(self.open_chat(scope, chat)?),

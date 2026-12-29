@@ -11,6 +11,7 @@ use serde_json::{json, Map, Value};
 use super::super::definition::TaskCreateEffect;
 use super::super::routine::{resolved_task, task_of, ResolvedTask, TaskFailure};
 use super::{operation, text, warnings, EffectStatus, Outcome, PublishScope, Publisher};
+use wtm_base::github::GithubError;
 use wtm_base::validation::is_valid_branch_name;
 
 /// What a Test run shows for the branch of an issue it does not look up.
@@ -84,7 +85,7 @@ impl Publisher {
         &mut self,
         scope: &PublishScope,
         effect: &TaskCreateEffect,
-    ) -> Result<Outcome, String> {
+    ) -> Result<Outcome, GithubError> {
         let wanted = self.wanted(scope, effect)?;
         let listed = operation(
             self.bridge
@@ -236,12 +237,13 @@ impl Publisher {
     }
 
     /// Creates the task on the exact branch, after checking `origin` has the branch for each
-    /// repository that checks it out, so a missing one leaves nothing on disk.
+    /// repository that checks it out, so a missing one leaves nothing on disk. Checking it out
+    /// fetches from `origin` again, so its failure may be GitHub's.
     fn new_task(
         &self,
         scope: &PublishScope,
         wanted: &Wanted,
-    ) -> Result<(ResolvedTask, Vec<String>), String> {
+    ) -> Result<(ResolvedTask, Vec<String>), GithubError> {
         let branch = &wanted.branch;
         let mut bases = Map::new();
         for repo in &wanted.repos {
@@ -251,7 +253,7 @@ impl Publisher {
                     .remote_head(Path::new(&repo.local_path), branch)?
                     .is_none()
                 {
-                    return Err(format!("origin of {} has no branch {branch}", repo.name));
+                    return Err(format!("origin of {} has no branch {branch}", repo.name).into());
                 }
                 bases.insert(repo.id.clone(), json!(format!("origin/{branch}")));
             } else if let Some(base) = scope.bases.get(&repo.id) {
@@ -269,13 +271,20 @@ impl Publisher {
             input["baseRefs"] = Value::Object(bases);
         }
         let response = self.bridge.call("task.create", json!({ "input": input }));
-        let task = resolved_task(response.clone()).map_err(failure_cause)?;
+        let task = resolved_task(response.clone()).map_err(|failure| {
+            let cause = failure_cause(failure);
+            if wanted.from_remote.is_empty() {
+                cause.into()
+            } else {
+                GithubError::transient(cause)
+            }
+        })?;
         Ok((task, warnings(&response)))
     }
 
     /// Brings a worktree to the branch's head on `origin` when it can fast-forward; local commits
     /// are never discarded.
-    fn follow_remote(&self, worktree: &Path, branch: &str) -> Result<Followed, String> {
+    fn follow_remote(&self, worktree: &Path, branch: &str) -> Result<Followed, GithubError> {
         let head = self.forge.head(worktree)?;
         let Some(remote) = self.forge.remote_head(worktree, branch)? else {
             return Ok(Followed::Kept(format!("origin has no branch {branch}")));
