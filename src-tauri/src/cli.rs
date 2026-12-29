@@ -137,7 +137,9 @@ settings set <key> <value|@file> [--reassign]
                                      --reassign lets a shortcut take keys in use.
                                      Credentials are only set in the app.
 automation list
-automation get <name>
+automation get <name>                Its definition, errors and warnings, and its state:
+                                     whether it is enabled, why it is paused and its
+                                     next run.
 automation runs <name> [--before <run_id>] [--limit <n>]   Newest first, 20 per
                                      page (max 200); pass next_before as --before.
 automation status <name> <run_id>
@@ -155,6 +157,8 @@ automation fire <name> --key <trigger_key> [--payload <json|@file>]
 automation pause <name> [--reason <text>]
 automation resume <name> [--reason <text>]
                                      Resuming skips the slots missed while paused.
+                                     After a completion limit it counts from zero again;
+                                     past a stop_after instant it is refused.
 automation archive <name> [--force]  Pauses it and hides it from the list; its
                                      files stay and its runs stay readable. Refused
                                      while runs are active or items in progress or

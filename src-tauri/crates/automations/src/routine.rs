@@ -41,6 +41,7 @@ use super::definition::{
     Step, StepKind, StepTask, Target, TaskMode,
 };
 use super::instants::rfc3339;
+use super::limits;
 use super::outages::{github, MAX_CAUSE_CHARS};
 use super::outputs::attempt_result;
 use super::pipeline::{
@@ -508,6 +509,9 @@ impl RoutineExecutor {
         }
         self.finish(drive.request, ending)?;
         let request = drive.request;
+        if drive.definition.completion.has_limits() {
+            self.pause_at_limit(&request.automation);
+        }
         self.start_queued(&request.automation);
         if drive.definition.trigger.capacity {
             self.refill_routine(request);
@@ -786,6 +790,25 @@ impl RoutineExecutor {
             Ending::Completed(_) | Ending::Waiting => state.consecutive_failures = 0,
         }
         writer.save_state(&state)
+    }
+
+    /// Pauses the automation if the run that just ended was the last its limits allow. On an
+    /// error its next trigger pauses it.
+    fn pause_at_limit(&self, name: &str) {
+        let Some(definition) = self.definitions.current(name) else {
+            return;
+        };
+        let paused = self.store.writer(name).and_then(|writer| {
+            let was_enabled = self.store.state(name)?.enabled;
+            let completion = &definition.completion;
+            let state = limits::enforce(&self.store, &writer, name, completion, Timestamp::now())?;
+            Ok(was_enabled && !state.enabled)
+        });
+        match paused {
+            Ok(true) => (self.runs_changed)(name),
+            Ok(false) => {}
+            Err(error) => log::warn!("Automation {name} did not check its limits: {error}"),
+        }
     }
 }
 

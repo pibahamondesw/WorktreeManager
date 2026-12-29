@@ -57,7 +57,7 @@ wtm task conversation <id> <conversation> [--agent <agent>]   # read a task's co
 wtm task attention [--next|--previous]  # tasks needing attention with their reason; --next/--previous opens one in the app
 wtm task delete <id> --keep-worktrees|--delete-worktrees [--force] [--skip-teardown]
 wtm automation list                      # automations with their definition, errors and warnings
-wtm automation get <name>
+wtm automation get <name>                # the same for one, with its state and why it is paused
 wtm automation runs <name> [--before <run_id>] [--limit <n>]   # newest first; page with next_before
 wtm automation status <name> <run_id>    # one run: status, items and step attempts
 ```

@@ -781,3 +781,33 @@ steps:
         git(&worktree.0, &["rev-parse", "HEAD"])
     );
 }
+
+#[test]
+fn the_last_pass_max_runs_allows_pauses_the_campaign_and_its_items_go_on() {
+    let limited = "completion: { max_runs: 1 }\n";
+    let harness = Harness::campaign(limited, by_branch(None), FakeSessions::default());
+    harness.selector_printing(r#"{"items":[{"id":"a","version":"1"}]}"#);
+    harness.save(enabled_with_failures(0));
+
+    let run = harness.run();
+
+    assert_eq!(statuses(&run), [("a", ItemStatus::Completed)]);
+    let state = harness.automation();
+    assert_eq!(
+        (state.enabled, state.pause_reason),
+        (false, Some(PauseReason::Completed))
+    );
+}
+
+#[test]
+fn an_empty_last_pass_pauses_the_campaign_too() {
+    let limited = "completion: { max_runs: 1 }\n";
+    let harness = Harness::campaign(limited, by_branch(None), FakeSessions::default());
+    harness.selector_printing(r#"{"items":[]}"#);
+    harness.save(enabled_with_failures(0));
+
+    assert_eq!(harness.run().outcome, Some(RunOutcome::Noop));
+
+    let pause_reason = harness.automation().pause_reason;
+    assert_eq!(pause_reason, Some(PauseReason::Completed));
+}

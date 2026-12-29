@@ -112,3 +112,45 @@ fn queued_events_stay_queued_while_the_app_quits_or_they_cannot_start() {
 
     assert_eq!(harness.status_of(&queued), RunStatus::Queued);
 }
+
+#[test]
+fn the_last_run_max_runs_allows_pauses_the_automation_and_keeps_events_queued() {
+    let limited = format!("{ON_TURNS}completion: {{ max_runs: 1 }}\n");
+    let harness = Harness::routine(&limited, FakeSessions::ending([replied("Done")]));
+    harness.save(enabled_with_failures(0));
+    let queued = harness.queue_turn();
+
+    harness.run();
+
+    let state = harness.automation();
+    assert_eq!(
+        (state.enabled, state.pause_reason),
+        (false, Some(PauseReason::Completed))
+    );
+    assert_eq!(harness.status_of(&queued), RunStatus::Queued);
+}
+
+#[test]
+fn limits_that_cannot_be_checked_leave_the_automation_as_it_is() {
+    let harness = Harness::queue([]);
+    harness.executor.pause_at_limit("missing");
+    let state = harness.scratch.0.join("data/automations/demo/state.json");
+    fs::write(&state, "{").unwrap();
+
+    harness.executor.pause_at_limit("demo");
+
+    assert_eq!(fs::read_to_string(&state).unwrap(), "{");
+}
+
+#[test]
+fn a_run_before_the_last_one_max_runs_allows_leaves_the_automation_enabled() {
+    let limited = "completion: { max_runs: 2 }\n";
+    let harness = Harness::routine(limited, FakeSessions::default());
+    harness.save(enabled_with_failures(0));
+
+    harness.run();
+    assert!(harness.automation().enabled);
+
+    harness.run();
+    assert!(!harness.automation().enabled);
+}

@@ -1038,3 +1038,68 @@ fn a_routine_refills_only_a_free_slot_of_an_enabled_opted_in_routine() {
     assert_eq!(harness.refill_routine(&definition, &test), None);
     assert!(harness.executed().is_empty());
 }
+
+const LIMITED: &str = "completion: { max_runs: 1 }\n";
+
+impl Harness {
+    fn enabled_long_ago(frontmatter: &str) -> Self {
+        let harness = Self::enabled(frontmatter);
+        let mut state = harness.state();
+        state.limits_since = Some("2020-01-01T00:00:00Z".into());
+        let store = harness.scratch.store();
+        store.writer("demo").unwrap().save_state(&state).unwrap();
+        harness
+    }
+}
+
+#[test]
+fn a_trigger_after_the_last_run_is_skipped_until_a_resume_counts_again() {
+    let harness = Harness::enabled_long_ago(&fireable(LIMITED));
+    let first = harness.fire("a", None).unwrap().run;
+    harness.executed();
+    harness.end(&first.run_id, completed(RunOutcome::Reported));
+
+    let second = harness.fire("b", None).unwrap().run;
+    assert_eq!(second.skip_reason, Some(SkipReason::Paused));
+    let state = harness.state();
+    assert_eq!(state.pause_reason, Some(PauseReason::Completed));
+
+    let resumed = harness.resume("demo", Actor::User, None).unwrap();
+    assert!(resumed.enabled && resumed.limits_since > state.limits_since);
+    let third = harness.fire("c", None).unwrap().run;
+    assert_eq!(third.status, RunStatus::Starting);
+}
+
+#[test]
+fn a_pause_before_the_limit_keeps_the_count() {
+    let harness = Harness::enabled_long_ago(&fireable("completion: { max_runs: 2 }\n"));
+    let since = harness.state().limits_since;
+    let first = harness.fire("a", None).unwrap().run;
+    harness.end(&first.run_id, completed(RunOutcome::Reported));
+
+    harness.pause(Actor::User, None).unwrap();
+    let resumed = harness.resume("demo", Actor::User, None).unwrap();
+
+    assert_eq!(resumed.limits_since, since);
+}
+
+#[test]
+fn a_resume_past_the_stop_instant_is_refused() {
+    let harness = Harness::new(&fireable(
+        "completion: { stop_after: \"2020-01-01T00:00:00Z\" }\n",
+    ));
+
+    let refused = harness.resume("demo", Actor::User, None).unwrap_err();
+
+    assert!(refused.contains("completion.stop_after"), "{refused}");
+    assert_eq!(harness.state(), AutomationState::default());
+}
+
+#[test]
+fn a_freed_slot_starts_no_run_past_the_limit() {
+    let harness = Harness::enabled_long_ago(&format!("{QUEUE}{LIMITED}"));
+    let ended = harness.end(&harness.manual_run(false), completed(RunOutcome::Reported));
+
+    assert_eq!(harness.refill_routine(&harness.campaign(), &ended), None);
+    assert_eq!(harness.state().pause_reason, Some(PauseReason::Completed));
+}
