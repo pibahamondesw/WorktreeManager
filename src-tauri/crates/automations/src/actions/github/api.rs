@@ -1,17 +1,20 @@
 //! What GitHub event triggers read of a repository: its open pull requests, most recently
 //! updated first, with their latest reviews, comments, review requests, assignments and labels
 //! added, those waiting for the owner's review however long ago they were updated, and its failed
-//! workflow runs; and of many repositories at once, only what tells whether their open pull
-//! requests changed. `gh` runs through the login shell as the watchers' does, so its own
-//! authentication applies, and GraphQL pauses with GitHub's rate limit as theirs does.
+//! workflow runs, both past the first page only to catch up with what changed since the last
+//! poll; and of many repositories at once, only what tells whether their open pull requests
+//! changed. `gh` runs through the login shell as the watchers' does, so its own authentication
+//! applies, and GraphQL pauses with GitHub's rate limit as theirs does.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use jiff::Timestamp;
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 
+use crate::instants::parse_rfc3339;
 use crate::watchers::RateLimit;
 use wtm_base::git::git_command;
 use wtm_base::github::{repo_alias, run_gh_launch, run_process, GithubError};
@@ -20,13 +23,14 @@ use wtm_base::login_shell::LoginShell;
 const GH_TIMEOUT: Duration = Duration::from_secs(30);
 const QUERY: &str = r#"query AutomationTriggerPullRequests(
   $owner: String!, $name: String!, $reviews: Boolean!, $comments: Boolean!, $timeline: Boolean!,
-  $awaitingReview: Boolean!, $awaitingReviewSearch: String!
+  $awaitingReview: Boolean!, $awaitingReviewSearch: String!, $after: String
 ) {
   rateLimit { remaining resetAt }
   viewer { login }
   repository(owner: $owner, name: $name) {
     nameWithOwner
-    pullRequests(states: OPEN, first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) {
+    pullRequests(states: OPEN, first: 50, after: $after, orderBy: { field: UPDATED_AT, direction: DESC }) {
+      pageInfo { hasNextPage endCursor }
       nodes {
         ...Described
         commits(last: 1) { nodes { commit { committedDate } } }
@@ -70,10 +74,15 @@ fragment Requestee on RequestedReviewer {
   ... on Team { combinedSlug }
 }"#;
 
-/// Together with [`QUERY`], the same pull requests in the same order.
+/// Together with the first page of [`QUERY`], the same pull requests in the same order.
 const SNAPSHOT_FIELDS: &str = "pullRequests(states: OPEN, first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number updatedAt headRefOid } }";
 /// Repositories asked for in one snapshot query.
 const SNAPSHOT_BATCH: usize = 50;
+const PULL_REQUESTS_PAGE: usize = 50;
+const MAX_PULL_REQUEST_PAGES: usize = 10;
+const LATEST_RUNS: usize = 30;
+const CATCH_UP_RUNS_PAGE: usize = 100;
+const MAX_CATCH_UP_RUN_PAGES: usize = 5;
 
 /// GitHub and Git as GitHub event triggers reach them.
 pub trait GithubActivity: Send + Sync {
@@ -94,12 +103,22 @@ pub struct Activity {
     /// Those waiting for the owner's review, which may not be among the latest updated. GitHub's
     /// search takes a while to find new requests, so it does not replace `pull_requests`.
     pub awaiting_review: Vec<PullRequest>,
-    pub failed_runs: Vec<WorkflowRun>,
+    /// Pull requests last updated before this instant were left unread; `None` when all were read.
+    pub pull_requests_unread_before: Option<Timestamp>,
+    pub failed_runs: FailedRuns,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct FailedRuns {
+    pub runs: Vec<WorkflowRun>,
+    /// Runs created before this instant were left unread; `None` when all were read.
+    pub unread_before: Option<Timestamp>,
 }
 
 impl Activity {
     pub fn snapshot(&self) -> Snapshot {
-        let pull_requests = self.pull_requests.iter().map(|pr| PullRequestSnapshot {
+        let first_page = self.pull_requests.iter().take(PULL_REQUESTS_PAGE);
+        let pull_requests = first_page.map(|pr| PullRequestSnapshot {
             number: pr.number,
             updated_at: pr.updated_at.clone(),
             head_ref_oid: pr.head_ref_oid.clone(),
@@ -222,6 +241,7 @@ pub struct WorkflowRun {
     pub name: Option<String>,
     pub head_sha: String,
     pub html_url: String,
+    pub created_at: String,
     pub updated_at: String,
     #[serde(default)]
     pub event: String,
@@ -336,12 +356,39 @@ struct Data {
     search: Option<Search>,
 }
 
+/// One page of the open pull requests of a repository, with the search made along with it.
+struct Page {
+    viewer: String,
+    repository: NamedRepository,
+    awaiting_review: Vec<PullRequest>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct NamedRepository {
     name_with_owner: String,
-    #[serde(flatten)]
-    activity: Repository<PullRequest>,
+    pull_requests: PullRequestPage,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PullRequestPage {
+    page_info: PageInfo,
+    nodes: Vec<PullRequest>,
+}
+
+impl PullRequestPage {
+    fn next(&self) -> Option<String> {
+        let cursor = self.page_info.end_cursor.clone();
+        cursor.filter(|_| self.page_info.has_next_page)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -417,30 +464,80 @@ impl ActivityReader {
     }
 
     /// The pull request activity of `slug` (`owner/name`) GitHub reports now, without its failed
-    /// runs.
+    /// runs: the latest updated pull requests, and the ones before them down to those updated
+    /// at `from`.
     pub(super) fn activity(
         &self,
         slug: &str,
         now_ms: u64,
         fields: super::ActivityFields,
+        from: Option<Timestamp>,
     ) -> Result<Activity, String> {
-        let (current_name, activity) = self.read(slug, slug, now_ms, fields)?;
-        // Searches, unlike `repository`, find nothing under the former name of a renamed one.
-        if fields.awaiting_review && !current_name.eq_ignore_ascii_case(slug) {
-            let (_, activity) = self.read(slug, &current_name, now_ms, fields)?;
-            return Ok(activity);
-        }
-        Ok(activity)
+        let first = self.first_page(slug, now_ms, fields)?;
+        self.catch_up(slug, now_ms, fields, from, first)
     }
 
-    /// The current name of `slug` and its activity, searching review requests in `searched`.
+    fn first_page(
+        &self,
+        slug: &str,
+        now_ms: u64,
+        fields: super::ActivityFields,
+    ) -> Result<Page, String> {
+        let first = self.read(slug, slug, now_ms, fields, None)?;
+        // Searches, unlike `repository`, find nothing under the former name of a renamed one.
+        let current_name = &first.repository.name_with_owner;
+        if fields.awaiting_review && !current_name.eq_ignore_ascii_case(slug) {
+            return self.read(slug, current_name, now_ms, fields, None);
+        }
+        Ok(first)
+    }
+
+    fn catch_up(
+        &self,
+        slug: &str,
+        now_ms: u64,
+        fields: super::ActivityFields,
+        from: Option<Timestamp>,
+        first: Page,
+    ) -> Result<Activity, String> {
+        let without_search = super::ActivityFields {
+            awaiting_review: false,
+            ..fields
+        };
+        let mut next = first.repository.pull_requests.next();
+        let mut pull_requests = first.repository.pull_requests.nodes;
+        let mut pages = 1;
+        while pages < MAX_PULL_REQUEST_PAGES && is_after(oldest_update(&pull_requests), from) {
+            let Some(after) = next else { break };
+            let page = self.read(slug, slug, now_ms, without_search, Some(&after))?;
+            next = page.repository.pull_requests.next();
+            pull_requests.extend(page.repository.pull_requests.nodes);
+            pages += 1;
+        }
+        let pull_requests_unread_before = next.and_then(|_| oldest_update(&pull_requests));
+        if pages > 1 {
+            // One updated meanwhile moved to the first page before its own was read.
+            let latest = self.read(slug, slug, now_ms, without_search, None)?;
+            pull_requests = replaced_by(latest.repository.pull_requests.nodes, pull_requests);
+        }
+        Ok(Activity {
+            viewer: first.viewer,
+            pull_requests_unread_before,
+            pull_requests,
+            awaiting_review: first.awaiting_review,
+            failed_runs: FailedRuns::default(),
+        })
+    }
+
+    /// One page of the activity of `slug`, searching review requests in `searched`.
     fn read(
         &self,
         slug: &str,
         searched: &str,
         now_ms: u64,
         fields: super::ActivityFields,
-    ) -> Result<(String, Activity), String> {
+        after: Option<&str>,
+    ) -> Result<Page, String> {
         let (owner, name) = slug
             .split_once('/')
             .ok_or_else(|| format!("{slug} is not owner/name"))?;
@@ -452,6 +549,7 @@ impl ActivityReader {
                 "reviews": fields.reviews, "comments": fields.comments, "timeline": fields.timeline,
                 "awaitingReview": fields.awaiting_review,
                 "awaitingReviewSearch": awaiting_review_search(searched),
+                "after": after,
             }),
         )?;
         self.rate_limit.observe(&answer, now_ms);
@@ -460,24 +558,88 @@ impl ActivityReader {
         if fields.awaiting_review && data.search.is_none() {
             return Err(format!("GitHub could not search review requests of {slug}"));
         }
-        let activity = Activity {
+        Ok(Page {
             viewer: data.viewer.login,
-            pull_requests: repository.activity.pull_requests,
+            repository,
             awaiting_review: data.search.map_or_else(Vec::new, |search| search.nodes),
-            failed_runs: Vec::new(),
-        };
-        Ok((repository.name_with_owner, activity))
+        })
     }
 
-    /// The latest failed workflow runs of `slug` (`owner/name`).
-    pub fn failed_runs(&self, slug: &str, now_ms: u64) -> Result<Vec<WorkflowRun>, String> {
-        self.rate_limit.check(now_ms)?;
-        let runs = self.github.rest(&format!(
-            "repos/{slug}/actions/runs?status=failure&per_page=30"
-        ))?;
-        let runs = Runs::deserialize(&runs).map_err(unexpected)?;
-        Ok(runs.workflow_runs)
+    /// The latest failed workflow runs of `slug` (`owner/name`) and, when all of them were created
+    /// after `from`, the ones before them down to it.
+    pub fn failed_runs(
+        &self,
+        slug: &str,
+        now_ms: u64,
+        from: Option<Timestamp>,
+    ) -> Result<FailedRuns, String> {
+        let latest = self.runs_page(slug, now_ms, &format!("per_page={LATEST_RUNS}"))?;
+        let read = FailedRuns::of(latest, LATEST_RUNS);
+        match from {
+            Some(from) if is_after(read.unread_before, Some(from)) => {
+                self.failed_runs_from(slug, now_ms, from)
+            }
+            _ => Ok(read),
+        }
     }
+
+    fn failed_runs_from(
+        &self,
+        slug: &str,
+        now_ms: u64,
+        from: Timestamp,
+    ) -> Result<FailedRuns, String> {
+        let created = from.strftime("%Y-%m-%dT%H:%M:%SZ");
+        let mut runs = Vec::new();
+        for page in 1..=MAX_CATCH_UP_RUN_PAGES {
+            let filter =
+                format!("per_page={CATCH_UP_RUNS_PAGE}&page={page}&created=%3E%3D{created}");
+            runs.extend(self.runs_page(slug, now_ms, &filter)?);
+            if runs.len() < page * CATCH_UP_RUNS_PAGE {
+                break;
+            }
+        }
+        Ok(FailedRuns::of(
+            runs,
+            MAX_CATCH_UP_RUN_PAGES * CATCH_UP_RUNS_PAGE,
+        ))
+    }
+
+    fn runs_page(&self, slug: &str, now_ms: u64, filter: &str) -> Result<Vec<WorkflowRun>, String> {
+        self.rate_limit.check(now_ms)?;
+        let path = format!("repos/{slug}/actions/runs?status=failure&{filter}");
+        let page = Runs::deserialize(&self.github.rest(&path)?).map_err(unexpected)?;
+        Ok(page.workflow_runs)
+    }
+}
+
+impl FailedRuns {
+    /// `runs`, newest first, as read with room for `limit`.
+    fn of(runs: Vec<WorkflowRun>, limit: usize) -> Self {
+        let oldest = runs.last().and_then(|run| parse_rfc3339(&run.created_at));
+        Self {
+            unread_before: oldest.filter(|_| runs.len() >= limit),
+            runs,
+        }
+    }
+}
+
+/// `latest`, followed by those of `earlier` it does not have.
+fn replaced_by(latest: Vec<PullRequest>, mut earlier: Vec<PullRequest>) -> Vec<PullRequest> {
+    let numbers: BTreeSet<u64> = latest.iter().map(|pr| pr.number).collect();
+    earlier.retain(|pr| !numbers.contains(&pr.number));
+    latest.into_iter().chain(earlier).collect()
+}
+
+fn oldest_update(pull_requests: &[PullRequest]) -> Option<Timestamp> {
+    pull_requests
+        .last()
+        .and_then(|pr| parse_rfc3339(&pr.updated_at))
+}
+
+/// Whether both instants are known and `instant` is the later one.
+pub(super) fn is_after(instant: Option<Timestamp>, since: Option<Timestamp>) -> bool {
+    since.is_some() && instant > since
 }
 
 fn awaiting_review_search(slug: &str) -> String {

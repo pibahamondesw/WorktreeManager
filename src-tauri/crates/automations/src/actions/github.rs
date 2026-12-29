@@ -4,7 +4,9 @@
 //! GitHub repository of the target repositories of an enabled automation listening is polled
 //! once a minute, backing off after failures as the Linear triggers do: one light query tells
 //! which repositories changed, only those are read in full, and failed runs are only asked for
-//! where an automation listens to them. Each automation keeps
+//! where an automation listens to them. A repository that changed more than one read shows, as
+//! after the app was closed, is read back to the last poll, up to a limit past which the
+//! automation notes in its state that it may have missed activity. Each automation keeps
 //! per repository GitHub's newest instant it has seen and the heads of the open pull requests:
 //! the first poll after it is enabled only records them, and pausing it drops them, so activity
 //! meanwhile never fires it. Pull requests on its own branches and its own comments never fire
@@ -16,6 +18,7 @@ mod tests;
 
 use std::collections::{BTreeMap, HashMap};
 
+use jiff::SignedDuration;
 use serde_json::json;
 
 use super::events::EventRun;
@@ -24,16 +27,23 @@ use super::*;
 use crate::definition::{GithubEventKind, GithubEventTrigger, TargetRepo, GITHUB_OWNER};
 use crate::instants::{parse_rfc3339, rfc3339_millis};
 use crate::scheduler::pool_skip;
-use crate::store::GithubCursor;
+use crate::store::{AutomationState, GithubCursor, MissedActivity};
 use crate::watchers::backoff_ms;
 pub(super) use api::github_slug;
 use api::{
-    Activity, ActivityReader, Comment, PullRequest, Review, Snapshot, TimelineEvent, WorkflowRun,
+    is_after, Activity, ActivityReader, Comment, FailedRuns, PullRequest, Review, Snapshot,
+    TimelineEvent, WorkflowRun,
 };
 pub use api::{CliGithub, GithubActivity};
 
 const INTERVAL_MS: u64 = 60 * 1000;
 const MAX_BACKOFF_MS: u64 = 15 * 60 * 1000;
+/// A repository not read for this long, or since the app started, may have changed unseen.
+const GAP_MS: i64 = 5 * 60 * 1000;
+/// After a gap, reads go back this long before the cursor: a workflow run that failed during it
+/// may have been created, and its pull request updated, up to the longest a GitHub-hosted job
+/// takes before.
+const RUN_DURATION_MARGIN: SignedDuration = SignedDuration::from_hours(6);
 /// Review and comment bodies are cut to this many characters in the payload.
 const MAX_BODY_CHARS: usize = 4000;
 
@@ -84,6 +94,7 @@ struct Poll {
     fields: ActivityFields,
     due_at_ms: i64,
     failures: u32,
+    read_at_ms: Option<i64>,
     /// What was last read of the repository.
     activity: Option<Activity>,
     /// Two reads in a row found the same. GitHub can show a review some seconds after the update
@@ -97,13 +108,25 @@ impl Poll {
         self.settled && self.failures == 0
     }
 
+    /// How far back to read for listeners that saw everything until `since`.
+    fn reads_from(&self, since: Option<Timestamp>, now_ms: i64) -> Option<Timestamp> {
+        let is_gap = self.read_at_ms.map_or(true, |read| now_ms - read > GAP_MS);
+        let margin = if is_gap {
+            RUN_DURATION_MARGIN
+        } else {
+            SignedDuration::ZERO
+        };
+        since.and_then(|since| since.checked_sub(margin).ok())
+    }
+
     /// Brings `activity` up to date, reading the pull requests unless `snapshot` matches it.
     fn refresh(
         &mut self,
         reader: &ActivityReader,
         slug: &str,
         snapshot: Option<Result<Snapshot, String>>,
-        failed_runs: Option<Result<Vec<WorkflowRun>, String>>,
+        failed_runs: Option<Result<FailedRuns, String>>,
+        from: Option<Timestamp>,
         now_ms: u64,
     ) -> Result<&Activity, String> {
         let failed_runs = failed_runs.transpose()?.unwrap_or_default();
@@ -115,7 +138,7 @@ impl Poll {
         let activity = match current {
             Some(activity) => activity,
             None => {
-                let read = reader.activity(slug, now_ms, self.fields)?;
+                let read = reader.activity(slug, now_ms, self.fields, from)?;
                 self.settled = known == Some(read.snapshot());
                 read
             }
@@ -134,6 +157,34 @@ struct Listener<'a> {
     cursor: Option<GithubCursor>,
     /// Whether one of its triggers is for failed runs of the repository.
     wants_runs: bool,
+    /// Whether the search for the owner's review requests finds all its triggers are for.
+    only_searches: bool,
+}
+
+impl Listener<'_> {
+    fn since(&self) -> Option<Timestamp> {
+        let cursor = self.cursor.as_ref().filter(|_| !self.only_searches);
+        cursor.and_then(|cursor| instant(&cursor.since))
+    }
+
+    fn runs_since(&self) -> Option<Timestamp> {
+        let cursor = self.cursor.as_ref().filter(|_| self.wants_runs);
+        cursor.and_then(runs_since)
+    }
+
+    /// When what `activity` leaves unread begins to matter: the last poll, if more changed since
+    /// then than was read.
+    fn missed_since(&self, activity: &Activity) -> Option<Timestamp> {
+        let unread = [
+            (activity.pull_requests_unread_before, self.since()),
+            (activity.failed_runs.unread_before, self.runs_since()),
+        ];
+        unread
+            .into_iter()
+            .filter(|(unread_before, since)| is_after(*unread_before, *since))
+            .filter_map(|(_, since)| since)
+            .min()
+    }
 }
 
 /// One piece of pull request activity, as event triggers match it.
@@ -187,17 +238,22 @@ impl GithubTriggers {
             let failures = std::mem::take(&mut poll.failures);
             let snapshot = snapshots.remove(&slug);
             let failed_runs = failed_runs.remove(&slug);
-            match poll.refresh(&self.reader, &slug, snapshot, failed_runs, asked_at_ms) {
+            let since = listeners.iter().filter_map(Listener::since).min();
+            let from = poll.reads_from(since, now_ms);
+            let reader = &self.reader;
+            let refreshed = poll.refresh(reader, &slug, snapshot, failed_runs, from, asked_at_ms);
+            match refreshed {
                 Ok(activity) => {
                     let polled = format!(
                         "Polled GitHub for {slug}: {} open pull requests, {} failed workflow runs",
                         activity.pull_requests.len(),
-                        activity.failed_runs.len()
+                        activity.failed_runs.runs.len()
                     );
                     log::info!("{polled}");
                     for listener in listeners {
                         runs.extend(see(store, executor, listener, &slug, activity, now));
                     }
+                    poll.read_at_ms = Some(now_ms);
                 }
                 Err(error) => {
                     poll.failures = failures + 1;
@@ -216,11 +272,16 @@ impl GithubTriggers {
         &self,
         listening: &BTreeMap<String, Vec<Listener>>,
         now_ms: u64,
-    ) -> HashMap<String, Result<Vec<WorkflowRun>, String>> {
+    ) -> HashMap<String, Result<FailedRuns, String>> {
         listening
             .iter()
             .filter(|(_, listeners)| listeners.iter().any(|listener| listener.wants_runs))
-            .map(|(slug, _)| (slug.clone(), self.reader.failed_runs(slug, now_ms)))
+            .map(|(slug, listeners)| {
+                let since = listeners.iter().filter_map(Listener::runs_since).min();
+                let from = self.polls[slug].reads_from(since, now_ms as i64);
+                let runs = self.reader.failed_runs(slug, now_ms, from);
+                (slug.clone(), runs)
+            })
             .collect()
     }
 
@@ -265,7 +326,7 @@ impl GithubTriggers {
             };
             if !state.enabled {
                 if !state.github_cursor.is_empty() {
-                    update_cursors(store, definition, |cursors| cursors.clear());
+                    update_state(store, definition, |state| state.github_cursor.clear());
                 }
                 continue;
             }
@@ -284,6 +345,10 @@ impl GithubTriggers {
                     wants_runs: triggers.iter().any(|trigger| {
                         trigger.kind == GithubEventKind::CiFailed && listens(trigger, &repo.id)
                     }),
+                    only_searches: triggers
+                        .iter()
+                        .filter(|trigger| listens(trigger, &repo.id))
+                        .all(is_searched),
                 });
             }
         }
@@ -308,6 +373,11 @@ impl GithubTriggers {
     }
 }
 
+fn is_searched(trigger: &GithubEventTrigger) -> bool {
+    trigger.kind == GithubEventKind::ReviewRequested
+        && trigger.reviewer.as_deref() == Some(GITHUB_OWNER)
+}
+
 fn listens(trigger: &GithubEventTrigger, repo_id: &str) -> bool {
     trigger.repo.as_deref().map_or(true, |repo| repo == repo_id)
 }
@@ -323,6 +393,7 @@ fn see(
     now: Timestamp,
 ) -> Vec<EventRun> {
     let definition = listener.definition;
+    let missed_since = listener.missed_since(activity);
     let cursor = listener
         .cursor
         .filter(|cursor| instant(&cursor.since).is_some());
@@ -338,7 +409,7 @@ fn see(
             heads: heads(activity),
             runs_since: Some(stamp(now)),
         };
-        save_cursor(store, definition, slug, baseline);
+        save_seen(store, definition, slug, baseline, None);
         return Vec::new();
     };
     let own = Own::of(definition);
@@ -370,7 +441,20 @@ fn see(
     if !listener.wants_runs {
         seen.runs_since = Some(stamp(now));
     }
-    save_cursor(store, definition, slug, seen);
+    let missed = missed_since.map(|since| MissedActivity {
+        at: stamp(now),
+        since: stamp(since),
+    });
+    let is_missing = missed.is_some();
+    save_seen(store, definition, slug, seen, missed);
+    if is_missing {
+        let unread = format!(
+            "{} may have missed activity of {slug}: too much changed since its last poll",
+            definition.name
+        );
+        log::warn!("{unread}");
+        executor.inbox_changed(&definition.name);
+    }
     runs
 }
 
@@ -411,6 +495,7 @@ fn advanced(cursor: GithubCursor, activity: &Activity) -> GithubCursor {
     let runs_since = runs_since(&cursor);
     let newest_run = activity
         .failed_runs
+        .runs
         .iter()
         .filter_map(|run| instant(&run.updated_at))
         .max();
@@ -425,25 +510,29 @@ fn runs_since(cursor: &GithubCursor) -> Option<Timestamp> {
     instant(cursor.runs_since.as_ref().unwrap_or(&cursor.since))
 }
 
-fn save_cursor(
+fn save_seen(
     store: &RunStore,
     definition: &AutomationDefinition,
     slug: &str,
     cursor: GithubCursor,
+    missed: Option<MissedActivity>,
 ) {
-    update_cursors(store, definition, |cursors| {
-        cursors.insert(slug.to_string(), cursor);
+    update_state(store, definition, |state| {
+        state.github_cursor.insert(slug.to_string(), cursor);
+        if let Some(missed) = missed {
+            state.github_missed.insert(slug.to_string(), missed);
+        }
     });
 }
 
-fn update_cursors(
+fn update_state(
     store: &RunStore,
     definition: &AutomationDefinition,
-    update: impl FnOnce(&mut BTreeMap<String, GithubCursor>),
+    update: impl FnOnce(&mut AutomationState),
 ) {
     let saved = store.writer(&definition.name).and_then(|writer| {
         let mut state = store.state(&definition.name)?;
-        update(&mut state.github_cursor);
+        update(&mut state);
         writer.save_state(&state)
     });
     if let Err(error) = saved {
@@ -561,6 +650,7 @@ fn changes<'a>(activity: &'a Activity, cursor: &GithubCursor, own: &Own) -> Vec<
     }
     for run in activity
         .failed_runs
+        .runs
         .iter()
         .filter(|run| instant(&run.updated_at) > runs_since(cursor))
     {

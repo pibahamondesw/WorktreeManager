@@ -159,6 +159,9 @@ pub struct AutomationState {
     /// How far GitHub event triggers have seen each `owner/name` repository.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub github_cursor: BTreeMap<String, GithubCursor>,
+    /// The latest time more changed in each `owner/name` repository than its triggers could read.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub github_missed: BTreeMap<String, MissedActivity>,
     /// When CircleCI event triggers started listening: workflows and jobs that stopped after it
     /// fire.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -196,6 +199,13 @@ pub struct GithubCursor {
     pub runs_since: Option<String>,
 }
 
+/// Activity after `since` that a poll at `at` left unread.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MissedActivity {
+    pub at: String,
+    pub since: String,
+}
+
 /// What Slack event triggers have seen.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -225,6 +235,7 @@ impl Default for AutomationState {
             cursor: None,
             linear_cursor: None,
             github_cursor: BTreeMap::new(),
+            github_missed: BTreeMap::new(),
             circleci_cursor: None,
             slack_cursor: None,
             last_toggle: None,

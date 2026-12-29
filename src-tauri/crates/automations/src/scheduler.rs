@@ -108,6 +108,9 @@ pub trait Executor: Send + Sync {
     /// Drives the campaign's retried items awaiting a free slot, then takes new items into the
     /// slots still free.
     fn refill(&self, _automation: &str) {}
+
+    /// The automation's Inbox entries changed without any of its runs doing so.
+    fn inbox_changed(&self, _automation: &str) {}
 }
 
 pub struct Automation {

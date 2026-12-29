@@ -114,11 +114,15 @@ fn with_runs_since(runs_since: &str, cursor: GithubCursor) -> GithubCursor {
 }
 
 #[derive(Default)]
-struct FakeExecutor(Mutex<Vec<(RunRequest, Option<Value>)>>);
+struct FakeExecutor(Mutex<Vec<(RunRequest, Option<Value>)>>, Mutex<Vec<String>>);
 
 impl Executor for FakeExecutor {
     fn execute(&self, request: RunRequest, payload: Option<Value>) {
         self.0.lock().unwrap().push((request, payload));
+    }
+
+    fn inbox_changed(&self, automation: &str) {
+        self.1.lock().unwrap().push(automation.into());
     }
 }
 
@@ -136,6 +140,7 @@ struct FakeGithub {
     selections: Mutex<Vec<Value>>,
     asked_snapshots: Mutex<Vec<Vec<String>>>,
     asked_runs: Mutex<Vec<String>>,
+    run_filters: Mutex<Vec<String>>,
     runs_asked_after_snapshots: Mutex<bool>,
     resolved: Mutex<Vec<String>>,
     /// The current name of each renamed repository, by its former one.
@@ -277,7 +282,11 @@ impl GithubActivity for FakeGithub {
     fn rest(&self, path: &str) -> Result<Value, GithubError> {
         let slug = path
             .strip_prefix("repos/")
-            .and_then(|rest| rest.strip_suffix("/actions/runs?status=failure&per_page=30"))
+            .and_then(|rest| rest.split_once("/actions/runs?status=failure&"))
+            .map(|(slug, filter)| {
+                self.run_filters.lock().unwrap().push(filter.into());
+                slug
+            })
             .unwrap();
         self.asked_runs.lock().unwrap().push(slug.into());
         *self.runs_asked_after_snapshots.lock().unwrap() =
@@ -292,7 +301,9 @@ fn answer(pull_requests: Vec<Value>) -> Value {
     json!({ "data": {
         "rateLimit": { "remaining": 4000, "resetAt": T0 },
         "viewer": { "login": "ada" },
-        "repository": { "pullRequests": { "nodes": pull_requests } },
+        "repository": { "pullRequests": {
+            "pageInfo": { "hasNextPage": false, "endCursor": null }, "nodes": pull_requests
+        } },
         "search": { "nodes": [] }
     }})
 }
@@ -354,7 +365,7 @@ fn run(id: u64, attempt: u64, updated_at: &str, prs: &[u64], head: &str) -> Valu
     json!({
         "id": id, "run_attempt": attempt, "name": "CI", "head_sha": head,
         "html_url": format!("https://github.com/acme/api/actions/runs/{id}"),
-        "updated_at": updated_at, "event": "pull_request", "conclusion": "failure",
+        "created_at": updated_at, "updated_at": updated_at, "event": "pull_request", "conclusion": "failure",
         "pull_requests": prs.iter().map(|number| json!({ "number": number })).collect::<Vec<_>>()
     })
 }
@@ -1364,7 +1375,7 @@ fn the_reader_reports_unexpected_answers() {
     let reader = ActivityReader::new(github.clone());
     assert_eq!(
         reader
-            .activity("acme", 0, ActivityFields::default())
+            .activity("acme", 0, ActivityFields::default(), None)
             .unwrap_err(),
         "acme is not owner/name"
     );
@@ -1374,23 +1385,23 @@ fn the_reader_reports_unexpected_answers() {
     );
     assert_eq!(
         reader
-            .activity("acme/api", 0, ActivityFields::default())
+            .activity("acme/api", 0, ActivityFields::default(), None)
             .unwrap_err(),
         "GitHub has no repository acme/api"
     );
     github.answer("acme/api", Ok(json!({ "errors": [{ "message": "Bad" }] })));
     assert!(reader
-        .activity("acme/api", 0, ActivityFields::default())
+        .activity("acme/api", 0, ActivityFields::default(), None)
         .unwrap_err()
         .starts_with("Unexpected GitHub answer"));
     github.answer_runs("acme/api", json!({ "message": "Not Found" }));
     assert!(reader
-        .failed_runs("acme/api", 0)
+        .failed_runs("acme/api", 0, None)
         .unwrap_err()
         .starts_with("Unexpected GitHub answer"));
     github.answer_runs(
         "acme/api",
-        json!({ "workflow_runs": [{ "id": 1, "run_attempt": 1, "head_sha": "h", "html_url": "u", "updated_at": T0, "pull_requests": [{ "number": 4 }] }] }),
+        json!({ "workflow_runs": [{ "id": 1, "run_attempt": 1, "head_sha": "h", "html_url": "u", "created_at": T0, "updated_at": T0, "pull_requests": [{ "number": 4 }] }] }),
     );
     let bare = answer(vec![json!({
         "number": 4, "title": "T", "url": "u", "createdAt": T0, "updatedAt": T0,
@@ -1399,7 +1410,7 @@ fn the_reader_reports_unexpected_answers() {
     })]);
     github.answer("acme/api", Ok(bare));
     let activity = reader
-        .activity("acme/api", 0, ActivityFields::default())
+        .activity("acme/api", 0, ActivityFields::default(), None)
         .unwrap();
     assert_eq!(activity.viewer, "ada");
     let parsed = &activity.pull_requests[0];
@@ -1408,7 +1419,7 @@ fn the_reader_reports_unexpected_answers() {
         ("", None)
     );
     assert!(parsed.labels.is_empty() && parsed.reviews.is_empty() && !parsed.is_draft);
-    let failed_runs = reader.failed_runs("acme/api", 0).unwrap();
+    let failed_runs = reader.failed_runs("acme/api", 0, None).unwrap().runs;
     assert_eq!(failed_runs[0].pull_requests, [4]);
     assert_eq!(failed_runs[0].name, None);
 }
@@ -1569,7 +1580,7 @@ trigger:
         queries.last().unwrap(),
         &json!({
             "owner":"acme", "name":"api", "reviews":true, "comments":true, "timeline":true,
-            "awaitingReview":true,
+            "awaitingReview":true, "after":null,
             "awaitingReviewSearch":"is:open is:pr user-review-requested:@me repo:acme/api sort:updated-desc"
         })
     );
@@ -1601,4 +1612,300 @@ trigger:
     assert_eq!(requested("pr.review_requested", 300), (false, false, true));
     assert_eq!(requested("pr.assigned", 360), (false, false, true));
     assert_eq!(requested("pr.labeled", 420), (false, false, true));
+}
+
+const CLOSED_AT: &str = "2026-11-10T09:00:00Z";
+
+/// A page of pull requests updated by a mention of the owner, with `more` after it or not.
+fn page_of(numbers: std::ops::Range<u64>, updated_at: &str, more: bool) -> Value {
+    let prs = numbers.map(|number| {
+        let mut pr = ada(number, "2026-11-01T00:00:00Z", "same", "feat/x");
+        pr["updatedAt"] = json!(updated_at);
+        pr["comments"]["nodes"] = json!([comment(number, "bob", "@ada look", updated_at)]);
+        pr
+    });
+    let mut page = answer(prs.collect());
+    page["data"]["repository"]["pullRequests"]["pageInfo"] =
+        json!({ "hasNextPage": more, "endCursor": format!("after {updated_at}") });
+    page
+}
+
+fn closed_while_listening_to(event: &str) -> Harness {
+    let harness = Harness::new();
+    harness.scratch.define(
+        "closed",
+        &format!(
+            "target: {{ workspace: Acme, repos: [api] }}
+concurrency: {{ max_runs: 9 }}
+pools: {{ active: 999 }}
+trigger:
+  event: [{{ source: github, type: {event} }}]
+"
+        ),
+    );
+    harness
+        .scratch
+        .set_state("closed", true, &[("acme/api", cursor(CLOSED_AT, &[]))]);
+    harness
+}
+
+fn answer_pages(harness: &Harness, pages: Vec<Value>) {
+    for page in pages {
+        harness.github.answer("acme/api", Ok(page));
+    }
+}
+
+fn pages_asked_after(harness: &Harness) -> Vec<Value> {
+    let selections = std::mem::take(&mut *harness.github.selections.lock().unwrap());
+    selections
+        .iter()
+        .map(|asked| asked["after"].clone())
+        .collect()
+}
+
+fn missed(harness: &Harness) -> BTreeMap<String, MissedActivity> {
+    harness
+        .scratch
+        .store()
+        .state("closed")
+        .unwrap()
+        .github_missed
+}
+
+#[test]
+fn pull_requests_past_the_first_page_changed_while_closed_fire() {
+    let mut harness = closed_while_listening_to("pr.mentioned");
+    answer_pages(
+        &harness,
+        vec![
+            page_of(1..3, "2026-11-10T11:00:00Z", true),
+            page_of(3..5, "2026-11-10T10:00:00Z", true),
+            page_of(5..7, "2026-11-10T02:00:00Z", true),
+            page_of(1..3, "2026-11-10T11:00:00Z", true),
+        ],
+    );
+
+    let keys: Vec<_> = harness
+        .poll(0)
+        .into_iter()
+        .map(|(_, key, ..)| key)
+        .collect();
+
+    assert_eq!(
+        keys,
+        [
+            "pr:1:mentioned:1",
+            "pr:2:mentioned:2",
+            "pr:3:mentioned:3",
+            "pr:4:mentioned:4"
+        ]
+    );
+    assert_eq!(
+        pages_asked_after(&harness),
+        [
+            Value::Null,
+            json!("after 2026-11-10T11:00:00Z"),
+            json!("after 2026-11-10T10:00:00Z"),
+            Value::Null
+        ]
+    );
+    assert_eq!(missed(&harness), BTreeMap::new());
+    assert!(harness.executor.1.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_first_page_reaching_the_last_poll_is_the_only_one_read() {
+    let mut harness = closed_while_listening_to("pr.mentioned");
+    answer_pages(&harness, vec![page_of(1..3, "2026-11-10T02:59:00Z", true)]);
+
+    assert_eq!(harness.poll(0), Vec::new());
+
+    assert_eq!(pages_asked_after(&harness), [Value::Null]);
+}
+
+#[test]
+fn a_first_poll_reads_one_page() {
+    let mut harness = closed_while_listening_to("pr.mentioned");
+    harness.scratch.set_state("closed", true, &[]);
+    answer_pages(&harness, vec![page_of(1..3, "2026-11-10T11:00:00Z", true)]);
+
+    assert_eq!(harness.poll(0), Vec::new());
+
+    assert_eq!(pages_asked_after(&harness), [Value::Null]);
+    assert_eq!(missed(&harness), BTreeMap::new());
+}
+
+#[test]
+fn a_page_that_fails_while_catching_up_leaves_everything_pending() {
+    let mut harness = closed_while_listening_to("pr.mentioned");
+    let first = page_of(1..2, "2026-11-10T11:00:00Z", true);
+    harness.github.answer("acme/api", Ok(first.clone()));
+    harness
+        .github
+        .answer("acme/api", Err("GitHub command timed out".into()));
+    assert_eq!(harness.poll(0), Vec::new());
+    assert_eq!(
+        harness.scratch.cursors("closed")["acme/api"].since,
+        CLOSED_AT
+    );
+
+    answer_pages(
+        &harness,
+        vec![first, page_of(2..3, "2026-11-10T10:00:00Z", false)],
+    );
+    assert_eq!(harness.poll(120).len(), 2);
+}
+
+#[test]
+fn pull_requests_past_the_limit_are_noted_once_as_missed() {
+    let mut harness = closed_while_listening_to("pr.mentioned");
+    let pages = (1..=10)
+        .chain([1])
+        .map(|number| page_of(number..number + 1, "2026-11-10T11:00:00Z", true));
+    answer_pages(&harness, pages.collect());
+
+    assert_eq!(harness.poll(0).len(), 10);
+
+    let noted = BTreeMap::from([(
+        "acme/api".to_string(),
+        MissedActivity {
+            at: T0.into(),
+            since: "2026-11-10T09:00:00.000Z".into(),
+        },
+    )]);
+    assert_eq!(pages_asked_after(&harness).len(), 11);
+    assert_eq!(missed(&harness), noted);
+    assert_eq!(*harness.executor.1.lock().unwrap(), ["closed"]);
+
+    harness.poll(60);
+    assert_eq!(missed(&harness), noted);
+    assert_eq!(*harness.executor.1.lock().unwrap(), ["closed"]);
+}
+
+#[test]
+fn the_snapshot_of_a_catch_up_matches_the_first_page() {
+    let pull_requests = |count: u64| {
+        let page = page_of(0..count, T0, false);
+        let nodes = &page["data"]["repository"]["pullRequests"]["nodes"];
+        serde_json::from_value(nodes.clone()).unwrap()
+    };
+    let snapshot = |count| {
+        let read = Activity {
+            pull_requests: pull_requests(count),
+            ..Activity::default()
+        };
+        read.snapshot()
+    };
+    assert_eq!(snapshot(120), snapshot(50));
+    assert_ne!(snapshot(50), snapshot(49));
+}
+
+fn failed_at(ids: std::ops::Range<u64>, updated_at: &str) -> Value {
+    let runs = ids.map(|id| run(id, 1, updated_at, &[1], "h1"));
+    json!({ "workflow_runs": runs.collect::<Vec<_>>() })
+}
+
+fn closed_with_failed_runs(pages: Vec<Value>) -> Harness {
+    let harness = closed_while_listening_to("pr.ci_failed");
+    answer_pages(&harness, vec![answer(vec![old_pr()])]);
+    for page in pages {
+        harness.github.answer_runs("acme/api", page);
+    }
+    harness
+}
+
+#[test]
+fn failed_runs_past_the_latest_while_closed_fire() {
+    let mut harness = closed_with_failed_runs(vec![
+        failed_at(100..130, "2026-11-10T11:00:00Z"),
+        failed_at(100..200, "2026-11-10T11:00:00Z"),
+        failed_at(200..203, "2026-11-10T10:00:00Z"),
+    ]);
+
+    assert_eq!(harness.poll(0).len(), 103);
+
+    assert_eq!(
+        *harness.github.run_filters.lock().unwrap(),
+        [
+            "per_page=30",
+            "per_page=100&page=1&created=%3E%3D2026-11-10T03:00:00Z",
+            "per_page=100&page=2&created=%3E%3D2026-11-10T03:00:00Z"
+        ]
+    );
+    assert_eq!(missed(&harness), BTreeMap::new());
+}
+
+#[test]
+fn latest_failed_runs_reaching_the_last_poll_are_the_only_ones_read() {
+    let mut harness = closed_with_failed_runs(vec![failed_at(100..130, "2026-11-10T02:59:00Z")]);
+
+    assert_eq!(harness.poll(0), Vec::new());
+
+    assert_eq!(*harness.github.run_filters.lock().unwrap(), ["per_page=30"]);
+}
+
+#[test]
+fn failed_runs_past_the_limit_are_noted_as_missed() {
+    let mut pages = vec![failed_at(0..30, "2026-11-10T11:00:00Z")];
+    pages.extend((0..5).map(|_| failed_at(0..100, "2026-11-10T11:00:00Z")));
+    let mut harness = closed_with_failed_runs(pages);
+
+    harness.poll(0);
+
+    assert_eq!(harness.github.run_filters.lock().unwrap().len(), 6);
+    assert_eq!(
+        missed(&harness)["acme/api"].since,
+        "2026-11-10T09:00:00.000Z"
+    );
+}
+
+#[test]
+fn a_pull_request_updated_while_catching_up_keeps_its_earlier_activity() {
+    let mut harness = closed_while_listening_to("pr.mentioned");
+    let mut moved = page_of(9..10, "2026-11-10T10:00:00Z", true);
+    let updated_at = "/data/repository/pullRequests/nodes/0/updatedAt";
+    *moved.pointer_mut(updated_at).unwrap() = json!("2026-11-10T11:59:00Z");
+    answer_pages(
+        &harness,
+        vec![
+            page_of(1..2, "2026-11-10T11:00:00Z", true),
+            page_of(2..3, "2026-11-10T02:00:00Z", false),
+            moved,
+        ],
+    );
+
+    let keys: Vec<_> = harness
+        .poll(0)
+        .into_iter()
+        .map(|(_, key, ..)| key)
+        .collect();
+
+    assert_eq!(keys, ["pr:9:mentioned:9", "pr:1:mentioned:1"]);
+}
+
+#[test]
+fn a_poll_soon_after_another_does_not_read_past_its_cursor() {
+    let mut harness = closed_while_listening_to("pr.mentioned");
+    answer_pages(
+        &harness,
+        vec![
+            page_of(1..3, "2026-11-10T02:00:00Z", true),
+            page_of(1..3, "2026-11-10T08:59:00Z", true),
+        ],
+    );
+    harness.poll(0);
+    harness.poll(60);
+
+    assert_eq!(pages_asked_after(&harness), [Value::Null, Value::Null]);
+}
+
+#[test]
+fn requests_the_search_finds_need_no_catching_up() {
+    let mut harness = closed_while_listening_to("pr.review_requested");
+    answer_pages(&harness, vec![page_of(1..3, "2026-11-10T11:00:00Z", true)]);
+
+    harness.poll(0);
+
+    assert_eq!(pages_asked_after(&harness), [Value::Null]);
+    assert_eq!(missed(&harness), BTreeMap::new());
 }
