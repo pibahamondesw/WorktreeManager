@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::login_shell::LoginShell;
 
-use wtm_base::github::CheckState;
+use wtm_base::github::{current_checks, CheckContext, CheckState, CHECK_CONTEXT_FIELDS};
 pub use wtm_base::github::{repo_alias, run_gh_launch, run_process, GithubError, GithubFailure};
 
 #[derive(serde::Serialize, Debug, PartialEq)]
@@ -92,7 +93,7 @@ fn batch_payload(repos: &PrsByRepo) -> Value {
     for (index, (slug, numbers)) in repos.iter().enumerate() {
         let (owner, name) = slug.split_once('/').unwrap_or_default();
         let fields = numbers.iter().map(|number| format!(
-            "pr{number}: pullRequest(number: {number}) {{ state isDraft mergeable reviewDecision latestReviews(first: 20) {{ nodes {{ state author {{ __typename }} }} }} latestOpinionatedReviews(first: 20) {{ nodes {{ state author {{ __typename }} }} }} labels(first: 20) {{ nodes {{ name color }} }} commits(last: 1) {{ nodes {{ commit {{ oid statusCheckRollup {{ state contexts(first: 1) {{ totalCount checkRunCountsByState {{ state count }} statusContextCountsByState {{ state count }} }} }} }} }} }} }}"
+            "pr{number}: pullRequest(number: {number}) {{ state isDraft mergeable reviewDecision latestReviews(first: 20) {{ nodes {{ state author {{ __typename }} }} }} latestOpinionatedReviews(first: 20) {{ nodes {{ state author {{ __typename }} }} }} labels(first: 20) {{ nodes {{ name color }} }} commits(last: 1) {{ nodes {{ commit {{ oid statusCheckRollup {{ state contexts(first: 100) {{ totalCount nodes {{ {CHECK_CONTEXT_FIELDS} }} checkRunCountsByState {{ state count }} statusContextCountsByState {{ state count }} }} }} }} }} }} }}"
         )).collect::<Vec<_>>().join(" ");
         let alias = repo_alias(index);
         parameters.push(format!("$owner{index}: String!, $name{index}: String!"));
@@ -120,21 +121,69 @@ fn count_checks_in(contexts: &Value, state: CheckState) -> u64 {
         .sum()
 }
 
-struct ChecksProgress {
-    total: u64,
-    done: u64,
-    failed: u64,
+fn check_contexts(contexts: &Value) -> Vec<CheckContext> {
+    contexts["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|node| CheckContext::deserialize(node).ok())
+        .collect()
 }
 
-fn checks_progress(pr: &Value) -> Option<ChecksProgress> {
-    let contexts = pr.pointer("/commits/nodes/0/commit/statusCheckRollup/contexts")?;
-    let total = contexts["totalCount"].as_u64()?;
-    let unfinished = count_checks_in(contexts, CheckState::Running);
-    Some(ChecksProgress {
-        total,
-        done: total.saturating_sub(unfinished),
-        failed: count_checks_in(contexts, CheckState::Failing),
-    })
+struct ChecksProgress {
+    ci: &'static str,
+    total: Option<u64>,
+    done: Option<u64>,
+    failed: Option<u64>,
+}
+
+impl ChecksProgress {
+    fn of(pr: &Value) -> Self {
+        let rollup = pr
+            .pointer("/commits/nodes/0/commit/statusCheckRollup")
+            .unwrap_or(&Value::Null);
+        let contexts = &rollup["contexts"];
+        let read = check_contexts(contexts);
+        match contexts["totalCount"].as_u64() {
+            Some(total) if total > 0 && total == read.len() as u64 => Self::of_current(&read),
+            total => Self::as_github_counts(rollup, total),
+        }
+    }
+
+    fn of_current(contexts: &[CheckContext]) -> Self {
+        let checks = current_checks(contexts);
+        let count = |state| checks.iter().filter(|check| check.state == state).count() as u64;
+        let (total, running) = (checks.len() as u64, count(CheckState::Running));
+        let failed = count(CheckState::Failing);
+        Self {
+            ci: match (failed, running) {
+                (0, 0) => "passing",
+                (0, _) => "running",
+                _ => "failing",
+            },
+            total: Some(total),
+            done: Some(total - running),
+            failed: Some(failed),
+        }
+    }
+
+    /// For a PR with more checks than one page: GitHub's counts include the replaced executions.
+    fn as_github_counts(rollup: &Value, total: Option<u64>) -> Self {
+        let contexts = &rollup["contexts"];
+        let unfinished = count_checks_in(contexts, CheckState::Running);
+        Self {
+            ci: match rollup["state"].as_str() {
+                Some("SUCCESS") => "passing",
+                Some("FAILURE" | "ERROR") => "failing",
+                Some("PENDING" | "EXPECTED") => "running",
+                None => "none",
+                _ => "unknown",
+            },
+            total,
+            done: total.map(|total| total.saturating_sub(unfinished)),
+            failed: total.map(|_| count_checks_in(contexts, CheckState::Failing)),
+        }
+    }
 }
 
 fn reviews<'a>(pr: &'a Value, list: &str) -> impl Iterator<Item = &'a Value> {
@@ -188,29 +237,19 @@ fn repo_statuses(repo: &Value) -> HashMap<u32, GithubPrStatus> {
         let Some(is_draft) = pr["isDraft"].as_bool() else {
             continue;
         };
-        let ci = match pr
-            .pointer("/commits/nodes/0/commit/statusCheckRollup/state")
-            .and_then(Value::as_str)
-        {
-            Some("SUCCESS") => "passing",
-            Some("FAILURE" | "ERROR") => "failing",
-            Some("PENDING" | "EXPECTED") => "running",
-            None => "none",
-            _ => "unknown",
-        };
         let review = match pr["reviewDecision"].as_str() {
             Some("APPROVED") => "approved",
             Some("CHANGES_REQUESTED") => "changes_requested",
             _ if has_comment_review_only(pr) => "commented",
             _ => "pending",
         };
-        let progress = checks_progress(pr);
+        let checks = ChecksProgress::of(pr);
         statuses.insert(
             number,
             GithubPrStatus {
                 state: state.into(),
                 is_draft,
-                ci: ci.into(),
+                ci: checks.ci.into(),
                 review: review.into(),
                 has_conflicts: pr["mergeable"].as_str() == Some("CONFLICTING"),
                 head_sha: pr
@@ -229,9 +268,9 @@ fn repo_statuses(repo: &Value) -> HashMap<u32, GithubPrStatus> {
                         })
                     })
                     .collect(),
-                checks_total: progress.as_ref().map(|p| p.total),
-                checks_done: progress.as_ref().map(|p| p.done),
-                checks_failed: progress.as_ref().map(|p| p.failed),
+                checks_total: checks.total,
+                checks_done: checks.done,
+                checks_failed: checks.failed,
                 reviewed_by: match review {
                     "approved" => {
                         Some(reviewed_by(pr, "latestOpinionatedReviews", "APPROVED").into())
@@ -303,7 +342,7 @@ fn checks_payload(repo_slug: &str, number: u32) -> Result<Value, String> {
         return Err("Invalid pull request number".into());
     }
     Ok(json!({
-        "query": "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename ... on CheckRun { name status conclusion detailsUrl } ... on StatusContext { context state targetUrl } } } } } } } } } }",
+        "query": format!("query($owner: String!, $name: String!, $number: Int!) {{ repository(owner: $owner, name: $name) {{ pullRequest(number: $number) {{ commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ contexts(first: 100) {{ totalCount nodes {{ {CHECK_CONTEXT_FIELDS} }} }} }} }} }} }} }} }} }}"),
         "variables": {"owner": owner, "name": name, "number": number},
     }))
 }
@@ -317,34 +356,21 @@ fn parse_checks(bytes: &[u8]) -> Result<GithubPrChecks, String> {
     let contexts = pr
         .pointer("/commits/nodes/0/commit/statusCheckRollup/contexts")
         .unwrap_or(&Value::Null);
-    let mut checks: Vec<_> = contexts["nodes"]
-        .as_array()
+    let read = check_contexts(contexts);
+    let mut checks: Vec<_> = current_checks(&read)
         .into_iter()
-        .flatten()
-        .filter_map(|node| {
-            let text = |key: &str| node[key].as_str();
-            let (name, state, url) = match text("__typename")? {
-                "CheckRun" => (
-                    text("name")?,
-                    CheckState::of_check_run(text("status")?, text("conclusion")),
-                    text("detailsUrl"),
-                ),
-                "StatusContext" => (
-                    text("context")?,
-                    CheckState::of(text("state")?),
-                    text("targetUrl"),
-                ),
-                _ => return None,
-            };
-            Some(GithubPrCheck {
-                name: name.to_owned(),
-                state,
-                url: url.filter(|url| !url.is_empty()).map(str::to_owned),
-            })
+        .map(|check| GithubPrCheck {
+            name: check.name.to_owned(),
+            state: check.state,
+            url: check.url.filter(|url| !url.is_empty()).map(str::to_owned),
         })
         .collect();
     checks.sort_by(|a, b| (a.state, &a.name).cmp(&(b.state, &b.name)));
-    let total = contexts["totalCount"].as_u64().unwrap_or_default();
+    let replaced = (read.len() - checks.len()) as u64;
+    let total = contexts["totalCount"]
+        .as_u64()
+        .unwrap_or_default()
+        .saturating_sub(replaced);
     Ok(GithubPrChecks { checks, total })
 }
 
@@ -676,6 +702,84 @@ mod tests {
         );
         assert_eq!(checks[1].url.as_deref(), Some("https://ci/build"));
         assert_eq!(checks[6].url, None);
+    }
+
+    /// Check `id` of a workflow's run `id`, listed from the newest run as GitHub may do.
+    fn job(id: u64, name: &str, conclusion: &str) -> Value {
+        json!({"__typename": "CheckRun", "databaseId": id, "name": name, "status": "COMPLETED",
+            "conclusion": conclusion, "startedAt": format!("2026-11-05T12:0{id}:00Z"),
+            "checkSuite": {"workflowRun": {"databaseId": id, "event": "pull_request", "workflow": {"databaseId": 1}}}})
+    }
+
+    #[test]
+    fn lists_only_the_newest_execution_of_a_check() {
+        let bytes = serde_json::to_vec(&json!({"data": {"repository": {"pullRequest": {"commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {
+            "totalCount": 130, "nodes": [job(2, "test", "SUCCESS"), job(1, "test", "CANCELLED")]
+        }}}}]}}}}}))
+        .unwrap();
+        let GithubPrChecks { checks, total } = parse_checks(&bytes).unwrap();
+        assert_eq!(total, 129);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].state, CheckState::Passing);
+    }
+
+    fn status_of_checks(github_state: &str, total: u64, nodes: Value) -> GithubPrStatus {
+        let bytes = serde_json::to_vec(&json!({"data": {"repository": {"pr1": {
+            "state": "OPEN", "isDraft": false, "commits": {"nodes": [{"commit": {"statusCheckRollup": {
+                "state": github_state, "contexts": {"totalCount": total, "nodes": nodes,
+                    "checkRunCountsByState": [{"state": "CANCELLED", "count": 1}, {"state": "SUCCESS", "count": total - 1}]}
+            }}}]}
+        }}}}))
+        .unwrap();
+        parse_statuses(&bytes).unwrap().remove(&1).unwrap()
+    }
+
+    fn checks_summary(status: &GithubPrStatus) -> (&str, Option<u64>, Option<u64>, Option<u64>) {
+        (
+            &status.ci,
+            status.checks_total,
+            status.checks_done,
+            status.checks_failed,
+        )
+    }
+
+    #[test]
+    fn a_status_counts_only_the_newest_execution_of_a_check() {
+        let replaced = json!([job(2, "test", "SUCCESS"), job(1, "test", "CANCELLED")]);
+        let status = status_of_checks("FAILURE", 2, replaced);
+        assert_eq!(
+            checks_summary(&status),
+            ("passing", Some(1), Some(1), Some(0))
+        );
+
+        let failed_again = json!([job(2, "test", "FAILURE"), job(1, "test", "SUCCESS")]);
+        let status = status_of_checks("FAILURE", 2, failed_again);
+        assert_eq!(
+            checks_summary(&status),
+            ("failing", Some(1), Some(1), Some(1))
+        );
+    }
+
+    #[test]
+    fn a_status_runs_until_the_newest_execution_finishes() {
+        let mut running = job(2, "test", "SUCCESS");
+        running["status"] = json!("IN_PROGRESS");
+        let nodes = json!([running, job(1, "test", "CANCELLED")]);
+        let status = status_of_checks("FAILURE", 2, nodes);
+        assert_eq!(
+            checks_summary(&status),
+            ("running", Some(1), Some(0), Some(0))
+        );
+    }
+
+    #[test]
+    fn a_status_with_more_checks_than_one_page_is_the_one_github_gives() {
+        let first_page = json!([job(2, "test", "SUCCESS"), job(1, "test", "CANCELLED")]);
+        let status = status_of_checks("FAILURE", 130, first_page);
+        assert_eq!(
+            checks_summary(&status),
+            ("failing", Some(130), Some(130), Some(1))
+        );
     }
 
     #[test]
