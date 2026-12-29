@@ -73,6 +73,7 @@ const WATCH: Watch = Watch {
     item: "unit",
     armed_at_ms: 0,
     now_ms: 0,
+    timeout_at_ms: None,
     history: &[],
     task: None,
     repos: &[],
@@ -186,6 +187,12 @@ fn event_waits_follow_their_watcher() {
         resolve(&event, &log, 0, &watchers, &WATCH)
     };
     assert_eq!(decide(WatchVerdict::Pending), None);
+    let watchers = Watchers::default().with("pr_checks", Arc::new(Fixed(WatchVerdict::Pending)));
+    let past_its_timeout = armed_at(None, Some(10_000));
+    assert_eq!(
+        resolve(&event, &past_its_timeout, 20_000, &watchers, &WATCH),
+        None
+    );
     let evidence = json!({ "verdict": "ci_green" });
     assert_eq!(
         decide(WatchVerdict::Succeeded(Some(evidence.clone()))),

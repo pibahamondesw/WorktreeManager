@@ -42,6 +42,8 @@ pub struct Watch<'a> {
     pub item: &'a str,
     pub armed_at_ms: u64,
     pub now_ms: u64,
+    /// When the step's own `timeout` ends the wait, which its watcher decides.
+    pub timeout_at_ms: Option<u64>,
     /// The run log, where the item's published effects are.
     pub history: &'a [LoggedEvent],
     pub task: Option<&'a ResolvedTask>,
@@ -53,6 +55,16 @@ pub struct Watch<'a> {
     pub wait_per_head_secs: u64,
     /// What the automation's scripts run with, for watchers that run them.
     pub scripts: Option<WatchScripts<'a>>,
+}
+
+impl Watch<'_> {
+    /// When the wait expires for a HEAD awaited since `since_ms`: at the end of its budget or at
+    /// the step's timeout, whichever comes first.
+    pub fn expires_at_ms(&self, since_ms: u64) -> u64 {
+        let budget_ends_ms = since_ms + self.wait_per_head_secs * 1000;
+        self.timeout_at_ms
+            .map_or(budget_ends_ms, |at| at.min(budget_ends_ms))
+    }
 }
 
 /// The attempt as a `command` step of the item would see it.
@@ -240,7 +252,7 @@ pub fn arm(step: &Step, now_ms: u64, title: Option<String>) -> ArmedWait {
 }
 
 /// How the open attempt ends now, if it does: its condition holds, it was answered or it timed
-/// out. A time out applies an approval's `default`.
+/// out. A time out applies an approval's `default`; an `event` wait times out by its watcher.
 pub fn resolve(
     step: &Step,
     log: &WaitLog,
@@ -286,6 +298,7 @@ pub fn resolve(
     };
     let timed_out = armed.timeout_at_ms.is_some_and(|at| now_ms >= at);
     match (ended, &step.kind) {
+        (None, StepKind::Wait(WaitStep::Event { .. })) => None,
         (None, StepKind::Approval(approval)) if timed_out => by_default(approval),
         (None, _) if timed_out => Ended::failure(TIMEOUT),
         (ended, _) => ended,

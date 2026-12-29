@@ -2,7 +2,8 @@
 //! HEAD, `pr_integrated` whether its changes reached the base branch, `command` what a script of
 //! the automation answers. GitHub and scripts are polled in the background, one at a time per
 //! key and backing off after failures, so a scheduler tick never blocks on them; a verdict only
-//! uses what was polled since the attempt was armed.
+//! uses what was polled since the attempt was armed, and a wait expires only on an answer asked
+//! for after its deadline, since the machine may have slept or GitHub been down until then.
 
 mod command;
 mod forge;
@@ -16,7 +17,7 @@ mod tests;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::mem;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -37,6 +38,7 @@ use super::instants::parse_rfc3339;
 use super::publish::pushed_commits;
 use super::store::events::{EffectStatus, RunEvent};
 use super::wait::{Watch, WatchVerdict, Watchers};
+use wtm_base::github::{GithubError, GithubFailure};
 
 pub const PR_CHECKS: &str = "pr_checks";
 pub const PR_INTEGRATED: &str = "pr_integrated";
@@ -162,14 +164,16 @@ impl Target {
         }
     }
 
-    fn resolve(&self, forge: &dyn WatchForge) -> Result<PullRequestRef, String> {
+    fn resolve(&self, forge: &dyn WatchForge) -> Result<PullRequestRef, FetchError> {
         match self {
             Self::Published(pr) => Ok(pr.clone()),
             Self::Branch { worktree, branch } => {
                 let url = forge
-                    .branch_pull_request(worktree, branch)?
-                    .ok_or_else(|| format!("No PR has {branch} as its head"))?;
-                PullRequestRef::parse(&url).ok_or_else(|| format!("Not a GitHub PR: {url}"))
+                    .branch_pull_request(worktree, branch)
+                    .map_err(|error| unlisted(error, worktree))?
+                    .ok_or_else(|| FetchError::Absent(format!("No PR has {branch} as its head")))?;
+                PullRequestRef::parse(&url)
+                    .ok_or_else(|| FetchError::Absent(format!("Not a GitHub PR: {url}")))
             }
         }
     }
@@ -186,6 +190,13 @@ fn staged_because(watcher: &str, reason: &str) -> WatchVerdict {
         "verdict": "staged",
         "detail": format!("{watcher} not watched: {reason}"),
     })))
+}
+
+/// The wait's deadline passed with nothing decided.
+fn expired(evidence: Value) -> WatchVerdict {
+    let mut evidence = evidence;
+    evidence["verdict"] = json!("expired");
+    WatchVerdict::Failed("timeout".into(), Some(evidence))
 }
 
 fn failed(cause: &str) -> WatchVerdict {
@@ -321,6 +332,46 @@ impl RateLimit {
     }
 }
 
+/// Why a fetch has nothing to judge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FetchError {
+    /// The answer is that there is nothing to read, such as a branch without a PR.
+    Absent(String),
+    /// Nothing usable was answered, so what is awaited may have happened already.
+    Unanswered(String),
+}
+
+impl fmt::Display for FetchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (Self::Absent(message) | Self::Unanswered(message)) = self;
+        f.write_str(message)
+    }
+}
+
+impl From<String> for FetchError {
+    fn from(message: String) -> Self {
+        Self::Unanswered(message)
+    }
+}
+
+impl From<GithubError> for FetchError {
+    fn from(error: GithubError) -> Self {
+        match error.failure {
+            GithubFailure::NoAccess => Self::Absent(error.into()),
+            _ => Self::Unanswered(error.into()),
+        }
+    }
+}
+
+/// Why a branch's PR could not be looked for. A remote outside GitHub or a worktree gone from disk
+/// never gets better, so it counts as an answer and lets the wait expire.
+fn unlisted(error: GithubError, worktree: &Path) -> FetchError {
+    if error.failure == GithubFailure::Other || !worktree.is_dir() {
+        return FetchError::Absent(error.into());
+    }
+    error.into()
+}
+
 /// GitHub's GraphQL API, paused until the rate limit resets once few points are left.
 struct Github {
     forge: Arc<dyn WatchForge>,
@@ -335,7 +386,7 @@ impl Github {
         }
     }
 
-    fn query(&self, query: &str, variables: Value, now_ms: u64) -> Result<Value, String> {
+    fn query(&self, query: &str, variables: Value, now_ms: u64) -> Result<Value, FetchError> {
         self.rate_limit.check(now_ms)?;
         let answer = self.forge.graphql(query, variables)?;
         self.rate_limit.observe(&answer, now_ms);
@@ -349,7 +400,7 @@ impl Github {
         prs: &[PullRequestRef],
         batch: usize,
         now_ms: u64,
-    ) -> Vec<Result<Value, String>> {
+    ) -> Vec<Result<Value, FetchError>> {
         prs.chunks(batch)
             .flat_map(|chunk| self.grouped(fields, chunk, now_ms))
             .collect()
@@ -360,7 +411,7 @@ impl Github {
         fields: &str,
         prs: &[PullRequestRef],
         now_ms: u64,
-    ) -> Vec<Result<Value, String>> {
+    ) -> Vec<Result<Value, FetchError>> {
         let query = GroupedQuery::of(prs);
         let text = query.text(fields, "rateLimit { remaining resetAt }");
         let answer = match self.query(&text, query.variables(), now_ms) {
@@ -370,7 +421,7 @@ impl Github {
         prs.iter()
             .map(|pr| match query.node(&answer, pr) {
                 Ok(Some(node)) => Ok(node),
-                Ok(None) => Err(format!("GitHub has no PR {pr}")),
+                Ok(None) => Err(FetchError::Absent(format!("GitHub has no PR {pr}"))),
                 Err(error) => Err(error.into()),
             })
             .collect()
@@ -389,7 +440,7 @@ impl Github {
         deliver: &Deliver<'_, T>,
     ) {
         let forge = self.forge.as_ref();
-        let found: Vec<Result<PullRequestRef, String>> = thread::scope(|scope| {
+        let found: Vec<Result<PullRequestRef, FetchError>> = thread::scope(|scope| {
             let finding: Vec<_> = jobs
                 .iter()
                 .map(|job| scope.spawn(|| job.target.resolve(forge)))
@@ -405,14 +456,14 @@ impl Github {
         thread::scope(|scope| {
             for (index, (pr, job)) in found.into_iter().zip(jobs).enumerate() {
                 let node = pr.and_then(|_| nodes.next().expect("a node per PR found"));
-                scope.spawn(move || deliver(index, node.and_then(|node| read(&node, job))));
+                scope.spawn(move || deliver(index, node.and_then(|node| Ok(read(&node, job)?))));
             }
         });
     }
 }
 
 /// Records the result of the job at an index.
-type Deliver<'a, T> = dyn Fn(usize, Result<T, String>) + Sync + 'a;
+type Deliver<'a, T> = dyn Fn(usize, Result<T, FetchError>) + Sync + 'a;
 
 /// A PR a watcher fetches: where to find it, and where to check its base branch once closed.
 struct PrJob {
@@ -433,7 +484,7 @@ struct Polls<T> {
 
 /// How long after a fetch started the next one is due, given the interval asked for and the
 /// fetches and failures in a row under the key, this one included.
-type Pace<T> = fn(&Result<T, String>, u64, &Streak) -> u64;
+type Pace<T> = fn(&Result<T, FetchError>, u64, &Streak) -> u64;
 
 #[derive(Default)]
 struct Streak {
@@ -444,6 +495,8 @@ struct Streak {
 struct Poll<T> {
     /// The latest fetch and when it started.
     latest: Option<(u64, Arc<T>)>,
+    /// When the latest fetch that got an answer started, even one with nothing to read.
+    answered_at_ms: Option<u64>,
     due_at_ms: u64,
     streak: Streak,
     /// Why the latest fetch failed, while it is among `streak.failures`.
@@ -460,6 +513,7 @@ impl<T> Poll<T> {
     fn new() -> Self {
         Self {
             latest: None,
+            answered_at_ms: None,
             due_at_ms: 0,
             streak: Streak::default(),
             error: None,
@@ -469,8 +523,23 @@ impl<T> Poll<T> {
     }
 }
 
+/// What is known under a key, read at once so that both come from the same fetches.
+struct Polled<T> {
+    /// The latest fetch, if it started since the moment asked for.
+    latest: Option<Arc<T>>,
+    answered_at_ms: Option<u64>,
+}
+
+impl<T> Polled<T> {
+    /// Whether a fetch that started at `at_ms` or later got an answer.
+    fn answered_since(&self, at_ms: u64) -> bool {
+        self.answered_at_ms
+            .is_some_and(|answered| answered >= at_ms)
+    }
+}
+
 /// Every `interval` while fetches succeed, backing off up to 15 minutes after failures.
-fn steady<T>(fetched: &Result<T, String>, interval_ms: u64, streak: &Streak) -> u64 {
+fn steady<T>(fetched: &Result<T, FetchError>, interval_ms: u64, streak: &Streak) -> u64 {
     match fetched {
         Ok(_) => interval_ms,
         Err(_) => backoff_ms(interval_ms, streak.failures, MAX_BACKOFF_MS),
@@ -499,8 +568,8 @@ impl<T: Send + Sync + 'static> Polls<T> {
         now_ms: u64,
         since_ms: u64,
         interval_ms: u64,
-        fetch: impl FnOnce() -> Result<T, String> + Send + 'static,
-    ) -> Option<Arc<T>> {
+        fetch: impl FnOnce() -> Result<T, FetchError> + Send + 'static,
+    ) -> Polled<T> {
         if self.claim(key, now_ms, since_ms) {
             let polls = Arc::clone(self);
             let key = key.to_string();
@@ -509,7 +578,7 @@ impl<T: Send + Sync + 'static> Polls<T> {
                 polls.fetched(&key, fetched, now_ms, interval_ms);
             }));
         }
-        self.fresh(key, since_ms)
+        self.polled(key, since_ms)
     }
 
     /// Whether a fetch under `key` is due now, marking it under way when it is.
@@ -526,11 +595,16 @@ impl<T: Send + Sync + 'static> Polls<T> {
         due
     }
 
-    /// The latest fetch under `key`, if it started at or after `since_ms`.
-    fn fresh(&self, key: &str, since_ms: u64) -> Option<Arc<T>> {
+    fn polled(&self, key: &str, since_ms: u64) -> Polled<T> {
         let entries = self.entries.lock().unwrap();
-        let poll = entries.get(key).filter(|poll| poll.fresh(since_ms))?;
-        poll.latest.as_ref().map(|(_, latest)| latest.clone())
+        let poll = entries.get(key);
+        let fresh = poll.filter(|poll| poll.fresh(since_ms));
+        Polled {
+            latest: fresh
+                .and_then(|poll| poll.latest.as_ref())
+                .map(|(_, latest)| latest.clone()),
+            answered_at_ms: poll.and_then(|poll| poll.answered_at_ms),
+        }
     }
 
     /// The failures in a row under `key` and the latest one's error, if its last fetch failed.
@@ -540,7 +614,13 @@ impl<T: Send + Sync + 'static> Polls<T> {
         Some((poll.streak.failures, poll.error.clone()?))
     }
 
-    fn fetched(&self, key: &str, fetched: Result<T, String>, started_ms: u64, interval_ms: u64) {
+    fn fetched(
+        &self,
+        key: &str,
+        fetched: Result<T, FetchError>,
+        started_ms: u64,
+        interval_ms: u64,
+    ) {
         let mut entries = self.entries.lock().unwrap();
         let poll = entries.entry(key.to_string()).or_insert_with(Poll::new);
         poll.fetching = false;
@@ -552,9 +632,12 @@ impl<T: Send + Sync + 'static> Polls<T> {
             }
             Err(error) => {
                 poll.streak.failures += 1;
-                poll.error = Some(error.clone());
+                poll.error = Some(error.to_string());
                 log::warn!("Watching {key} failed: {error}");
             }
+        }
+        if !matches!(fetched, Err(FetchError::Unanswered(_))) {
+            poll.answered_at_ms = Some(started_ms);
         }
         poll.due_at_ms = started_ms + (self.pace)(&fetched, interval_ms, &poll.streak);
         if let Ok(latest) = fetched {
@@ -585,14 +668,7 @@ impl<T: Send + Sync + 'static, J: Send + 'static> Batched<T, J> {
     }
 
     /// As [`Polls::latest`], except that a due fetch waits for [`Batched::flush`].
-    fn latest(
-        &self,
-        key: &str,
-        now_ms: u64,
-        since_ms: u64,
-        interval_ms: u64,
-        job: J,
-    ) -> Option<Arc<T>> {
+    fn latest(&self, key: &str, now_ms: u64, since_ms: u64, interval_ms: u64, job: J) -> Polled<T> {
         if self.polls.claim(key, now_ms, since_ms) {
             self.due.lock().unwrap().push(Due {
                 key: key.to_string(),
@@ -601,7 +677,7 @@ impl<T: Send + Sync + 'static, J: Send + 'static> Batched<T, J> {
                 job,
             });
         }
-        self.polls.fresh(key, since_ms)
+        self.polls.polled(key, since_ms)
     }
 
     /// Makes the due fetches off the caller's thread: `fetch` delivers every job's result by its
