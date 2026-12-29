@@ -204,6 +204,8 @@ fn a_pull_request_opened_by_a_call_that_never_answered_is_not_opened_again() {
     let (_remote, worktree) = pushable();
     let mut harness = publishing(OPEN_PR, &worktree);
     let gh = Shipping::gh(&harness);
+    // Its first launch may take longer than the limit on a busy machine.
+    std::process::Command::new(&gh).output().unwrap();
     harness.executor = executor_with_forge(
         &harness.scratch,
         harness.tasks.clone(),
