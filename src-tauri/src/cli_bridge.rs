@@ -81,10 +81,32 @@ pub fn read_message(reader: &mut impl BufRead) -> Result<Value, String> {
         .take(MAX_MESSAGE + 1)
         .read_until(b'\n', &mut bytes)
         .map_err(|_| "Connection lost or timed out; the operation may still be running")?;
-    if bytes.len() as u64 > MAX_MESSAGE || bytes.last() != Some(&b'\n') {
-        return Err("Invalid or oversized message".into());
+    if bytes.len() as u64 > MAX_MESSAGE {
+        return Err("The message exceeds 1 MiB".into());
+    }
+    if bytes.last() != Some(&b'\n') {
+        return Err(
+            "The connection closed before the whole message arrived; the operation may still be running"
+                .into(),
+        );
     }
     serde_json::from_slice(&bytes).map_err(|_| "Invalid JSON message".into())
+}
+
+fn exceeds_max_message(value: &Value) -> bool {
+    value.to_string().len() as u64 >= MAX_MESSAGE
+}
+
+fn response_too_large(method: &str) -> Value {
+    let advice = match method {
+        "automation.runs" => "Ask for fewer runs with a lower --limit and page with --before.",
+        "automation.items" => "List them by pages with automation runs.",
+        _ => "If the operation changes something, it may already be done: check before retrying.",
+    };
+    failure(
+        "response_too_large",
+        &format!("The response to {method} exceeds 1 MiB. {advice}"),
+    )
 }
 
 fn send(stream: &mut UnixStream, value: &Value) -> std::io::Result<()> {
@@ -195,9 +217,17 @@ fn handle_connection(mut stream: UnixStream, shared: Arc<Shared>) {
         }
     };
     let id = request.id.clone();
-    let mut respond = |mut response: Value| {
+    let method = request.method.clone();
+    let addressed = |mut response: Value| {
         response["id"] = json!(id);
         response["version"] = json!(VERSION);
+        response
+    };
+    let mut respond = |response: Value| {
+        let mut response = addressed(response);
+        if exceeds_max_message(&response) {
+            response = addressed(response_too_large(&method));
+        }
         send(&mut stream, &response)
     };
     if request.version != VERSION {
@@ -478,11 +508,18 @@ mod tests {
             self.cli_bridge.as_ref().unwrap()
         }
         fn request(&self, version: u32) -> Value {
+            self.request_method(version, "workspace.list")
+        }
+        fn request_method(&self, version: u32, method: &str) -> Value {
             let mut stream = UnixStream::connect(&self.cli_bridge().socket).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
-            send(&mut stream, &json!({ "id": "r1", "version": version, "method": "workspace.list", "params": {} })).unwrap();
+            send(
+                &mut stream,
+                &json!({ "id": "r1", "version": version, "method": method, "params": {} }),
+            )
+            .unwrap();
             read_message(&mut BufReader::new(stream)).unwrap()
         }
     }
@@ -728,11 +765,75 @@ mod tests {
 
     #[test]
     fn rejects_malformed_and_oversized_frames() {
-        assert!(read_message(&mut std::io::Cursor::new(b"{}".to_vec())).is_err());
+        let cut = read_message(&mut std::io::Cursor::new(b"{}".to_vec())).unwrap_err();
+        assert!(cut.contains("connection closed"), "{cut}");
         assert!(read_message(&mut std::io::Cursor::new(b"not-json\n".to_vec())).is_err());
         let mut oversized = vec![b' '; MAX_MESSAGE as usize];
         oversized.push(b'\n');
-        assert!(read_message(&mut std::io::Cursor::new(oversized)).is_err());
+        let error = read_message(&mut std::io::Cursor::new(oversized)).unwrap_err();
+        assert!(error.contains("exceeds 1 MiB"), "{error}");
+    }
+
+    fn answer_every_request_with_data_of(server: &Server, length: usize) {
+        let shared = server.cli_bridge().shared.clone();
+        let channel = Channel::new(move |body| {
+            let delivery: Delivery = body.deserialize().unwrap();
+            let pending = shared.pending.lock().unwrap();
+            let answer = json!({ "ok": true, "data": "x".repeat(length) });
+            pending[&delivery.token].sender.send(answer).unwrap();
+            Ok(())
+        });
+        *server.cli_bridge().shared.frontend.lock().unwrap() = Some(Frontend {
+            session: "main".into(),
+            channel,
+        });
+    }
+
+    fn oversized_response_message(method: &str) -> String {
+        let server = Server::new();
+        answer_every_request_with_data_of(&server, MAX_MESSAGE as usize);
+        let response = server.request_method(VERSION, method);
+        assert_eq!(response["id"], "r1");
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"]["code"], "response_too_large");
+        response["error"]["message"].as_str().unwrap().into()
+    }
+
+    #[test]
+    fn an_oversized_page_of_runs_suggests_a_lower_limit() {
+        assert!(oversized_response_message("automation.runs").contains("lower --limit"));
+    }
+
+    #[test]
+    fn oversized_items_suggest_listing_runs() {
+        assert!(oversized_response_message("automation.items").contains("automation runs"));
+    }
+
+    #[test]
+    fn other_oversized_responses_warn_that_the_change_may_be_done() {
+        assert!(oversized_response_message("task.create").contains("may already be done"));
+    }
+
+    #[test]
+    fn a_response_of_exactly_the_maximum_size_arrives_whole() {
+        let server = Server::new();
+        let envelope = json!({ "id": "r1", "version": VERSION, "ok": true, "data": "" });
+        let length = MAX_MESSAGE as usize - 1 - envelope.to_string().len();
+        answer_every_request_with_data_of(&server, length);
+        let response = server.request(VERSION);
+        assert_eq!(response["data"].as_str().unwrap().len(), length);
+    }
+
+    #[test]
+    fn a_response_one_byte_over_the_maximum_is_explained() {
+        let server = Server::new();
+        let envelope = json!({ "id": "r1", "version": VERSION, "ok": true, "data": "" });
+        let length = MAX_MESSAGE as usize - envelope.to_string().len();
+        answer_every_request_with_data_of(&server, length);
+        assert_eq!(
+            server.request(VERSION)["error"]["code"],
+            "response_too_large"
+        );
     }
 
     fn answer_with(server: &Server, answer: impl Fn(&Pending) + Send + Sync + 'static) {
