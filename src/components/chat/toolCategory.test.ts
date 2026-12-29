@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { ChatItem } from "../../services/chat";
-import { summarizeWork, toolCategory } from "./toolCategory";
+import { currentThought, reasoningLabel, summarizeWork, toolCategory } from "./toolCategory";
 
 const command = (id: string, commandActivity?: ChatItem["commandActivity"]): ChatItem => ({
   id,
@@ -84,4 +84,28 @@ it("counts repeated web and code searches", () => {
   ];
 
   expect(summarizeWork(steps)).toBe("Searched 2 times · Browsed the web 2 times");
+});
+
+it("adds up the thinking of a group and names it only when nothing else ran", () => {
+  const thought = (durationMs?: number): ChatItem => ({
+    id: `r${durationMs}`,
+    kind: "reasoning",
+    text: "Hmm",
+    durationMs,
+  });
+  expect(reasoningLabel([thought()])).toBe("Thought");
+  expect(summarizeWork([thought(2000), thought(), thought(3000)])).toBe("Thought for 5s");
+  expect(summarizeWork([thought(2000), edit("e")])).toBe("Made 1 edit");
+});
+
+it.each([
+  ["", null],
+  ["Looking at", "Looking at"],
+  ["Looking at a.ts first. Then I", "Looking at a.ts first."],
+  ["**Checking the config**\n\nThe file", "Checking the config"],
+  ["First.\n- Run `make test`\n", "Run make test"],
+])("reads the latest finished sentence of a thought in progress: %j", (text, expected) => {
+  const thought: ChatItem = { id: "r", kind: "reasoning", text, status: "inProgress" };
+  expect(currentThought(thought)).toBe(expected);
+  expect(currentThought({ ...thought, status: "completed" })).toBeNull();
 });

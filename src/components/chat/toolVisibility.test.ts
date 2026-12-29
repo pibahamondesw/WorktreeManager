@@ -41,8 +41,7 @@ it("shows every row unchanged by default", () => {
 it("keeps only running and failed calls when hiding successful ones", () => {
   expect(rowIds(visibleRows(chatEntries(conversation), "hideSuccessful", false))).toEqual([
     "u1",
-    "think",
-    "build+test",
+    "think+build+test",
     "note",
     "sub-failed",
     "ask",
@@ -157,4 +156,17 @@ it("keeps the commands the user ran out of work groups and shown at every level"
   expect(rowIds(rows)).toEqual(["build", "mine", "test"]);
   for (const visibility of ["hideSuccessful", "hideAll", "zen"] as const)
     expect(rowIds(visibleRows(rows, visibility, false))).toEqual(["mine"]);
+});
+
+it("groups the reasoning between calls into one row, also when the calls are hidden", () => {
+  const rows = chatEntries([
+    item("t1", "reasoning"),
+    item("ls", "command", { status: "completed" }),
+    item("t2", "reasoning"),
+    item("build", "command", { status: "failed" }),
+  ]);
+  expect(rowIds(rows)).toEqual(["t1+ls+t2+build"]);
+  expect(rowIds(visibleRows(rows, "hideSuccessful", false))).toEqual(["t1+t2+build"]);
+  expect(rowIds(visibleRows(rows, "hideAll", false))).toEqual(["t1+t2"]);
+  expect(visibleRows(rows, "zen", false)).toEqual([]);
 });

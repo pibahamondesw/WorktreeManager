@@ -18,5 +18,11 @@ export function LiveElapsed({ runKey }: { runKey: string }) {
     },
     [runKey]
   );
-  return <span ref={writeElapsed} aria-hidden="true" className="tabular-nums" />;
+  return (
+    <span
+      ref={writeElapsed}
+      aria-hidden="true"
+      className="shrink-0 whitespace-nowrap tabular-nums"
+    />
+  );
 }

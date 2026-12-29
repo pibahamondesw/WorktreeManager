@@ -24,7 +24,7 @@ import { SentImages } from "./SentImages";
 import { PlanCard, ReferencedDocuments } from "./MarkdownPreviewCard";
 import { useMarkdownPreview } from "./markdownPreviewContext";
 import { isPlanItem, isWindowsPathLink } from "./markdownDocument";
-import { SubagentSteps } from "./chatEntries";
+import { isVisibleStep, SubagentSteps } from "./chatEntries";
 import { splitMarkdownBlocks } from "./markdownBlocks";
 import { LruCache } from "./lruCache";
 import { rehypeCachedHighlight } from "./rehypeCachedHighlight";
@@ -32,7 +32,13 @@ import { rehypeHtmlPreview } from "./htmlPreviewPage";
 import { rehypeWindowsPathMentions } from "./rehypeWindowsPathMentions";
 import { useExpandedDetail } from "./itemDetailContext";
 import { formatSize } from "./formatSize";
-import { summarizeWork, toolCategory } from "./toolCategory";
+import {
+  currentThought,
+  reasoningLabel,
+  stepLabel,
+  summarizeWork,
+  toolCategory,
+} from "./toolCategory";
 import { ToolCategoryIcon } from "./ToolCategoryIcon";
 import { LiveElapsed } from "./LiveElapsed";
 import { formatElapsed, useForgetRunWhenStopped } from "./runClock";
@@ -326,6 +332,19 @@ function SubagentLaunchCard({ item, launch }: { item: ChatItem; launch: Subagent
   );
 }
 
+const MAX_AUTOMATIC_OUTPUT_BYTES = 1024 * 1024;
+/** Lower because a diff renders an element per line. */
+const MAX_AUTOMATIC_DIFF_BYTES = 128 * 1024;
+
+/** Claude repeats the command above its output, where the row's own label already shows it. */
+function withoutRepeatedCommand(item: ChatItem): ChatItem {
+  const repeated = `$ ${item.title}`;
+  if (item.kind !== "command" || !item.detail?.startsWith(repeated)) return item;
+  const rest = item.detail.slice(repeated.length);
+  if (rest && !rest.startsWith("\n\n")) return item;
+  return { ...item, detail: rest.slice(2) };
+}
+
 const quotableCommand = (command: string) => ({
   "data-quote-source": "command",
   "data-quote-command": command,
@@ -334,10 +353,17 @@ const quotableCommand = (command: string) => ({
 function Activity({ item }: { item: ChatItem }) {
   const [open, setOpen] = useState(false);
   const [full, setFull] = useState(false);
-  useExpandedDetail(item.id, open ? (full ? "full" : "tail") : null);
+  const running = item.status === "inProgress";
+  const automaticLimit =
+    item.kind === "fileChange" ? MAX_AUTOMATIC_DIFF_BYTES : MAX_AUTOMATIC_OUTPUT_BYTES;
+  const showsAll = full || (!running && (item.detailLength ?? 0) <= automaticLimit);
+  useExpandedDetail(item.id, open ? (showsAll ? "full" : "tail") : null);
   const label = item.title ?? item.text;
-  const hasDetail =
-    !!item.detail || item.detailLength !== undefined || (!!item.title && !!item.text);
+  const output = withoutRepeatedCommand(item);
+  const finishedSilently =
+    item.kind === "command" && !running && !output.detail && output.detailLength === undefined;
+  const hasOutput = !!item.detail || item.detailLength !== undefined;
+  const expandable = hasOutput || item.kind === "command" || (!!item.title && !!item.text);
   return (
     <div
       {...(item.kind === "command" && quotableCommand(label))}
@@ -349,16 +375,18 @@ function Activity({ item }: { item: ChatItem }) {
           setOpen(!open);
           setFull(false);
         }}
-        disabled={!hasDetail}
+        disabled={!expandable}
         aria-expanded={open}
         className="w-full flex items-center gap-2 px-3 py-1.5 text-left cursor-pointer disabled:cursor-default"
       >
         <ToolCategoryIcon category={toolCategory(item)} />
-        <span className="flex-1 min-w-0 truncate font-mono text-text-secondary select-text">
+        <span
+          className={`flex-1 min-w-0 font-mono text-text-secondary select-text ${open ? "whitespace-pre-wrap break-words" : "truncate"}`}
+        >
           {label}
         </span>
         <StatusLabel status={item.status} />
-        {hasDetail && (
+        {expandable && (
           <ChevronDownIcon
             className={`opacity-50 transition-transform ${open ? "rotate-180" : ""}`}
           />
@@ -371,7 +399,8 @@ function Activity({ item }: { item: ChatItem }) {
               {item.text}
             </pre>
           )}
-          <ActivityOutput item={item} onShowFull={() => setFull(true)} />
+          <ActivityOutput item={output} onShowFull={() => setFull(true)} />
+          {finishedSilently && <span className="text-text-muted">No output recorded</span>}
         </div>
       )}
     </div>
@@ -503,14 +532,18 @@ function QuestionCard({ item }: { item: ChatItem }) {
   );
 }
 
-function Reasoning({ item }: { item: ChatItem }) {
-  const [open, setOpen] = useState(false);
+function ReasoningText({ text }: { text: string }) {
+  return (
+    <p className="motion-disclose border-l border-border pl-3 text-xs italic text-text-muted whitespace-pre-wrap select-text">
+      {text}
+    </p>
+  );
+}
+
+function Reasoning({ item, initiallyOpen = false }: { item: ChatItem; initiallyOpen?: boolean }) {
+  const [open, setOpen] = useState(initiallyOpen);
   const thinking = item.status === "inProgress";
-  const label = thinking
-    ? "Thinking…"
-    : item.durationMs === undefined
-      ? "Thought"
-      : `Thought for ${item.durationMs < 1000 ? "<1" : Math.round(item.durationMs / 1000)}s`;
+  const label = reasoningLabel([item]);
   if (!isVisibleStep(item)) return null;
   if (!item.text.trim()) {
     return (
@@ -534,17 +567,11 @@ function Reasoning({ item }: { item: ChatItem }) {
           className={`opacity-50 transition-transform ${open ? "rotate-180" : ""}`}
         />
       </button>
-      {open && (
-        <p className="motion-disclose border-l border-border pl-3 text-xs italic text-text-muted whitespace-pre-wrap select-text">
-          {item.text}
-        </p>
-      )}
+      {open && <ReasoningText text={item.text} />}
     </div>
   );
 }
 
-const isVisibleStep = (item: ChatItem) =>
-  item.kind !== "reasoning" || !!item.text || !!item.status || item.durationMs !== undefined;
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 const sameItems = (a: ChatItem[], b: ChatItem[]) =>
@@ -569,42 +596,68 @@ function WorkGroupView({
   running: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [thoughtOpenedAlone, setThoughtOpenedAlone] = useState<string | null>(null);
   useForgetRunWhenStopped(runKey, running);
   const steps = items.filter(isVisibleStep);
   const failed = steps.filter(isFailedStep).length;
-  if (steps.length === 0) return null;
+  const latest = steps.at(-1);
+  if (!latest) return null;
+  const onlyThought = steps.length === 1 && latest.kind === "reasoning" ? latest : null;
+  const expandable = !onlyThought || !!onlyThought.text.trim();
+  const usedTools = steps.some((step) => step.kind !== "reasoning");
+  const showsThoughtOnly = running && !open && !usedTools && currentThought(latest) !== null;
+  const toggle = () => {
+    setThoughtOpenedAlone(!open && onlyThought ? onlyThought.id : null);
+    setOpen(!open);
+  };
   return (
     <div className="flex flex-col gap-2">
       <button
         type="button"
-        onClick={() => setOpen(!open)}
+        onClick={toggle}
+        disabled={!expandable}
         aria-expanded={open}
-        className="self-start flex items-center gap-1 text-xs text-text-muted hover:text-text-secondary cursor-pointer"
+        className="self-start max-w-full flex items-center gap-1 text-left text-xs text-text-muted enabled:hover:text-text-secondary cursor-pointer disabled:cursor-default"
       >
-        <span className={running ? "motion-pulse-steps" : undefined}>
-          {summarizeWork(steps)}
-          {failed > 0 && (
-            <>
-              {" · "}
-              <span className="text-danger">{failed} failed</span>
-            </>
-          )}
-        </span>
+        {!showsThoughtOnly && (
+          <span className={`shrink-0${running ? " motion-pulse-steps" : ""}`}>
+            {summarizeWork(steps)}
+            {failed > 0 && (
+              <>
+                {" · "}
+                <span className="text-danger">{failed} failed</span>
+              </>
+            )}
+          </span>
+        )}
+        {running && usedTools && " · "}
+        {((running && usedTools) || showsThoughtOnly) && (
+          <span className={`min-w-0 truncate${showsThoughtOnly ? " motion-pulse-steps" : ""}`}>
+            {stepLabel(latest)}
+          </span>
+        )}
         {running && (
           <>
             <span aria-hidden="true">·</span>
             <LiveElapsed runKey={runKey} />
           </>
         )}
-        <ChevronDownIcon
-          className={`opacity-50 transition-transform ${open ? "rotate-180" : ""}`}
-        />
+        {expandable && (
+          <ChevronDownIcon
+            className={`shrink-0 opacity-50 transition-transform ${open ? "rotate-180" : ""}`}
+          />
+        )}
       </button>
-      {open && (
+      {open && onlyThought && expandable && <ReasoningText text={onlyThought.text} />}
+      {open && !onlyThought && (
         <div className="motion-disclose flex flex-col gap-2 border-l border-border pl-3">
-          {steps.map((item) => (
-            <ChatItemView key={item.id} item={item} />
-          ))}
+          {steps.map((item) =>
+            item.id === thoughtOpenedAlone ? (
+              <Reasoning key={item.id} item={item} initiallyOpen />
+            ) : (
+              <ChatItemView key={item.id} item={item} />
+            )
+          )}
         </div>
       )}
     </div>

@@ -34,6 +34,38 @@ const SUMMARY_LABEL: Record<ToolCategory, (count: number) => string> = {
   other: (count) => `Used ${plural(count, "tool")}`,
 };
 
+export function reasoningLabel(thoughts: ChatItem[]): string {
+  if (thoughts.at(-1)?.status === "inProgress") return "Thinking…";
+  const durations = thoughts.flatMap((thought) => thought.durationMs ?? []);
+  if (durations.length === 0) return "Thought";
+  const total = durations.reduce((sum, duration) => sum + duration, 0);
+  return `Thought for ${total < 1000 ? "<1" : Math.round(total / 1000)}s`;
+}
+
+const withoutMarkdown = (line: string) =>
+  line
+    .replace(/^\s*(?:#+|[-*>])\s+/, "")
+    .replace(/\*\*|`/g, "")
+    .trim();
+
+/**
+ * The last sentence a thought in progress finished, so the line doesn't change with every word;
+ * until there is one, what it has written so far.
+ */
+export function currentThought(step: ChatItem): string | null {
+  if (step.kind !== "reasoning" || step.status !== "inProgress") return null;
+  const pieces = step.text.split(/\n|(?<=[.!?…]["')*`]*)\s+/);
+  const unfinished = withoutMarkdown(pieces.pop() ?? "");
+  return pieces.map(withoutMarkdown).filter(Boolean).at(-1) ?? (unfinished || null);
+}
+
+export function stepLabel(step: ChatItem): string {
+  if (step.kind === "reasoning") return currentThought(step) ?? reasoningLabel([step]);
+  const label = step.title ?? step.text;
+  const file = step.readPath?.split(/[\\/]/).at(-1);
+  return file ? `${label} ${file}` : label;
+}
+
 const SUMMARIZED_CATEGORIES = 2;
 
 export function toolCategory(item: ChatItem): ToolCategory {
@@ -52,8 +84,13 @@ const readFiles = (reads: ChatItem[]) =>
     )
   ).size;
 
-/** Names the two most telling kinds of step, edits and commands first, and counts the rest. */
-export function summarizeWork(steps: ChatItem[]): string {
+/**
+ * Names the two most telling kinds of step, edits and commands first, and counts the rest.
+ * Reasoning is only named when there is nothing else.
+ */
+export function summarizeWork(work: ChatItem[]): string {
+  const steps = work.filter((step) => step.kind !== "reasoning");
+  if (steps.length === 0) return reasoningLabel(work);
   const byCategory = new Map<ToolCategory, ChatItem[]>();
   for (const step of steps) {
     const category = toolCategory(step);
