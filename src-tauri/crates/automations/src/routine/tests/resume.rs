@@ -30,7 +30,14 @@ impl Harness {
 
     /// Recovers the runs at the start of a new app process and waits for `request` to settle.
     fn restart(&self, request: &RunRequest) -> RoutineExecutor {
-        let restarted = self.restarted();
+        self.restart_as(self.restarted(), request)
+    }
+
+    pub(super) fn restart_as(
+        &self,
+        restarted: RoutineExecutor,
+        request: &RunRequest,
+    ) -> RoutineExecutor {
         let definition = DirectoryDefinitions(self.scratch.0.join("automations"))
             .current("demo")
             .unwrap();
