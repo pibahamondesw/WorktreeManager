@@ -25,7 +25,13 @@ import {
   EMBEDDED_SURFACES,
   AgentSurfaceKind,
 } from "./agentActivity";
-import type { AutomationEntry, AutomationState } from "./automations";
+import type {
+  AutomationEntry,
+  AutomationState,
+  MigrationPreview,
+  MigrationResult,
+} from "./automations";
+import { migrationDiff } from "./automationMigration";
 import { InboxBridge, InboxItem } from "./automationInbox";
 import { HistoryAction } from "./chat";
 import { listSettings, readSetting, SettingsBridge, writeSetting } from "./cliSettings";
@@ -379,6 +385,29 @@ async function invokeAutomations(command: string, args?: Record<string, unknown>
   }
 }
 
+/** Shows the change unless asked to apply it or to go back; a refused change is an error. */
+async function migrateAutomation({ name, apply, undo }: Record<string, unknown>) {
+  const automation = { name: text(name) };
+  if (apply && undo) throw new OperationError("invalid_params", "Provide apply or undo, not both.");
+  if (!apply && !undo) {
+    const preview = (await invokeAutomations(
+      "automation_migration_preview",
+      automation
+    )) as MigrationPreview;
+    if (preview.status === "blocked") return preview;
+    return { status: preview.status, diff: migrationDiff(preview), notes: preview.notes };
+  }
+  const result = (await (undo
+    ? invokeAutomations("automation_migration_undo", automation)
+    : invokeAutomations("automation_migration_apply", {
+        ...automation,
+        hash: null,
+      }))) as MigrationResult;
+  if (result.status === "blocked")
+    throw new OperationError("migration_blocked", result.problems.join("\n"));
+  return result;
+}
+
 function deleteOptions(params: Record<string, unknown>): DeleteOptions | undefined {
   if (params.deleteWorktrees === undefined) {
     if (params.force || params.skipTeardown)
@@ -594,6 +623,7 @@ export async function dispatchCliBridge(
       "automation.resume": ["name", "reason"],
       "automation.archive": ["name", "force"],
       "automation.unarchive": ["name"],
+      "automation.migrate": ["name", "apply", "undo"],
       "automation.items": ["name"],
       "automation.next": ["name"],
       "automation.continuous": ["name"],
@@ -924,6 +954,9 @@ export async function dispatchCliBridge(
           name: text(params.name),
           by: "cli",
         });
+        break;
+      case "automation.migrate":
+        result = await migrateAutomation(params);
         break;
       case "automation.items":
         result = await invokeAutomations("automation_items_list", { name: text(params.name) });

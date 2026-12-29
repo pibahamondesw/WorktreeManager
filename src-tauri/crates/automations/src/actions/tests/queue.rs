@@ -283,3 +283,40 @@ fn a_campaign_queues_an_event_while_its_items_fill_the_pool() {
     harness.start_queued_at(now());
     assert_eq!(harness.started_ids(), [queued]);
 }
+
+#[test]
+fn a_routine_keeps_an_event_while_items_of_the_campaign_it_was_fill_the_pool() {
+    let events = on_events(TURNS, "concurrency: { max_runs: 9 }\n");
+    let steps = "steps:\n  - id: take\n    select: { linear: { filter: {} } }\n";
+    let routine = events.replace("[api] }", "[api], task: none }");
+    let harness = Harness::enabled(&format!("{routine}{steps}"));
+    let (pass, _, _) = harness.turn("t0", 1);
+    harness.executed();
+    let item = RunEvent::ItemCreated {
+        item: "a".into(),
+        version: "1".into(),
+        title: None,
+        data: Default::default(),
+    };
+    harness.end(&pass, item);
+    harness.end(&pass, completed(RunOutcome::Dispatched));
+
+    let (queued, status, reason) = harness.turn("t1", 2);
+
+    assert_eq!(
+        (status, reason),
+        (RunStatus::Queued, Some(SkipReason::Capped))
+    );
+
+    let ended = RunEvent::ItemStatus {
+        item: "a".into(),
+        status: ItemStatus::Completed,
+        phase: None,
+        stage: None,
+        cause: None,
+        counter: None,
+    };
+    harness.end(&pass, ended);
+    harness.start_queued_at(now());
+    assert_eq!(harness.started_ids(), [queued]);
+}

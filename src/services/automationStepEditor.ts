@@ -1,4 +1,6 @@
+import { ITEM_SOURCE_LABELS } from "./automationPipeline";
 import {
+  ItemSourceKind,
   PipelineStep,
   StepEdit,
   StepKind,
@@ -17,20 +19,23 @@ export interface DraftStep {
 
 export type EditableKind = "agent" | "command" | "wait" | "approval";
 /** Kinds the editor keeps as written. */
-type WrittenKind = "publish" | "call";
+type WrittenKind = "publish" | "call" | "select";
 type KindName = EditableKind | WrittenKind;
 
 export const EDITABLE_KINDS: EditableKind[] = ["agent", "command", "wait", "approval"];
-const KIND_NAMES: KindName[] = [...EDITABLE_KINDS, "publish", "call"];
+const KIND_NAMES: KindName[] = [...EDITABLE_KINDS, "publish", "call", "select"];
+
+const ITEM_SOURCE_KINDS = Object.keys(ITEM_SOURCE_LABELS) as ItemSourceKind[];
 
 /** Why a step of a kind the editor keeps as written has no fields here. */
 export const WRITTEN_KIND_NOTES: Record<WrittenKind, string> = {
   publish: "Publish effects are edited in AUTOMATION.md and kept as written.",
   call: "The called automation and its inputs are edited in AUTOMATION.md and kept as written.",
+  select: "The queue it takes an item from is edited in AUTOMATION.md and kept as written.",
 };
 
 export const isWrittenKind = (kind: KindName | null): kind is WrittenKind =>
-  kind === "publish" || kind === "call";
+  kind !== null && kind in WRITTEN_KIND_NOTES;
 /** Step keys that only mean something for one kind, dropped when the kind changes. */
 const KIND_SCOPED_KEYS: Partial<Record<KindName, string[]>> = {
   command: ["repo", "env", "bind", "after"],
@@ -223,6 +228,10 @@ function previewKind(step: WrittenStep): StepKind {
       String(value),
     ]);
     return { call: { automation: text(field("automation")), inputs: Object.fromEntries(written) } };
+  }
+  if (kind === "select") {
+    const source = ITEM_SOURCE_KINDS.find((name) => field(name) !== undefined) ?? "script";
+    return { select: { source: { kind: source }, exclusiveOn: [] } };
   }
   if (kind === "publish") {
     const effects = Array.isArray(config) ? config : [config];

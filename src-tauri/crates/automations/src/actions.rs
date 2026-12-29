@@ -30,6 +30,7 @@ use super::operator::pass_limits;
 use super::scheduler::{
     capacity_skip, is_active, pool_is_full, reschedule, Automation, Executor, RunRequest,
 };
+use super::selector::claim::{self, is_choosing};
 use super::selector::has_free_slot;
 use super::store::events::{
     RunEvent, RunOutcome, RunSource, RunState, RunStatus, RunTrigger, SkipReason,
@@ -128,7 +129,8 @@ pub enum Refill {
 }
 
 /// Starts a selection pass of an enabled campaign that may take new items and has a free slot,
-/// whatever its triggers, unless one of its runs is still in flight.
+/// whatever its triggers, unless one of its runs is still in flight. A routine that refills from
+/// its queue starts the run that takes the next item instead.
 pub fn refill(
     store: &RunStore,
     executor: &dyn Executor,
@@ -138,6 +140,9 @@ pub fn refill(
     let name = &definition.name;
     let writer = store.writer(name)?;
     let state = limits::enforce(store, &writer, name, &definition.completion, now)?;
+    if definition.refills_from_queue() {
+        return refill_from_queue(store, executor, definition, writer, &state, now);
+    }
     let pass = pass_limits(definition, &state, false);
     if definition.selector.is_none() || !state.enabled || pass.exhausted() {
         return Ok(Refill::Idle);
@@ -148,19 +153,64 @@ pub fn refill(
     if !has_free_slot(store, name, pass.max_active)? {
         return Ok(Refill::Idle);
     }
-    let trigger = RunTrigger {
+    let trigger = freed_slot_trigger(definition);
+    let key = ConcurrencyKeys::of(definition, &state).key(&trigger, None);
+    start_for_freed_slot(executor, definition, writer, trigger, key, now)
+}
+
+fn freed_slot_trigger(definition: &AutomationDefinition) -> RunTrigger {
+    RunTrigger {
         source: RunSource::Capacity,
         trigger_key: format!("capacity:{}", uuid::Uuid::new_v4()),
         scheduled_for: None,
         definition_hash: Some(definition.hash.clone()),
         test: false,
         task_id: None,
-    };
-    let key = ConcurrencyKeys::of(definition, &state).key(&trigger, None);
+    }
+}
+
+fn start_for_freed_slot(
+    executor: &dyn Executor,
+    definition: &AutomationDefinition,
+    writer: AutomationWriter,
+    trigger: RunTrigger,
+    key: String,
+    now: Timestamp,
+) -> Result<Refill, String> {
     let (Claim::Created(run_id) | Claim::Existing(run_id)) = writer.claim_keyed(trigger, key)?;
     let request = run_request(definition, run_id, false, now);
     let started = launch(writer, executor, request, None, None)?;
     Ok(Refill::Started(started.run_id))
+}
+
+/// One run chooses at a time and starts the next one once it takes its item, so the free slots
+/// fill one by one until a run finds nothing to work on.
+fn refill_from_queue(
+    store: &RunStore,
+    executor: &dyn Executor,
+    definition: &AutomationDefinition,
+    writer: AutomationWriter,
+    state: &AutomationState,
+    now: Timestamp,
+) -> Result<Refill, String> {
+    if !state.enabled {
+        return Ok(Refill::Idle);
+    }
+    let name = &definition.name;
+    let active = active_runs(store, name)?;
+    let is_test = |run: &RunState| run.trigger.as_ref().is_some_and(|trigger| trigger.test);
+    if active.iter().any(|run| !is_test(run) && is_choosing(run)) {
+        return Ok(Refill::Busy);
+    }
+    let automation = Automation::of(definition, state);
+    let trigger = freed_slot_trigger(definition);
+    let key = automation.concurrency.key(&trigger, None);
+    let full = capacity_skip(store, &automation, &active, &key).is_some()
+        || !claim::has_free_slot(store, name, automation.active_pool)?;
+    if full {
+        return Ok(Refill::Idle);
+    }
+    start_for_freed_slot(executor, definition, writer, trigger, key, now)
 }
 
 /// Starts a run of an enabled routine that sets `trigger.capacity` when `ended` frees one of its

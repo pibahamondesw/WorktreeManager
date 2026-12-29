@@ -21,7 +21,7 @@ use super::super::operator::pass_limits;
 use super::super::pipeline::ACTIVE_TIME_BUDGET;
 use super::super::routine::{COST_BUDGET, HUMAN_TAKEOVER};
 use super::super::scheduler::{is_active, recorded_request, Executor};
-use super::super::selector::{has_free_slot, items_due_a_slot};
+use super::super::selector::{has_free_slot, items_due_a_slot, taken_by_another_run};
 use super::super::store::events::{ItemState, ItemStatus, RunEvent, RunState};
 use super::super::store::{Actor, RunStore};
 use super::{archive, blocking, now, operator, run_owner, valid_definition, AutomationEngine};
@@ -198,6 +198,9 @@ pub fn retry(
     }
     keep(store, chosen)?;
     let writer = store.writer(name)?;
+    if goes_on_with_queued_item(chosen, &run, &step) {
+        still_free(store, name, &run, item)?;
+    }
     if routine && !is_active(run.status) {
         writer.append(&run.id, &RunEvent::Reopened)?;
     }
@@ -397,6 +400,36 @@ fn newest(store: &RunStore, name: &str, run: &RunState, item: &ItemState) -> Res
         )),
         _ => Ok(()),
     }
+}
+
+/// Whether the retried item is one the automation's runs take from the same queue: a campaign's, or
+/// a routine's that does not go through its `select` step again.
+fn goes_on_with_queued_item(chosen: &AutomationDefinition, run: &RunState, step: &str) -> bool {
+    let after_selecting = || {
+        let steps = chosen.steps.iter().take_while(|known| known.id != step);
+        steps
+            .into_iter()
+            .any(|known| matches!(known.kind, StepKind::Select(_)))
+    };
+    !is_test(run) && (!run.is_routine() || after_selecting())
+}
+
+fn still_free(
+    store: &RunStore,
+    name: &str,
+    run: &RunState,
+    item: &ItemState,
+) -> Result<(), String> {
+    let Some(taker) = taken_by_another_run(store, name, run, item)? else {
+        return Ok(());
+    };
+    let worked = item
+        .defined
+        .as_ref()
+        .map_or(&item.id, |defined| &defined.id);
+    Err(format!(
+        "Run {taker} took item {worked} since; go on with that one"
+    ))
 }
 
 /// `from`, else the step the item stopped at, or the first one for an item that never started a

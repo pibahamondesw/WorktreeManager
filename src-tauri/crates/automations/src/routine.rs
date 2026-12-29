@@ -17,6 +17,7 @@ mod outages;
 mod prompt;
 mod result;
 mod resume;
+mod select;
 mod selection_agent;
 mod spending;
 mod takeover;
@@ -328,6 +329,8 @@ fn did_not_resume(request: &RunRequest, error: &str) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ending {
     Completed(RunOutcome),
+    /// The run found no item to take from its queue, which says nothing of how its items go.
+    NothingTaken,
     Failed(FailureReason),
     /// The item rests on a wait; the run goes on when it ends.
     Waiting,
@@ -514,7 +517,9 @@ impl RoutineExecutor {
             self.pause_at_limit(&request.automation);
         }
         self.start_queued(&request.automation);
-        if drive.definition.trigger.capacity {
+        if drive.definition.refills_from_queue() {
+            self.refill_after(request)?;
+        } else if drive.definition.trigger.capacity {
             self.refill_routine(request);
         }
         let run = self.store.run(&request.automation, &request.run_id)?;
@@ -670,6 +675,7 @@ impl RoutineExecutor {
             shared_session: None,
             opened: Vec::new(),
             last_outcome: None,
+            took_nothing: false,
             deadline_passed: false,
             settled: Vec::new(),
             prior: Vec::new(),
@@ -772,6 +778,9 @@ impl RoutineExecutor {
     fn finish(&self, request: &RunRequest, ending: Ending) -> Result<(), String> {
         let event = match ending {
             Ending::Completed(outcome) => RunEvent::Completed { outcome },
+            Ending::NothingTaken => RunEvent::Completed {
+                outcome: RunOutcome::Noop,
+            },
             Ending::Failed(reason) => RunEvent::Failed { reason },
             Ending::Waiting => return Ok(()),
         };
@@ -789,6 +798,7 @@ impl RoutineExecutor {
         let mut state = self.store.state(name)?;
         match ending {
             Ending::Failed(_) => record_failure(&mut state),
+            Ending::NothingTaken => {}
             Ending::Completed(_) | Ending::Waiting => state.consecutive_failures = 0,
         }
         writer.save_state(&state)
@@ -878,6 +888,7 @@ struct ItemSteps<'a> {
     shared_session: Option<(SessionLaunch, String)>,
     opened: Vec<String>,
     last_outcome: Option<StepOutcome>,
+    took_nothing: bool,
     deadline_passed: bool,
     /// Requests already recorded in the run log, once each for the whole run.
     settled: Vec<SettledRequest>,
@@ -948,7 +959,9 @@ impl<'a> ItemSteps<'a> {
     /// A successful attempt of a `defines_item` step defines the item from its result; a result
     /// that cannot define one fails the attempt. A `noop`, such as an empty queue, defines none.
     fn define_item(&mut self, request: &StepRequest, execution: Execution) -> Execution {
-        let Some(report) = execution.report().filter(|_| request.step.defines_item) else {
+        let claimed = matches!(request.step.kind, StepKind::Select(_));
+        let defines = request.step.defines_item && !claimed;
+        let Some(report) = execution.report().filter(|_| defines) else {
             return execution;
         };
         if report.outcome != StepOutcome::Success {
@@ -1024,6 +1037,7 @@ impl<'a> ItemSteps<'a> {
                         ),
                     StepKind::Publish(effects) => self.publish(request, effects, &leases.env),
                     StepKind::Call(call) => self.call(request, call),
+                    StepKind::Select(select) => self.select(request, select, remaining),
                     _ => self.wait(request),
                 },
             },
@@ -1487,7 +1501,11 @@ impl<'a> ItemSteps<'a> {
         }
         match status {
             ItemStatus::Completed if self.last_outcome == Some(StepOutcome::Noop) => {
-                Ending::Completed(RunOutcome::Noop)
+                if self.took_nothing {
+                    Ending::NothingTaken
+                } else {
+                    Ending::Completed(RunOutcome::Noop)
+                }
             }
             ItemStatus::Completed => Ending::Completed(RunOutcome::Reported),
             ItemStatus::Blocked | ItemStatus::Deferred | ItemStatus::Paused => {
@@ -1605,18 +1623,20 @@ fn agent_steps(definition: &AutomationDefinition) -> impl Iterator<Item = &Agent
     })
 }
 
-/// The agents of the steps and of `selector.agent`.
+/// The agents of the steps and of the selector or `select` step.
 fn agents(definition: &AutomationDefinition) -> impl Iterator<Item = &AgentSettings> {
-    let selector = definition
-        .selector
-        .as_ref()
-        .and_then(|selector| match &selector.source {
-            ItemSource::Agent(source) => Some(&source.agent),
-            _ => None,
-        });
+    let selector = definition.selector.as_ref();
+    let sources = selector
+        .map(|selector| &selector.source)
+        .into_iter()
+        .chain(definition.select_step().map(|select| &select.source));
+    let choosers = sources.filter_map(|source| match source {
+        ItemSource::Agent(source) => Some(&source.agent),
+        _ => None,
+    });
     agent_steps(definition)
         .map(|step| &step.agent)
-        .chain(selector)
+        .chain(choosers)
 }
 
 /// The operations `authorization` lets agent steps run; the other verbs are engine effects.

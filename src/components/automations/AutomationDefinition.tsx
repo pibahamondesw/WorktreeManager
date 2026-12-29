@@ -4,6 +4,7 @@ import { openEditorForWorktree } from "../../services/openEditor";
 import { AutomationEntry, DefinitionIssue } from "../../services/automations";
 import { EDITOR_APPS, EditorApp } from "../../types";
 import { Button } from "../ui/Button";
+import { AutomationMigration } from "./AutomationMigration";
 
 /** Editors that run outside the app and accept a single file. */
 const FILE_EDITORS: EditorApp[] = ["cursor", "zed"];
@@ -11,9 +12,10 @@ const FILE_EDITORS: EditorApp[] = ["cursor", "zed"];
 interface AutomationDefinitionProps {
   entry: AutomationEntry;
   editorApp: EditorApp;
+  onChanged: () => void;
 }
 
-export function AutomationDefinition({ entry, editorApp }: AutomationDefinitionProps) {
+export function AutomationDefinition({ entry, editorApp, onChanged }: AutomationDefinitionProps) {
   const [error, setError] = useState<string | null>(null);
   const editor = FILE_EDITORS.includes(editorApp)
     ? EDITOR_APPS.find((app) => app.id === editorApp)
@@ -45,6 +47,7 @@ export function AutomationDefinition({ entry, editorApp }: AutomationDefinitionP
         </Button>
       </div>
       {error && <p className="text-sm text-danger break-words select-text">{error}</p>}
+      <AutomationMigration entry={entry} onChanged={onChanged} />
       <IssueList title="Errors" issues={entry.errors} tone="text-danger" />
       <IssueList title="Warnings" issues={entry.warnings} tone="text-warning" />
     </div>

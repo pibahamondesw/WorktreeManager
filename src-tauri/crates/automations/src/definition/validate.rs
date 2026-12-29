@@ -30,9 +30,9 @@ use super::{
     AutomationDefinition, Bind, Budgets, Capacity, CatchUp, ChatOpenEffect, CommandStep,
     Completion, Concurrency, Effect, Environment, EventTrigger, GotoLimit, InboxPolicy, IssueKind,
     ItemSource, LeaseHold, LinearOverrides, LinearTracker, OnNoop, Pools, PullRequestEffect,
-    RepoRef, ReportPolicy, ResultSchema, Schedule, SelectorSettings, Step, StepKind, StepTask,
-    StopAfter, Target, TargetRepo, TaskCreateEffect, TaskMode, Tracker, Transition, Trigger,
-    ValuedPool, Verb, WaitStep, WorkspaceRef, APP_EVENT_KINDS, EFFECT_VERBS,
+    RepoRef, ReportPolicy, ResultSchema, Schedule, SelectStep, SelectorSettings, Step, StepKind,
+    StepTask, StopAfter, Target, TargetRepo, TaskCreateEffect, TaskMode, Tracker, Transition,
+    Trigger, ValuedPool, Verb, WaitStep, WorkspaceRef, APP_EVENT_KINDS, EFFECT_VERBS,
 };
 use crate::instants::iana_zone;
 use crate::outputs::output_reference;
@@ -49,7 +49,7 @@ const DEFAULT_TIMEZONE: &str = "America/Santiago";
 const MIN_SCHEDULE_INTERVAL_MINUTES: i64 = 15;
 const SCHEDULE_WINDOW_DAYS: i64 = 366;
 const DEFAULT_MODEL: &str = "default";
-const IMPLICIT_STEP_ID: &str = "main";
+pub(super) const IMPLICIT_STEP_ID: &str = "main";
 const REPAIR_ROUNDS_BUDGET: &str = "repair_rounds";
 const SCRIPTS_DIR: &str = "scripts/";
 const SCHEMAS_DIR: &str = "schemas/";
@@ -1074,14 +1074,19 @@ fn ignores_tool_rules(agent: &AgentDescriptor, policy: &UnattendedPolicy) -> boo
     !agent.capabilities.tool_rules && policy.unenforced_rules == UnenforcedRules::Ignore
 }
 
-/// Allowed verbs become tool rules of every agent step, so each step's agent must enforce them.
+/// Allowed verbs that agents run become tool rules of every agent step, so each step's agent must
+/// enforce them.
 fn check_enforceable_grants(
     report: &mut Report,
     env: &Environment,
     steps: &[Step],
     authorization: &Authorization,
 ) {
-    if authorization.allow.is_empty() {
+    if !authorization
+        .allow
+        .iter()
+        .any(|verb| verb.grant().is_some())
+    {
         return;
     }
     for step in steps {
@@ -1214,6 +1219,7 @@ fn step(report: &mut Report, scope: &Scope, value: &Value, field: &str) -> Optio
         ("approval", fields.get("approval")),
         ("publish", fields.get("publish")),
         ("call", fields.get("call")),
+        ("select", fields.get("select")),
     ];
     let present: Vec<_> = kinds
         .into_iter()
@@ -1242,20 +1248,32 @@ fn step(report: &mut Report, scope: &Scope, value: &Value, field: &str) -> Optio
             report.error(
                 IssueKind::Invalid,
                 field,
-                "must have exactly one of agent, command, wait, approval, publish or call",
+                "must have exactly one of agent, command, wait, approval, publish, call or select",
             );
             None
         }
     };
+    let asks_for_task = fields.has("task") && task == Some(StepTask::Item);
     fields.finish(report);
-    let (id, kind, task) = (id?, kind?, task?);
+    let (id, kind, mut task) = (id?, kind?, task?);
+    let selects = matches!(kind, StepKind::Select(_));
+    if selects {
+        task = StepTask::None;
+        if asks_for_task {
+            report.error(
+                IssueKind::Invalid,
+                &task_field,
+                "must be none: a select step runs before its item has a task",
+            );
+        }
+    }
     check_shared_session(report, scope, &kind, task, &task_field);
     let on_noop = on_noop?;
     if on_noop.is_some() && !can_noop(&kind) {
         report.error(
             IssueKind::Invalid,
             &on_noop_field,
-            "only agent and command steps can end noop",
+            "only agent, command and select steps can end noop",
         );
         return None;
     }
@@ -1263,26 +1281,37 @@ fn step(report: &mut Report, scope: &Scope, value: &Value, field: &str) -> Optio
         StepKind::Agent(_) => Some(AGENT_STEP_TIMEOUT_SECS),
         StepKind::Command(_) => Some(COMMAND_STEP_TIMEOUT_SECS),
         StepKind::Publish(_) => Some(PUBLISH_STEP_TIMEOUT_SECS),
+        StepKind::Select(SelectStep {
+            source: ItemSource::Agent(_),
+            ..
+        }) => Some(SELECTOR_AGENT_TIMEOUT_SECS),
+        StepKind::Select(_) => Some(SELECTOR_TIMEOUT_SECS),
         StepKind::Wait(_) | StepKind::Approval(_) | StepKind::Call(_) => None,
     });
     let capacity = capacity?.unwrap_or(match kind {
         StepKind::Wait(_) | StepKind::Approval(_) => Capacity::Release,
-        StepKind::Agent(_) | StepKind::Command(_) | StepKind::Publish(_) | StepKind::Call(_) => {
-            Capacity::Hold
-        }
+        StepKind::Agent(_)
+        | StepKind::Command(_)
+        | StepKind::Publish(_)
+        | StepKind::Call(_)
+        | StepKind::Select(_) => Capacity::Hold,
     });
     Some(Step {
         label: label?.unwrap_or_else(|| id.clone()),
         id,
         next: next?,
         on_fail: on_fail?,
-        on_noop: on_noop.unwrap_or_default(),
+        on_noop: on_noop.unwrap_or(if selects {
+            OnNoop::Complete
+        } else {
+            OnNoop::Continue
+        }),
         timeout_secs,
         capacity,
         uses: uses?,
         task,
         kind,
-        defines_item: defines_item?,
+        defines_item: defines_item? || selects,
     })
 }
 
@@ -1299,7 +1328,10 @@ fn noop_transition(report: &mut Report, value: &Value, field: &str) -> Option<On
 }
 
 fn can_noop(kind: &StepKind) -> bool {
-    matches!(kind, StepKind::Agent(_) | StepKind::Command(_))
+    matches!(
+        kind,
+        StepKind::Agent(_) | StepKind::Command(_) | StepKind::Select(_)
+    )
 }
 
 fn creates_task(step: &Step) -> bool {
@@ -1405,6 +1437,11 @@ fn step_kind(
         "wait" => wait_step(report, scope, value, &field).map(StepKind::Wait),
         "approval" => approval_step(report, value, &field, timeout).map(StepKind::Approval),
         "call" => call_step(report, &caller(scope), value, &field).map(StepKind::Call),
+        "select" => {
+            let timeout_field = fields.path("timeout");
+            select_step(report, scope, value, &field, timeout.map(|_| timeout_field))
+                .map(StepKind::Select)
+        }
         _ => publish_step(report, scope, value, &field).map(StepKind::Publish),
     }
 }
@@ -2043,7 +2080,11 @@ fn transitions<'a>(step: &'a Step, field: &str) -> Vec<(&'a Transition, String)>
     let on_reject = match &step.kind {
         StepKind::Agent(agent) => agent.on_reject.as_ref().map(|t| (t, "agent")),
         StepKind::Approval(approval) => approval.on_reject.as_ref().map(|t| (t, "approval")),
-        StepKind::Command(_) | StepKind::Wait(_) | StepKind::Publish(_) | StepKind::Call(_) => None,
+        StepKind::Command(_)
+        | StepKind::Wait(_)
+        | StepKind::Publish(_)
+        | StepKind::Call(_)
+        | StepKind::Select(_) => None,
     };
     if let Some((transition, kind)) = on_reject {
         transitions.push((transition, join(&join(field, kind), "on_reject")));
@@ -2588,20 +2629,8 @@ fn selector(
     value: &Value,
     field: &str,
 ) -> Option<SelectorSettings> {
-    let folder = scope.context.folder;
     let mut fields = Fields::of(report, value, field)?;
-    let run_field = fields.path("run");
-    let source = item_source(
-        report,
-        &mut fields,
-        scope.repos,
-        |report, value, field| {
-            let run = argv(report, value, field)?;
-            executable(report, folder, &run[0], &index(&run_field, 0))?;
-            Some(run)
-        },
-        |report, value, field| selector_agent(report, scope, value, field),
-    );
+    let source = queue_source(report, scope, &mut fields);
     let timeout_field = fields.path("timeout");
     let timeout = fields.optional(report, "timeout", duration);
     let max_new_items = fields.optional(report, "max_new_items", |report, value, field| {
@@ -2614,11 +2643,7 @@ fn selector(
         ItemSource::Script { .. } => SELECTOR_TIMEOUT_SECS,
         ItemSource::Agent(_) => SELECTOR_AGENT_TIMEOUT_SECS,
         _ if matches!(timeout, Some(Some(_))) => {
-            report.error(
-                IssueKind::Invalid,
-                &timeout_field,
-                "applies only to run and agent",
-            );
+            report.error(IssueKind::Invalid, &timeout_field, UNTIMED_SOURCE);
             return None;
         }
         _ => SELECTOR_TIMEOUT_SECS,
@@ -2631,7 +2656,49 @@ fn selector(
     })
 }
 
-/// `selector.agent`: the agent settings of a step, a skill or a prompt, read-only by default.
+const UNTIMED_SOURCE: &str = "applies only to run and agent";
+
+fn queue_source(report: &mut Report, scope: &Scope, fields: &mut Fields) -> Option<ItemSource> {
+    let folder = scope.context.folder;
+    let run_field = fields.path("run");
+    item_source(
+        report,
+        fields,
+        scope.repos,
+        |report, value, field| {
+            let run = argv(report, value, field)?;
+            executable(report, folder, &run[0], &index(&run_field, 0))?;
+            Some(run)
+        },
+        |report, value, field| selector_agent(report, scope, value, field),
+    )
+}
+
+/// `timeout_field` is the step's when it sets one.
+fn select_step(
+    report: &mut Report,
+    scope: &Scope,
+    value: &Value,
+    field: &str,
+    timeout_field: Option<String>,
+) -> Option<SelectStep> {
+    let mut fields = Fields::of(report, value, field)?;
+    let source = queue_source(report, scope, &mut fields);
+    let exclusive_on = fields.or(report, "exclusive_on", Vec::new(), string_list);
+    fields.finish(report);
+    let source = source?;
+    let timed = matches!(source, ItemSource::Script { .. } | ItemSource::Agent(_));
+    if let Some(timeout_field) = timeout_field.filter(|_| !timed) {
+        report.error(IssueKind::Invalid, &timeout_field, UNTIMED_SOURCE);
+        return None;
+    }
+    Some(SelectStep {
+        source,
+        exclusive_on: exclusive_on?,
+    })
+}
+
+/// `selector.agent` or `select.agent`: the agent settings of a step, a skill or a prompt, read-only by default.
 fn selector_agent(
     report: &mut Report,
     scope: &Scope,

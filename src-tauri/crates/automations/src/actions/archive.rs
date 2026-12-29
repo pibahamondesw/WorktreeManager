@@ -20,7 +20,7 @@ pub struct Reference {
     pub files: Vec<String>,
 }
 
-pub(super) fn ensure_unarchived(store: &RunStore, name: &str) -> Result<(), String> {
+pub(crate) fn ensure_unarchived(store: &RunStore, name: &str) -> Result<(), String> {
     match store.state(name)?.archived {
         Some(_) => Err(format!("{name} is archived; unarchive it first")),
         None => Ok(()),

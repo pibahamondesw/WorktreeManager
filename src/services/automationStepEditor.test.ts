@@ -5,6 +5,7 @@ import {
   changeKind,
   draftKind,
   draftSteps,
+  isWrittenKind,
   kindField,
   moveStep,
   previewSteps,
@@ -205,6 +206,15 @@ describe("preview", () => {
       call: { automation: "fix", inputs: { issue: "{item.id}", n: "2" } },
     });
     expect(preview[10].kind).toEqual({ call: { automation: "fix", inputs: {} } });
+    const queues = [{ linear: { filter: {} } }, { run: ["scripts/next.sh"] }];
+    const selects = queues.map((select, index) => ({ id: `take_${index}`, select }));
+    expect(
+      previewSteps(draftSteps({ hash: "h", steps: selects })).map((step) => step.kind)
+    ).toEqual([
+      { select: { source: { kind: "linear" }, exclusiveOn: [] } },
+      { select: { source: { kind: "script" }, exclusiveOn: [] } },
+    ]);
+    expect(isWrittenKind(draftKind(selects[0]))).toBe(true);
     expect(previewSteps(draftSteps({ hash: "h", steps: [{ id: "x", wait: {} }] }))[0].kind).toEqual(
       {
         wait: { signal: "" },

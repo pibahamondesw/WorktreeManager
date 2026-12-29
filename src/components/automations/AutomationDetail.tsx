@@ -54,7 +54,7 @@ export function AutomationDetail({
     ...DEFINITION_TABS,
   ];
   const [selectedTab, setTab] = useState<Tab>(initialTab(summary, runId));
-  const tab = selectedTab === "variables" && !declaresVariables ? "definition" : selectedTab;
+  const tab = shownTab(selectedTab, campaign, declaresVariables);
   const tabsRef = useRef<HTMLDivElement>(null);
   useSlidingIndicator(tabsRef, tab);
   const [revision, setRevision] = useState(0);
@@ -151,10 +151,19 @@ export function AutomationDetail({
           ))}
         {tab === "variables" && <AutomationVariables summary={summary} onChanged={changed} />}
         {tab === "decisions" && <AutomationDecisions summary={summary} onChanged={changed} />}
-        {tab === "definition" && <AutomationDefinition entry={entry} editorApp={editorApp} />}
+        {tab === "definition" && (
+          <AutomationDefinition entry={entry} editorApp={editorApp} onChanged={changed} />
+        )}
       </div>
     </div>
   );
+}
+
+/** The selected tab, or one the definition still has when it changed. */
+function shownTab(selected: Tab, campaign: boolean, declaresVariables: boolean): Tab {
+  if (selected === "variables" && !declaresVariables) return "definition";
+  if (selected === "items" && !campaign) return "runs";
+  return selected;
 }
 
 function initialTab({ entry }: AutomationSummary, runId: string | null): Tab {

@@ -1,6 +1,7 @@
-//! `selector.agent`: one headless agent turn outside any task, in the run's scratch directory,
-//! whose structured result is the selection pass's items. Its session, reply and the requests its
-//! policy settled are recorded in the run log as the selection pass's, under no item.
+//! `selector.agent` and `select.agent`: one headless agent turn outside any task, in the run's
+//! scratch directory, whose structured result is the items. Its session, reply and the requests
+//! its policy settled are recorded in the run log, under no item for a campaign's selection pass
+//! and as the attempt's for a routine's `select` step.
 
 use std::fs;
 use std::time::Duration;
@@ -20,12 +21,27 @@ use super::{
 };
 use wtm_base::agent_session::{truncate_to, TurnEnd};
 
-const ATTEMPT: u32 = 0;
+/// The attempt of the run log the agent's turn belongs to.
+#[derive(Clone, Copy)]
+pub(super) struct SelectionAttempt<'a> {
+    pub item: &'a str,
+    pub step: &'a str,
+    pub attempt: u32,
+}
+
+impl SelectionAttempt<'static> {
+    pub(super) const CAMPAIGN_PASS: Self = Self {
+        item: SELECTION_ITEM,
+        step: SELECTOR_STEP,
+        attempt: 0,
+    };
+}
 
 pub(super) struct AgentSelector<'a> {
     pub executor: &'a RoutineExecutor,
     pub source: &'a AgentSource,
     pub request: &'a RunRequest,
+    pub recorded_as: SelectionAttempt<'a>,
     pub timeout: Duration,
 }
 
@@ -69,7 +85,7 @@ impl AgentSelector<'_> {
             .executor
             .store
             .run_dir(&request.automation, &request.run_id)?;
-        let directory = scratch_dir(&run_dir, SELECTION_ITEM);
+        let directory = scratch_dir(&run_dir, self.recorded_as.item);
         fs::create_dir_all(&directory)
             .map_err(|error| format!("{}: {error}", directory.display()))?;
         Ok(ResolvedTask::scratch(&directory))
@@ -111,7 +127,7 @@ impl AgentSelector<'_> {
                 reply,
                 error: Some(reason),
             } => {
-                record_reply(&mut log, reply, None)?;
+                self.record_reply(&mut log, reply, None)?;
                 return Err(format!("selector agent failed: {}", reason.trim()));
             }
             TurnEnd::Blocked(block) => {
@@ -134,11 +150,11 @@ impl AgentSelector<'_> {
         };
         match read_result(reply.as_deref()) {
             Ok(selection) => {
-                record_reply(&mut log, reply, Some(selection.result))?;
+                self.record_reply(&mut log, reply, Some(selection.result))?;
                 Ok(selection.output)
             }
             Err(error) => {
-                record_reply(&mut log, reply, None)?;
+                self.record_reply(&mut log, reply, None)?;
                 Err(format!("selector agent result: {error}"))
             }
         }
@@ -152,9 +168,9 @@ impl AgentSelector<'_> {
     ) -> Result<Option<String>, String> {
         let conversation = self.executor.sessions.conversation(session_id);
         log.append(RunEvent::SessionStarted {
-            item: SELECTION_ITEM.into(),
-            step: SELECTOR_STEP.into(),
-            attempt: ATTEMPT,
+            item: self.recorded_as.item.into(),
+            step: self.recorded_as.step.into(),
+            attempt: self.recorded_as.attempt,
             session_id: session_id.to_string(),
             conversation_id: conversation.clone(),
         })?;
@@ -164,9 +180,9 @@ impl AgentSelector<'_> {
     /// Logs what the agent asked for and its policy settled, for the Inbox and the owner.
     fn record_settled_requests(&self, log: &mut WriterLog, session_id: &str) -> Result<(), String> {
         let asking = SettledAsk {
-            item: SELECTION_ITEM,
-            step: SELECTOR_STEP,
-            attempt: ATTEMPT,
+            item: self.recorded_as.item,
+            step: self.recorded_as.step,
+            attempt: self.recorded_as.attempt,
             session_id,
             mode: self.source.agent.permission.mode,
         };
@@ -176,19 +192,20 @@ impl AgentSelector<'_> {
         }
         Ok(())
     }
-}
 
-fn record_reply(
-    log: &mut WriterLog,
-    reply: Option<String>,
-    result: Option<serde_json::Value>,
-) -> Result<(), String> {
-    log.append(RunEvent::StepOutput {
-        item: SELECTION_ITEM.into(),
-        step: SELECTOR_STEP.into(),
-        attempt: ATTEMPT,
-        reply: reply.as_deref().map(super::truncated),
-        result,
-    })?;
-    Ok(())
+    fn record_reply(
+        &self,
+        log: &mut WriterLog,
+        reply: Option<String>,
+        result: Option<serde_json::Value>,
+    ) -> Result<(), String> {
+        log.append(RunEvent::StepOutput {
+            item: self.recorded_as.item.into(),
+            step: self.recorded_as.step.into(),
+            attempt: self.recorded_as.attempt,
+            reply: reply.as_deref().map(super::truncated),
+            result,
+        })?;
+        Ok(())
+    }
 }

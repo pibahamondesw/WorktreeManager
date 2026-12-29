@@ -13,7 +13,7 @@ use tauri::{AppHandle, Runtime};
 
 use super::actions::{blocking, operator, valid_definition};
 use super::definition::variables::{Variable, PREFIX};
-use super::definition::{self, AutomationDefinition};
+use super::definition::{self, AutomationDefinition, SelectStep, StepKind};
 use super::outputs::output_text;
 use super::store::{Actor, AutomationState, Override, RunStore};
 
@@ -62,6 +62,19 @@ impl AutomationDefinition {
 
     pub fn active_pool(&self, changed: &Values) -> u64 {
         self.limit("pools.active", self.pools.active, changed)
+    }
+
+    /// The step that takes the routine's item from a queue.
+    pub fn select_step(&self) -> Option<&SelectStep> {
+        self.steps.iter().find_map(|step| match &step.kind {
+            StepKind::Select(select) => Some(select),
+            _ => None,
+        })
+    }
+
+    /// A routine that fills its free slots with the items a `select` step takes.
+    pub fn refills_from_queue(&self) -> bool {
+        self.trigger.capacity && self.select_step().is_some()
     }
 
     pub fn open_prs_pool(&self, changed: &Values) -> u64 {

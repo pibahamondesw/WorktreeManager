@@ -170,6 +170,11 @@ automation archive <name> [--force]  Pauses it and hides it from the list; its
                                      waiting; --force archives it even when other
                                      automations mention its name.
 automation unarchive <name>          Lists it again, still paused.
+automation migrate <name> [--apply | --undo]
+                                     Shows the routine a campaign would become, or
+                                     what has no translation. --apply changes the
+                                     definition and keeps the campaign beside it;
+                                     --undo goes back to it.
 automation items <name>              Campaign items, the newest of each id.
 automation next <name>               Campaigns: grant one more item and start a
                                      selection pass; pending items keep going.
@@ -424,7 +429,9 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
             "--test" if !params.contains_key("test") => {
                 params.insert("test".into(), json!(true));
             }
-            "--detected" | "--archived" | "--reassign" if !params.contains_key(&arg[2..]) => {
+            "--detected" | "--archived" | "--reassign" | "--apply" | "--undo"
+                if !params.contains_key(&arg[2..]) =>
+            {
                 params.insert(arg[2..].into(), json!(true));
             }
             "--git" if !params.contains_key("git") => {
@@ -533,6 +540,7 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
         "automation.pause" | "automation.resume" => (&["name"], false, &["reason"]),
         "automation.archive" => (&["name"], false, &["force"]),
         "automation.unarchive" => (&["name"], false, &[]),
+        "automation.migrate" => (&["name"], false, &["apply", "undo"]),
         "automation.items"
         | "automation.next"
         | "automation.continuous"
@@ -577,6 +585,10 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
     if method == "automation.limit" {
         let value = limit_value(&params["limit"], &params["value"])?;
         params.insert("value".into(), value);
+    }
+    if method == "automation.migrate" && params.contains_key("apply") && params.contains_key("undo")
+    {
+        return Err("Provide --apply or --undo, not both".into());
     }
     if method == "automation.decide" && !params.contains_key("text") {
         return Err("Provide --text with the decision".into());
@@ -1758,6 +1770,22 @@ mod tests {
         assert_eq!(unarchive.method, "automation.unarchive");
         assert!(parse(&args("automation unarchive lint-sweep --force")).is_err());
         assert!(parse(&args("automation archive")).is_err());
+    }
+
+    #[test]
+    fn parses_automation_migrations() {
+        let preview = parse(&args("automation migrate lint-sweep")).unwrap();
+        assert_eq!(preview.method, "automation.migrate");
+        assert_eq!(
+            preview.params,
+            *json!({ "name": "lint-sweep" }).as_object().unwrap()
+        );
+        let apply = parse(&args("automation migrate lint-sweep --apply")).unwrap();
+        assert_eq!(apply.params["apply"], true);
+        let undo = parse(&args("automation migrate lint-sweep --undo")).unwrap();
+        assert_eq!(undo.params["undo"], true);
+        assert!(parse(&args("automation migrate")).is_err());
+        assert!(parse(&args("automation migrate lint-sweep --apply --undo")).is_err());
     }
 
     #[test]
