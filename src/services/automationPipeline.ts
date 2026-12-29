@@ -1,5 +1,6 @@
 import {
   AutomationItem,
+  ItemSourceKind,
   PipelineStep,
   StepAttempt,
   StepStatus,
@@ -239,6 +240,14 @@ function watcherVerdict(result: unknown): string | null {
   return typeof detail === "string" ? `${verdict} · ${detail}` : verdict;
 }
 
+export const ITEM_SOURCE_LABELS: Record<ItemSourceKind, string> = {
+  script: "Selector script",
+  github: "GitHub search",
+  linear: "Linear filter",
+  file: "File",
+  agent: "Selector agent",
+};
+
 /** An approval's run title replaces its template once the step has run. */
 export function stepSummary(step: PipelineStep, attempt: StepAttempt | null = null): string {
   const { kind } = step;
@@ -250,5 +259,6 @@ export function stepSummary(step: PipelineStep, attempt: StepAttempt | null = nu
     const called = attempt?.wait?.call;
     return called ? calledRunLabel(called) : kind.call.automation;
   }
+  if ("select" in kind) return ITEM_SOURCE_LABELS[kind.select.source.kind];
   return kind.publish.map((effect) => effect.effect).join(" · ");
 }

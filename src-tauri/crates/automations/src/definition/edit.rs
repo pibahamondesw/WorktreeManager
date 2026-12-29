@@ -48,8 +48,8 @@ const NEW_KEY_ORDER: [&str; 20] = [
 ];
 const CHANGED_ON_DISK: &str =
     "AUTOMATION.md changed on disk since the editor loaded it; reload to edit the current version";
-const UNSAFE_EDIT: &str =
-    "Could not change the steps without touching the rest of the frontmatter; edit AUTOMATION.md by hand";
+pub(super) const UNSAFE_EDIT: &str =
+    "Could not change the frontmatter without touching the rest of it; edit AUTOMATION.md by hand";
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct StepsSource {
@@ -119,7 +119,7 @@ pub fn save_steps(
     })
 }
 
-fn definition_file(dir: &Path, name: &str) -> Result<PathBuf, String> {
+pub(super) fn definition_file(dir: &Path, name: &str) -> Result<PathBuf, String> {
     let file = dir.join(name).join(DEFINITION_FILE);
     if !is_automation_name(name) || !file.is_file() {
         return Err(format!("No automation named {name}"));
@@ -127,15 +127,15 @@ fn definition_file(dir: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(file)
 }
 
-fn read_definition(file: &Path) -> Result<String, String> {
+pub(super) fn read_definition(file: &Path) -> Result<String, String> {
     fs::read_to_string(file).map_err(|error| format!("Could not read {}: {error}", file.display()))
 }
 
-fn text_hash(text: &str) -> String {
+pub(super) fn text_hash(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
-fn frontmatter_map(frontmatter: &str) -> Result<Mapping, String> {
+pub(super) fn frontmatter_map(frontmatter: &str) -> Result<Mapping, String> {
     match serde_norway::from_str::<Yaml>(frontmatter) {
         Ok(Yaml::Mapping(map)) => Ok(map),
         Ok(_) => Err("The frontmatter must be a YAML map".into()),
@@ -252,11 +252,11 @@ fn is_steps_key(line: &str) -> bool {
         .is_some_and(|rest| rest.trim_start_matches([' ', '\t']).starts_with(':'))
 }
 
-fn is_top_level_key(line: &str) -> bool {
+pub(super) fn is_top_level_key(line: &str) -> bool {
     !line.starts_with([' ', '\t', '#', '-', '\r', '\n'])
 }
 
-fn is_blank_or_comment(line: &str) -> bool {
+pub(super) fn is_blank_or_comment(line: &str) -> bool {
     let line = line.trim_start();
     line.is_empty() || line.starts_with('#')
 }

@@ -499,7 +499,7 @@ pub(super) fn fail_item(
     writer.append(&run.id, &failed)
 }
 
-fn open_items(run: &RunState) -> impl Iterator<Item = &ItemState> {
+pub(crate) fn open_items(run: &RunState) -> impl Iterator<Item = &ItemState> {
     run.items
         .iter()
         .filter(|item| matches!(item.status, ItemStatus::Queued | ItemStatus::Active))

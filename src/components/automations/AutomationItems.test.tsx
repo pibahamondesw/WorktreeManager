@@ -361,3 +361,20 @@ it("hides the operator controls of an archived campaign", async () => {
   expect(screen.getByText("No items yet")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Next" })).not.toBeInTheDocument();
 });
+
+it("shows the runs once the campaign becomes a routine", async () => {
+  answer({ automation_items_list: ITEMS, automation_runs_list: { runs: [], next_before: null } });
+  const view = (current: AutomationSummary) => (
+    <AutomationDetail summary={current} editorApp="cursor" onChanged={onChanged} />
+  );
+  const campaign = summary();
+  const { rerender } = render(view(campaign));
+  await act(async () => {});
+  expect(screen.getByRole("tab", { name: "Items" })).toHaveAttribute("aria-selected", "true");
+
+  const definition = { ...campaign.entry.definition!, selector: null };
+  rerender(view({ ...campaign, entry: { ...campaign.entry, definition } }));
+  await act(async () => {});
+  expect(screen.getByRole("tab", { name: "Runs" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.queryByRole("tab", { name: "Items" })).not.toBeInTheDocument();
+});

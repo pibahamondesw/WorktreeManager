@@ -12,6 +12,7 @@ import {
   readStepReceipt,
 } from "../../services/automations";
 import {
+  ITEM_SOURCE_LABELS,
   StepProgress,
   onReject,
   stepKindName,
@@ -149,6 +150,13 @@ function kindFacts(
       ["Automation", kind.call.automation],
       ...Object.entries(kind.call.inputs).map(([name, value]): Fact => [`Input ${name}`, value]),
       ["Called run", called ? calledRunLabel(called) : NOT_RECORDED],
+    ];
+  }
+  if ("select" in kind) {
+    const { source, exclusiveOn } = kind.select;
+    return [
+      ["Queue", ITEM_SOURCE_LABELS[source.kind]],
+      ...(exclusiveOn.length > 0 ? [["Exclusive on", exclusiveOn.join(", ")] as Fact] : []),
     ];
   }
   return [["Effects", kind.publish.map((effect) => effect.effect).join(", ")]];

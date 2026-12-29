@@ -749,6 +749,48 @@ it("starts, pauses and resumes automations for the CLI", async () => {
   expect(invokeCommand).toHaveBeenCalledTimes(calls);
 });
 
+it("previews, applies and undoes the migration of a campaign for the CLI", async () => {
+  const migrate = (params: object) => call("automation.migrate", { name: "lint-sweep", ...params });
+  const before = "---\nselector: {}\n---\n";
+  const after = "---\nsteps: []\n---\n";
+  invokeCommand.mockResolvedValue({ status: "ready", hash: "h", before, after, notes: ["One"] });
+  expect(await migrate({})).toMatchObject({
+    ok: true,
+    data: {
+      status: "ready",
+      diff: "@@ -1,3 +1,3 @@\n ---\n-selector: {}\n+steps: []\n ---",
+      notes: ["One"],
+    },
+  });
+  expect(invokeCommand).toHaveBeenLastCalledWith("automation_migration_preview", {
+    name: "lint-sweep",
+  });
+
+  const applied = { status: "applied", kept: "/a/AUTOMATION.campaign.md" };
+  invokeCommand.mockResolvedValue(applied);
+  expect(await migrate({ apply: true })).toMatchObject({ ok: true, data: applied });
+  expect(invokeCommand).toHaveBeenLastCalledWith("automation_migration_apply", {
+    name: "lint-sweep",
+    hash: null,
+  });
+  await migrate({ undo: true });
+  expect(invokeCommand).toHaveBeenLastCalledWith("automation_migration_undo", {
+    name: "lint-sweep",
+  });
+
+  const blocked = { status: "blocked", problems: ["First", "Second"] };
+  invokeCommand.mockResolvedValue(blocked);
+  expect(await migrate({})).toMatchObject({ ok: true, data: blocked });
+  expect(await migrate({ apply: true })).toMatchObject({
+    ok: false,
+    error: { code: "migration_blocked", message: "First\nSecond" },
+  });
+  expect(await migrate({ apply: true, undo: true })).toMatchObject({
+    ok: false,
+    error: { code: "invalid_params" },
+  });
+});
+
 it("lists campaign items and applies operator verbs for the CLI", async () => {
   invokeCommand.mockImplementation((command) => Promise.resolve({ command }));
   expect(await call("automation.items", { name: " lint-sweep " })).toMatchObject({

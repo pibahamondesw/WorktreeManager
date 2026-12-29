@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { AutomationItem, PipelineStep, StepAttempt, StepKind, Transition } from "./automations";
+import {
+  AutomationItem,
+  ItemSourceKind,
+  PipelineStep,
+  StepAttempt,
+  StepKind,
+  Transition,
+} from "./automations";
 import {
   onReject,
   pipelineLayout,
@@ -325,6 +332,15 @@ describe("labels", () => {
       "Signal ci",
       "claude",
       "Ship it?",
+    ]);
+    const select = (kind: ItemSourceKind) =>
+      stepSummary(step("take", { select: { source: { kind }, exclusiveOn: [] } }));
+    expect((["script", "github", "linear", "file", "agent"] as const).map(select)).toEqual([
+      "Selector script",
+      "GitHub search",
+      "Linear filter",
+      "File",
+      "Selector agent",
     ]);
     const publish = step("ship", {
       publish: [{ effect: "git.push", repo: "r1" }, { effect: "github.pr_create" }],

@@ -100,7 +100,15 @@ export type StepKind =
       };
     }
   | { publish: PublishEffect[] }
-  | { call: { automation: string; inputs: Record<string, string> } };
+  | { call: { automation: string; inputs: Record<string, string> } }
+  | { select: { source: ItemSource; exclusiveOn: string[] } };
+
+export type ItemSourceKind = "script" | "github" | "linear" | "file" | "agent";
+
+/** Where a `select` step reads its queue; the other fields of each source are not listed. */
+interface ItemSource {
+  kind: ItemSourceKind;
+}
 
 /** One effect of a publish step, named as in the definition, with its params. */
 interface PublishEffect {
@@ -175,7 +183,34 @@ export interface AutomationEntry {
   warnings: DefinitionIssue[];
   /** Missing unless the owner archived it: hidden from the list and closed to runs. */
   archived?: { by: Actor; at: string };
+  /** A routine migrated from a campaign, which can be gone back to. */
+  wasCampaign?: boolean;
 }
+
+/** The routine a campaign would become, or why it cannot be one. */
+export type MigrationPreview =
+  | { status: "ready"; hash: string; before: string; after: string; notes: string[] }
+  | MigrationBlocked;
+
+/** `kept` is the file with the definition it replaced. */
+export type MigrationResult =
+  | { status: "applied"; entry: AutomationEntry; kept: string }
+  | MigrationBlocked;
+
+interface MigrationBlocked {
+  status: "blocked";
+  problems: string[];
+}
+
+export const previewAutomationMigration = (name: string) =>
+  invoke<MigrationPreview>("automation_migration_preview", { name });
+
+/** Rejects when the file changed since the preview that answered `hash`. */
+export const applyAutomationMigration = (name: string, hash: string) =>
+  invoke<MigrationResult>("automation_migration_apply", { name, hash });
+
+export const undoAutomationMigration = (name: string) =>
+  invoke<MigrationResult>("automation_migration_undo", { name });
 
 type PauseReason = "new" | "manual" | "auto" | "completed" | "stop_after";
 

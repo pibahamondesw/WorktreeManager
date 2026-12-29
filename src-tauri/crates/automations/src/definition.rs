@@ -10,6 +10,7 @@ mod fields;
 mod github_trigger;
 mod item_source;
 mod linear_trigger;
+pub mod migrate;
 mod slack_trigger;
 mod step_outputs;
 mod validate;
@@ -84,6 +85,8 @@ pub struct AutomationEntry {
     pub definition: Option<AutomationDefinition>,
     pub errors: Vec<DefinitionIssue>,
     pub warnings: Vec<DefinitionIssue>,
+    /// Whether it was migrated from a campaign it can go back to.
+    pub was_campaign: bool,
     /// Read from the run store by the commands that list automations for the owner.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archived: Option<Archived>,
@@ -944,7 +947,11 @@ fn load_automation(folder: &Path, env: &Environment) -> AutomationEntry {
             None
         }
     };
+    let is_campaign = definition
+        .as_ref()
+        .is_some_and(|definition| definition.selector.is_some());
     AutomationEntry {
+        was_campaign: !is_campaign && folder.join(migrate::CAMPAIGN_FILE).is_file(),
         name,
         path,
         definition,

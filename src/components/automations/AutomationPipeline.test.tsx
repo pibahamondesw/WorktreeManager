@@ -553,6 +553,33 @@ it("shows the automation a call step runs, its inputs and the run it started", a
   expect(within(detail).getByText("implement-issue run bbbbbbbb")).toBeInTheDocument();
 });
 
+it("shows the queue a select step takes its item from", async () => {
+  const take = (id: string, exclusiveOn: string[]): PipelineStep => ({
+    id,
+    label: id,
+    next: null,
+    onFail: "fail",
+    kind: { select: { source: { kind: "github" }, exclusiveOn } },
+  });
+  answer(page());
+  render(
+    <AutomationPipeline
+      name="babysitter"
+      steps={[take("take", ["files", "area"]), take("pick", [])]}
+    />
+  );
+  const step = await screen.findByRole("button", { name: /^take/ });
+
+  expect(step).toHaveTextContent("GitHub search");
+  fireEvent.click(step);
+  const detail = screen.getByRole("region", { name: "Step take" });
+  expect(within(detail).getByText("Queue")).toBeInTheDocument();
+  expect(within(detail).getByText("files, area")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /^pick/ }));
+  const other = screen.getByRole("region", { name: "Step pick" });
+  expect(within(other).queryByText("Exclusive on")).not.toBeInTheDocument();
+});
+
 it("says when a noop attempt completes the item", async () => {
   const pick: PipelineStep = {
     id: "pick",
