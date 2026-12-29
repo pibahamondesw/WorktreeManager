@@ -8,7 +8,7 @@ interface AutomationRunCancelProps {
   onCanceled: () => void;
 }
 
-/** Cancels an active run after the owner confirms it. */
+/** Cancels a queued or active run after the owner confirms it. */
 export function AutomationRunCancel({ name, runId, onCanceled }: AutomationRunCancelProps) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -52,7 +52,7 @@ export function AutomationRunCancel({ name, runId, onCanceled }: AutomationRunCa
         disabled={busy}
         onClick={() => setConfirming(false)}
       >
-        Keep running
+        Keep run
       </Button>
       <Button
         variant="danger"

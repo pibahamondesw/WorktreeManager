@@ -25,7 +25,8 @@ pub struct CanceledRun {
     pub items: Vec<String>,
 }
 
-/// Cancels an active run: starting, running (also while its item waits) or interrupted.
+/// Cancels an event queued for a slot or an active run: starting, running (also while its item
+/// waits) or interrupted.
 pub fn cancel_run(
     store: &RunStore,
     executor: &dyn Executor,
@@ -34,9 +35,9 @@ pub fn cancel_run(
 ) -> Result<CanceledRun, String> {
     let writer = store.writer(name)?;
     let run = store.run(name, run_id)?;
-    if !is_active(run.status) {
+    if run.status != RunStatus::Queued && !is_active(run.status) {
         return Err(format!(
-            "Run {run_id} is {}; only a starting, running or interrupted run can be canceled",
+            "Run {run_id} is {}; only a queued, starting, running or interrupted run can be canceled",
             status_name(run.status)
         ));
     }

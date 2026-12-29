@@ -641,7 +641,7 @@ fn fire(
         payload: Some(payload),
         now,
     };
-    fire_trigger(store, executor, definition, fired, capacity_skip)
+    fire_trigger(store, executor, definition, fired)
 }
 
 /// `circleci:<workflow id>:<status>`, with the job id before the status for jobs. A rerun is a

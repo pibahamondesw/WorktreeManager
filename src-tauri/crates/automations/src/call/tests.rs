@@ -151,6 +151,7 @@ fn a_call_fails_with_how_its_run_or_item_ended() {
             vec![RunEvent::Skipped {
                 reason: SkipReason::Paused,
                 missed: None,
+                queued: false,
             }],
             "call_skipped: paused",
         ),

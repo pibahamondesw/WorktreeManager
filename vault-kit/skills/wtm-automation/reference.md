@@ -27,7 +27,7 @@ A condensed v1 summary for authors. The contract, with every rule and default, i
 | `name`          | required                                                 | `^[a-z0-9][a-z0-9-]{0,62}$`, equals the folder name.                           |
 | `description`   | none                                                     | ≤ 500 characters.                                                              |
 | `trigger`       | `{manual: true}`                                         | See below.                                                                     |
-| `concurrency`   | `{key: "{automation}", max_runs: 1}`                     | Runs sharing a key serialize; extra firings skip `already_running`.            |
+| `concurrency`   | `{key: "{automation}", max_runs: 1}`                     | Runs sharing a key serialize; extra firings skip `already_running`, except events, which queue. |
 | `target`        | required                                                 | `workspace`, `repos`, `base`, `task`, `existing_task`, `branch`.               |
 | `agent`         | required with agent steps                                | Default agent for agent steps.                                                 |
 | `steps`         | one agent step `main`                                    | The pipeline every item runs.                                                  |
@@ -63,6 +63,7 @@ Present triggers are OR-ed; at least one must allow firing.
 - `manual` (default `true`): Run now and `wtm automation run`. Test runs are always available.
 - `schedule`: a cron string or `{cron, tz (default America/Santiago), catch_up: latest | skip}`; slots closer than 15 minutes are an error.
 - `cli: true`: `wtm automation fire <name> --key <key> [--payload <json|@file>]`, once per key.
+- Events that fire without a free slot (`concurrency.max_runs`, `pools.active`) stay `queued` and start oldest first once one frees, on the current definition, also after a pause; they expire after 7 days. A newer `agent.*`, app `pr.*` or `pr.updated` event replaces the queued one about the same subject. The payload may be stale by then, so have the first step check the current state.
 - `capacity: true` (routines only, not a trigger on its own): a run that ends and frees a `concurrency` slot starts another (run source `capacity`) while the routine is enabled and the slot is free. A run started this way that ends `noop` starts none. Pair it with a first step that picks one queue entry and `on_noop: complete`.
 - `event`: a list of `{source, type, where}`:
   - `app`: `task.created`, `task.deleted`, `agent.done`, `agent.waiting`, `pr.merged`, `pr.closed`, `pr.reopened`, `pr.ready`, `pr.checks_passed`, `pr.checks_failed`, `pr.approved`, `pr.changes_requested`; `where: {workspace, agent}`.
@@ -101,7 +102,7 @@ Transitions (`on_fail`, `on_reject`): `fail`, `block`, `defer`, `continue` or `{
 - Watchers: `pr_checks` (`required`, `ignore`, `expect`, `bot_lgtm`, `unresolved_threads`, `request_review_comment`) waits for green CI on the pushed HEAD; `pr_integrated` waits for the PR to land; `command` polls a script that prints `{"status": "pending" | "success" | "fail"}`.
 - Answer signals and approvals with `wtm automation signal <run_id> <step> <json>`.
 - Read the Inbox with `wtm automation inbox [--archived]` and mark its entries with `inbox-read|inbox-unread|inbox-archive|inbox-unarchive <key>` or `inbox-read-all`.
-- Cancel a run in progress with `wtm automation cancel <run_id>`: open items end `canceled`, agent turns stop and called runs are canceled; tasks and PRs stay.
+- Cancel a queued run or one in progress with `wtm automation cancel <run_id>`: open items end `canceled`, agent turns stop and called runs are canceled; tasks and PRs stay.
 - A `call` runs another routine in the item's task with its inputs as item data, waits for it and takes its output; its failures follow `on_fail`. Calls may not form a cycle and nest at most 5 deep; a caller that stops waiting cancels its call.
 
 ### Publish effects

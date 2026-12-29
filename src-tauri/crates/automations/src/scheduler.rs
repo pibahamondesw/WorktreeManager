@@ -111,6 +111,9 @@ pub trait Executor: Send + Sync {
 
     /// The automation's Inbox entries changed without any of its runs doing so.
     fn inbox_changed(&self, _automation: &str) {}
+
+    /// Starts the queued events of the automation that fit in its free slots.
+    fn start_queued(&self, _automation: &str) {}
 }
 
 pub struct Automation {
@@ -208,18 +211,32 @@ impl<C: Clock> Scheduler<C> {
     fn tick_automation(&mut self, automation: &Automation, now: Timestamp) -> Result<(), String> {
         self.cancel_orphans(&automation.name)?;
         self.sweep(automation, now)?;
+        let name = &automation.name;
+        let open = self.open_runs(name)?;
+        if open.iter().any(|run| run.status == RunStatus::Queued) {
+            self.executor.start_queued(name);
+        }
         self.fire(automation, now)
     }
 
     fn active_runs(&mut self, name: &str) -> Result<Vec<RunState>, String> {
-        let mut active = Vec::new();
+        let mut open = self.open_runs(name)?;
+        open.retain(|run| is_active(run.status));
+        Ok(open)
+    }
+
+    /// The active runs and the events queued for a slot.
+    fn open_runs(&mut self, name: &str) -> Result<Vec<RunState>, String> {
+        let mut open = Vec::new();
         for id in self.store.run_ids(name)? {
             let key = (name.to_string(), id);
             if self.settled.contains(&key) {
                 continue;
             }
             match self.store.run(name, &key.1) {
-                Ok(run) if is_active(run.status) => active.push(run),
+                Ok(run) if run.status == RunStatus::Queued || is_active(run.status) => {
+                    open.push(run)
+                }
                 Ok(_) => {
                     self.settled.insert(key);
                 }
@@ -229,7 +246,7 @@ impl<C: Clock> Scheduler<C> {
                 ),
             }
         }
-        Ok(active)
+        Ok(open)
     }
 
     /// Cancels the called runs whose caller no longer waits on them, and stops driving them.
@@ -623,6 +640,7 @@ fn record_asleep(
         &RunEvent::Skipped {
             reason: SkipReason::Asleep,
             missed: Some(missed),
+            queued: false,
         },
     )
 }
@@ -653,6 +671,7 @@ fn claim_slot(
         let skipped = RunEvent::Skipped {
             reason,
             missed: None,
+            queued: false,
         };
         writer.append(&run_id, &skipped)?;
         return Ok(None);
@@ -689,13 +708,19 @@ pub(super) fn capacity_skip(automation: &Automation, active: &[RunState]) -> Opt
 }
 
 /// Whether the automation's `active` pool has no room for another item.
-pub(super) fn pool_skip(automation: &Automation, active: &[RunState]) -> Option<SkipReason> {
-    let busy_items = active
-        .iter()
-        .flat_map(|run| &run.items)
-        .filter(|item| matches!(item.status, ItemStatus::Queued | ItemStatus::Active))
-        .count() as u64;
-    (busy_items >= automation.active_pool).then_some(SkipReason::Capped)
+fn pool_skip(automation: &Automation, active: &[RunState]) -> Option<SkipReason> {
+    (busy_items(active) >= automation.active_pool).then_some(SkipReason::Capped)
+}
+
+fn busy_items(active: &[RunState]) -> u64 {
+    active.iter().flat_map(open_items).count() as u64
+}
+
+/// Whether the `active` pool is full counting the runs yet to create their item, for firings that
+/// may come right after another one started.
+pub(super) fn pool_is_full(automation: &Automation, active: &[RunState]) -> bool {
+    let without_items = active.iter().filter(|run| run.items.is_empty()).count() as u64;
+    busy_items(active) + without_items >= automation.active_pool
 }
 
 fn overdue(

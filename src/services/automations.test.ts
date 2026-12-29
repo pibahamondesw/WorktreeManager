@@ -68,6 +68,11 @@ describe("automationStatus", () => {
     expect(automationStatus(summary({ latestRun: run({ status: "interrupted" }) }))).toBe(
       "running"
     );
+    const queued = run({ status: "queued" });
+    expect(automationStatus(summary({ latestRun: queued }))).toBe("running");
+    expect(
+      automationStatus(summary({ latestRun: queued, state: { ...enabled, enabled: false } }))
+    ).toBe("paused");
     expect(automationStatus(summary({ state: { ...enabled, enabled: false } }))).toBe("paused");
     expect(automationStatus(summary({ state: null }))).toBe("paused");
     expect(automationStatus(summary({ state: { ...enabled, consecutive_failures: 2 } }))).toBe(
@@ -173,6 +178,8 @@ it("describes run results, start and duration", () => {
     "Skipped: already running"
   );
   expect(runResult(run({ status: "skipped" }))).toBe("Skipped");
+  expect(runResult(run({ status: "queued", skip_reason: "capped" }))).toBe("Queued: capped");
+  expect(runResult(run({ status: "queued" }))).toBe("Queued");
   expect(runResult(run({ status: "failed", failure_reason: "step_failed" }))).toBe(
     "Failed: step failed"
   );

@@ -10,6 +10,7 @@ pub mod fire;
 pub mod github;
 pub mod intervene;
 pub mod linear;
+pub mod queue;
 pub mod slack;
 #[cfg(test)]
 mod tests;
@@ -24,7 +25,9 @@ use tauri::{AppHandle, Runtime, State};
 
 use super::definition::{self, AutomationDefinition, TaskMode};
 use super::operator::pass_limits;
-use super::scheduler::{capacity_skip, is_active, reschedule, Automation, Executor, RunRequest};
+use super::scheduler::{
+    capacity_skip, is_active, pool_is_full, reschedule, Automation, Executor, RunRequest,
+};
 use super::selector::has_free_slot;
 use super::store::events::{
     RunEvent, RunOutcome, RunSource, RunState, RunStatus, RunTrigger, SkipReason,
@@ -179,8 +182,9 @@ pub fn refill_routine(
     let writer = store.writer(name)?;
     let active = active_runs(store, name)?;
     let state = store.state(name)?;
-    let skip = capacity_skip(&Automation::of(definition, &state), &active);
-    if !state.enabled || skip.is_some() {
+    let automation = Automation::of(definition, &state);
+    let full = capacity_skip(&automation, &active).is_some() || pool_is_full(&automation, &active);
+    if !state.enabled || full {
         return Ok(None);
     }
     let ended_at = ended.ended_at_ms.unwrap_or_default();
@@ -225,11 +229,7 @@ fn launch(
 ) -> Result<StartedRun, String> {
     let run_id = request.run_id.clone();
     if let Some(reason) = skip {
-        let skipped = RunEvent::Skipped {
-            reason,
-            missed: None,
-        };
-        writer.append(&run_id, &skipped)?;
+        skip_run(&writer, &run_id, reason)?;
         return Ok(StartedRun {
             run_id,
             status: RunStatus::Skipped,
@@ -246,6 +246,15 @@ fn launch(
         status: RunStatus::Starting,
         skip_reason: None,
     })
+}
+
+fn skip_run(writer: &AutomationWriter, run_id: &str, reason: SkipReason) -> Result<(), String> {
+    let skipped = RunEvent::Skipped {
+        reason,
+        missed: None,
+        queued: false,
+    };
+    writer.append(run_id, &skipped)
 }
 
 /// Pausing a paused automation keeps the reason it already has.

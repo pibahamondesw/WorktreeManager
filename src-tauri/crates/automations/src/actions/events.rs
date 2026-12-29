@@ -6,7 +6,6 @@
 use super::fire::{fire_trigger, Fired, FiredRun};
 use super::*;
 use crate::definition::{AppEventKind, EventTrigger};
-use crate::scheduler::pool_skip;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,9 +93,7 @@ fn dispatch<'a>(
             payload: Some(payload.clone()),
             now,
         };
-        match fire_trigger(store, executor, definition, fired, |automation, active| {
-            task_capacity_skip(automation, active, &event.task.id)
-        }) {
+        match fire_trigger(store, executor, definition, fired) {
             Ok(fired) => runs.push(EventRun {
                 automation: definition.name.clone(),
                 fired,
@@ -134,29 +131,6 @@ fn trigger_matches(trigger: &EventTrigger, event: &AppEvent) -> bool {
 /// never reports agent events of sessions an automation started.
 fn caused_by_own_run(name: &str, event: &AppEvent) -> bool {
     !event.kind.is_agent() && event.task.automation_id.as_deref() == Some(name)
-}
-
-/// `concurrency.max_runs` counts the active runs for the same task; the `active` pool counts
-/// every run.
-fn task_capacity_skip(
-    automation: &Automation,
-    active: &[RunState],
-    task_id: &str,
-) -> Option<SkipReason> {
-    let same_task = active
-        .iter()
-        .filter(|run| {
-            run.trigger
-                .as_ref()
-                .and_then(|trigger| trigger.task_id.as_deref())
-                == Some(task_id)
-        })
-        .count() as u64;
-    if same_task >= automation.max_runs {
-        Some(SkipReason::AlreadyRunning)
-    } else {
-        pool_skip(automation, active)
-    }
 }
 
 /// Stable for one occurrence of the event, so reporting it again dedupes.
