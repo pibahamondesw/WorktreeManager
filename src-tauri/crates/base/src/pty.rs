@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -14,6 +14,7 @@ use crate::login_shell::{test_home, LaunchSpec};
 
 const SCROLLBACK_CAP: usize = 2 * 1024 * 1024;
 const READ_BUF: usize = 32 * 1024;
+const INPUT_CAP: usize = 4 * 1024 * 1024;
 const KILL_GRACE: Duration = Duration::from_millis(500);
 const BATCH_WINDOW: Duration = Duration::from_millis(8);
 const SCRIPT_COLS: u16 = 120;
@@ -97,6 +98,80 @@ fn spawn_pty_reader(mut reader: Box<dyn Read + Send>) -> Receiver<Vec<u8>> {
     received
 }
 
+#[derive(Default)]
+struct PendingInput {
+    bytes: Vec<u8>,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct InputQueue {
+    pending: Mutex<PendingInput>,
+    changed: Condvar,
+}
+
+impl InputQueue {
+    /// Everything queued so far, in order. `None` once closed and drained.
+    fn next(&self) -> Option<Vec<u8>> {
+        let mut pending = self
+            .changed
+            .wait_while(self.pending.lock().unwrap(), |pending| {
+                pending.bytes.is_empty() && !pending.closed
+            })
+            .unwrap();
+        let bytes = std::mem::take(&mut pending.bytes);
+        (!bytes.is_empty()).then_some(bytes)
+    }
+
+    fn close(&self) {
+        self.pending.lock().unwrap().closed = true;
+        self.changed.notify_one();
+    }
+}
+
+/// Input of a PTY, written on its own thread because a write blocks while the program doesn't read.
+struct PtyInput(Arc<InputQueue>);
+
+impl PtyInput {
+    fn spawn(mut writer: Box<dyn Write + Send>) -> Self {
+        let queue = Arc::new(InputQueue::default());
+        let queued = queue.clone();
+        thread::spawn(move || {
+            while let Some(bytes) = queued.next() {
+                if writer
+                    .write_all(&bytes)
+                    .and_then(|_| writer.flush())
+                    .is_err()
+                {
+                    queued.close();
+                    return;
+                }
+            }
+        });
+        Self(queue)
+    }
+
+    /// Queue all of `data` or none of it, so a paste never arrives cut.
+    fn push(&self, data: &[u8]) -> Result<(), String> {
+        let mut pending = self.0.pending.lock().unwrap();
+        if pending.closed {
+            return Err("terminal closed".into());
+        }
+        if pending.bytes.len() + data.len() > INPUT_CAP {
+            return Err("Input not sent: a terminal can hold up to 4 MB of unread input".into());
+        }
+        pending.bytes.extend_from_slice(data);
+        self.0.changed.notify_one();
+        Ok(())
+    }
+}
+
+impl Drop for PtyInput {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 /// The next chunk plus every chunk that arrives within `window` of it, in order. `None` once the
 /// reader has finished and everything it read was returned.
 fn next_batch(chunks: &Receiver<Vec<u8>>, window: Duration) -> Option<Vec<u8>> {
@@ -116,7 +191,7 @@ pub struct EventSink {
 
 pub struct TerminalSession {
     master: Option<Box<dyn MasterPty + Send>>,
-    writer: Option<Box<dyn Write + Send>>,
+    input: Option<PtyInput>,
     child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
     scrollback: Arc<Mutex<Scrollback>>,
     sink: Arc<Mutex<Option<EventSink>>>,
@@ -234,7 +309,7 @@ impl TerminalSession {
 
         Ok(Self {
             master: Some(pair.master),
-            writer: Some(writer),
+            input: Some(PtyInput::spawn(writer)),
             child,
             scrollback,
             sink,
@@ -296,12 +371,10 @@ impl TerminalSession {
         });
     }
 
-    pub fn write(&mut self, data: &str) -> Result<(), String> {
-        let writer = self.writer.as_mut().ok_or("terminal closed")?;
-        writer
-            .write_all(data.as_bytes())
-            .map_err(|e| format!("pty write: {e}"))?;
-        writer.flush().map_err(|e| format!("pty flush: {e}"))
+    /// Queue input for the program without waiting for it to read.
+    pub fn write(&self, data: &str) -> Result<(), String> {
+        let input = self.input.as_ref().ok_or("terminal closed")?;
+        input.push(data.as_bytes())
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
@@ -319,7 +392,7 @@ impl TerminalSession {
     /// Close the controlling tty (SIGHUP), give the child a moment to flush, then kill it.
     pub fn terminate(&mut self) {
         self.detach();
-        self.writer.take();
+        self.input.take();
         self.master.take();
         let deadline = Instant::now() + KILL_GRACE;
         loop {
@@ -633,6 +706,86 @@ mod tests {
         session.terminate();
         assert!(session.write("late").is_err());
         assert!(session.resize(80, 24).is_err());
+    }
+
+    #[test]
+    fn typing_into_a_program_that_never_reads_neither_blocks_nor_delays_closing() {
+        let mut session =
+            TerminalSession::spawn(&shell("exec sleep 60"), "test", 80, 24, |_| {}).unwrap();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let written = session.write(&"pasted line\n".repeat(20_000));
+            session.terminate();
+            let _ = tx.send(written);
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(20)), Ok(Ok(())));
+    }
+
+    #[test]
+    fn input_typed_while_the_program_is_busy_arrives_complete_and_in_order() {
+        let (tx, rx) = mpsc::channel();
+        let mut session = TerminalSession::spawn(
+            &shell("stty -echo; echo ready; sleep 1; head -n 20000 | cksum"),
+            "test",
+            80,
+            24,
+            move |code| {
+                let _ = tx.send(code);
+            },
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !session.replay().contains("ready") {
+            assert!(Instant::now() < deadline, "script did not start");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let lines: Vec<String> = (1..=20_000).map(|n| format!("{n}\n")).collect();
+        for paste in lines.chunks(500) {
+            session.write(&paste.concat()).unwrap();
+        }
+        assert_eq!(rx.recv_timeout(Duration::from_secs(30)).unwrap(), Some(0));
+        let replay = session.replay();
+        assert!(replay.contains("3231941463 108894"), "{replay:?}");
+        session.terminate();
+    }
+
+    struct BlockedWriter {
+        writing: mpsc::Sender<()>,
+        release: Receiver<()>,
+    }
+
+    impl Write for BlockedWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let _ = self.writing.send(());
+            let _ = self.release.recv();
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[test]
+    fn unread_input_is_bounded_and_a_failed_write_closes_it() {
+        let (writing, started) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let input = PtyInput::spawn(Box::new(BlockedWriter {
+            writing,
+            release: released,
+        }));
+        input.push(b"first").unwrap();
+        started.recv_timeout(Duration::from_secs(10)).unwrap();
+        input.push(&vec![b'x'; INPUT_CAP]).unwrap();
+        assert!(input.push(b"y").unwrap_err().contains("unread input"));
+        assert_eq!(input.0.pending.lock().unwrap().bytes.len(), INPUT_CAP);
+
+        drop(release);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while input.push(b"y") != Err("terminal closed".into()) {
+            assert!(Instant::now() < deadline, "input stayed open");
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]

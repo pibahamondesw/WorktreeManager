@@ -123,9 +123,11 @@ function renderView(onBack = vi.fn(), onSwitchSurface = vi.fn()) {
 
 describe("TaskView", () => {
   it("quotes the selected output of a setup script in the chat composer", async () => {
-    mocks.invoke.mockImplementation(async (command) =>
-      command === "chat_open" ? IDLE_CHAT : undefined
-    );
+    mocks.invoke.mockImplementation(async (command) => {
+      if (command === "chat_open") return IDLE_CHAT;
+      if (command === "terminal_attach")
+        return { created: false, status: { kind: "exited", code: 1 }, replay: "" };
+    });
     initializeTaskSetup({ ...task, members: [{ repoId: "api", repoName: "API" }] } as Task, []);
     planRepoSetup("t1", "api", ["script"], "worktreemanager");
     updateSetupStep("t1", "api", "script", "running", []);

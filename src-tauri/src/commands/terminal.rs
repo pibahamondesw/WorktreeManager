@@ -206,9 +206,9 @@ pub fn terminal_write(
     agent: String,
     data: String,
 ) -> Result<(), String> {
-    let mut sessions = registry.0.lock().unwrap();
+    let sessions = registry.0.lock().unwrap();
     sessions
-        .get_mut(&(task_id, agent))
+        .get(&(task_id, agent))
         .ok_or("no terminal for task")?
         .write(&data)
 }
@@ -619,6 +619,36 @@ mod tests {
         assert_eq!(sink_id(&registry, &key), Some(attachment));
         terminal_write(app.state(), key.0, key.1, "hello\n".into()).unwrap();
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        registry.shutdown_all();
+    }
+
+    #[test]
+    fn pasting_into_a_busy_terminal_leaves_the_others_usable() {
+        let app = mock_app();
+        let registry = app.state::<TerminalRegistry>();
+        let busy = LaunchSpec {
+            program: "/bin/sleep".to_string(),
+            args: vec!["60".to_string()],
+            env: vec![],
+            env_remove: vec![],
+            cwd: "/tmp".to_string(),
+        };
+        let busy = TerminalSession::spawn(&busy, "busy", 80, 24, |_| {}).unwrap();
+        registry.0.lock().unwrap().extend([
+            (("task".to_string(), "busy".to_string()), busy),
+            (("task".to_string(), "gemini".to_string()), cat_session()),
+        ]);
+        let handle = app.handle().clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let write = |agent: &str, data: String| {
+                terminal_write(handle.state(), "task".into(), agent.into(), data)
+            };
+            let pasted = write("busy", "pasted line\n".repeat(20_000));
+            let _ = tx.send((pasted, write("gemini", "hello\n".into())));
+        });
+        let written = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(written, (Ok(()), Ok(())));
         registry.shutdown_all();
     }
 

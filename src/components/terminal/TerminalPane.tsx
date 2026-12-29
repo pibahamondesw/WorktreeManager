@@ -5,6 +5,7 @@ import { useShortcutActions } from "../../shortcuts/runtime";
 import { SessionStatus, useTerminalSession } from "../../hooks/useTerminalSession";
 import { useFileDrop } from "../../hooks/useFileDrop";
 import { droppedPathsText } from "./droppedPaths";
+import { TerminalInputError } from "./TerminalInputError";
 import { AgentId } from "../../types";
 
 interface TerminalPaneProps {
@@ -23,7 +24,7 @@ export function TerminalPane({
   onStatusChange,
 }: TerminalPaneProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const { status, error, restart, paste } = useTerminalSession(containerRef, {
+  const { status, error, inputError, restart, paste } = useTerminalSession(containerRef, {
     taskId,
     agent,
     folders,
@@ -45,6 +46,7 @@ export function TerminalPane({
         data-testid="terminal-container"
         className="absolute inset-0 p-2 [&_.xterm]:h-full"
       />
+      {inputError && <TerminalInputError message={inputError} />}
       {exited && (
         <div
           role="status"

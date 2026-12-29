@@ -2,6 +2,7 @@ import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef } from "react";
 import { useScriptSession } from "../../hooks/useTerminalSession";
 import { Button } from "../ui/Button";
+import { TerminalInputError } from "../terminal/TerminalInputError";
 
 const ATTACH_RETRY_MS = 300;
 
@@ -24,7 +25,7 @@ export function ScriptOutput({
   onQuote?: (text: string) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const { error, restart, selection, clearSelection } = useScriptSession(
+  const { error, inputError, restart, selection, clearSelection } = useScriptSession(
     containerRef,
     taskId,
     session,
@@ -45,6 +46,7 @@ export function ScriptOutput({
         data-testid="script-output"
         className="absolute inset-0 p-2 [&_.xterm]:h-full"
       />
+      {inputError && <TerminalInputError message={inputError} />}
       {error && !running && (
         <p className="absolute inset-0 flex items-center justify-center text-text-muted">{error}</p>
       )}
