@@ -826,7 +826,7 @@ pub enum InboxPolicy {
     Never,
 }
 
-#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Completion {
     pub selector_empty: bool,
@@ -834,12 +834,19 @@ pub struct Completion {
     pub max_runs: Option<u64>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+impl Completion {
+    /// Whether it ends the automation at an instant, after a duration or after a number of runs.
+    pub fn has_limits(&self) -> bool {
+        self.stop_after.is_some() || self.max_runs.is_some()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StopAfter {
     /// An RFC 3339 instant.
     Instant(String),
-    /// Counted from when the automation is enabled.
+    /// Counted from when the automation was first enabled, or resumed after reaching a limit.
     DurationSecs(u64),
 }
 

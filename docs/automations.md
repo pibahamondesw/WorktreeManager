@@ -55,7 +55,7 @@ Terms follow Compose's `CONTEXT.md` where both products have the concept. The ma
 
 Per automation, under the app data directory, owned by the run store (WOR-247):
 
-- `automations/<name>/state.json`: `enabled`, `pause_reason`, `next_run_at`, `consecutive_failures`, `cursor`, decisions, `archived` (who archived it and when), typed operator overrides (caps, batch size), the `variables` the owner changed, permission grants, and the hash of the last loaded definition.
+- `automations/<name>/state.json`: `enabled`, `pause_reason`, `next_run_at`, `consecutive_failures`, `limits_since` (see [Completion](#completion)), `cursor`, decisions, `archived` (who archived it and when), typed operator overrides (caps, batch size), the `variables` the owner changed, permission grants, and the hash of the last loaded definition.
 - `automations/<name>/runs/<run_id>/events.jsonl`: append-only event log. Run, item and step state is derived by reducing it.
 - `automations/<name>/runs/<run_id>/payload.json`: the trigger payload, when the run carried one. A Test run without a payload reuses the newest one, or with `--task` the newest of a run in that task.
 
@@ -826,10 +826,15 @@ Findings: non-empty `findings`, a `reject`, `blocked` or `defer` verdict, or a c
 | Field            | Type                                       | Default | Rule                                                                                                     |
 | ---------------- | ------------------------------------------ | ------- | -------------------------------------------------------------------------------------------------------- |
 | `selector_empty` | bool                                       | `false` | Campaigns: complete once a selection pass creates no new item and no item is active, waiting or resting. |
-| `stop_after`     | RFC 3339 instant or duration from enabling | none    | No trigger fires after it.                                                                               |
+| `stop_after`     | RFC 3339 instant or duration from enabling | none    | No trigger starts a run after it.                                                                        |
 | `max_runs`       | integer                                    | none    | Completed runs (skipped runs excluded).                                                                  |
 
-A completed automation is paused with reason `completed` or `stop_after`; existing items keep their state.
+A completed automation is paused with reason `completed` or `stop_after`; existing items keep their state. Its detail in the app and `wtm automation get` tell which limit it reached.
+
+- **What stops.** As in any pause, no trigger starts a run: schedules and `fire` record it skipped with `paused`, queued events stay queued until the automation is resumed. Runs and items in progress go on to their end, so with `concurrency.max_runs` above 1 a few more runs than `completion.max_runs` may complete. Run now, Test runs and `call` steps still start runs.
+- **What counts** toward `max_runs`: every completed run except Test runs, in campaigns each selection pass. Failed and canceled runs do not count.
+- **When it pauses.** When the last run completes, and within a minute of `stop_after`. Every trigger checks both limits before it starts a run, so a limit added or lowered below what the automation already reached pauses it at its next trigger, and resuming it starts the count over.
+- **Resuming.** Both `max_runs` and a `stop_after` duration count from `limits_since` in `state.json`: when the automation was first enabled. Pausing and resuming before a limit is reached keeps the count. Resuming after reaching one starts both over. A `stop_after` instant that passed refuses to resume until it is changed or removed.
 
 ## States
 

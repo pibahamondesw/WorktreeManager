@@ -84,6 +84,7 @@ fn automation(name: &str, cron: &str, tz: &str, catch_up: CatchUp) -> Automation
         max_runs: 1,
         active_pool: 1,
         run_deadline: SignedDuration::from_hours(2),
+        completion: Completion::default(),
     }
 }
 
@@ -1204,4 +1205,52 @@ fn retried_items_awaiting_a_slot_stay_queued_at_start_and_take_one_that_is_free(
         (item.status, item.cause.as_deref()),
         (ItemStatus::Queued, Some(AWAITING_SLOT))
     );
+}
+
+fn stopping(stop: &str) -> Automation {
+    Automation {
+        completion: Completion {
+            stop_after: Some(definition::StopAfter::Instant(stop.into())),
+            ..Completion::default()
+        },
+        ..hourly("stopping")
+    }
+}
+
+#[test]
+fn a_tick_past_stop_after_pauses_without_waiting_for_a_slot() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let job = stopping("2030-01-01T00:40:00Z");
+    resume(&store, &job, utc("2030-01-01T00:30:00Z")).unwrap();
+    let clock = FakeClock::at(utc("2030-01-01T00:39:00Z"));
+    let (mut scheduler, executor) = scheduler(&scratch, &clock);
+
+    scheduler.tick(std::slice::from_ref(&job));
+    assert!(store.state("stopping").unwrap().enabled);
+
+    clock.set(utc("2030-01-01T00:40:00Z"));
+    scheduler.tick(std::slice::from_ref(&job));
+    let state = store.state("stopping").unwrap();
+    assert_eq!(
+        (state.enabled, state.pause_reason),
+        (false, Some(PauseReason::StopAfter))
+    );
+    assert!(runs(&store, "stopping").is_empty());
+    assert_eq!(executor.taken(), []);
+}
+
+#[test]
+fn a_slot_due_before_stop_after_does_not_fire_past_it() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let job = stopping("2030-01-01T01:30:00Z");
+    resume(&store, &job, utc("2030-01-01T00:30:00Z")).unwrap();
+    let clock = FakeClock::at(utc("2030-01-01T01:45:00Z"));
+    let (mut scheduler, executor) = scheduler(&scratch, &clock);
+
+    scheduler.tick(std::slice::from_ref(&job));
+
+    assert_eq!(executor.taken(), []);
+    assert_eq!(skips(&store, "stopping"), [(SkipReason::Paused, None)]);
 }

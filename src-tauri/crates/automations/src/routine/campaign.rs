@@ -65,6 +65,9 @@ impl RoutineExecutor {
             self.refill(&request.automation);
         }
         let items = items?;
+        if definition.completion.has_limits() {
+            self.pause_at_limit(&request.automation);
+        }
         thread::scope(|scope| {
             for candidate in items {
                 scope.spawn(move || {

@@ -25,7 +25,7 @@ import {
   EMBEDDED_SURFACES,
   AgentSurfaceKind,
 } from "./agentActivity";
-import { AutomationState } from "./automations";
+import type { AutomationEntry, AutomationState } from "./automations";
 import { InboxBridge, InboxItem } from "./automationInbox";
 import { HistoryAction } from "./chat";
 import { listSettings, readSetting, SettingsBridge, writeSetting } from "./cliSettings";
@@ -850,9 +850,13 @@ export async function dispatchCliBridge(
       case "automation.list":
         result = await invokeAutomations("automations_list");
         break;
-      case "automation.get":
-        result = await invokeAutomations("automations_get", { name: text(params.name) });
+      case "automation.get": {
+        const automation = { name: text(params.name) };
+        const entry = (await invokeAutomations("automations_get", automation)) as AutomationEntry;
+        const state = await invokeAutomations("automation_state", automation).catch(() => null);
+        result = { ...entry, state };
         break;
+      }
       case "automation.runs":
         result = await invokeAutomations("automation_runs_list", {
           name: text(params.name),

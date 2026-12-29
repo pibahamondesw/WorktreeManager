@@ -152,6 +152,9 @@ pub struct AutomationState {
     pub pause_reason: Option<PauseReason>,
     pub next_run_at: Option<String>,
     pub consecutive_failures: u32,
+    /// From when `completion.max_runs` and a `completion.stop_after` duration count.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits_since: Option<String>,
     pub cursor: Option<serde_json::Value>,
     /// The `updatedAt` up to which Linear event triggers have seen issue changes.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -232,6 +235,7 @@ impl Default for AutomationState {
             pause_reason: Some(PauseReason::New),
             next_run_at: None,
             consecutive_failures: 0,
+            limits_since: None,
             cursor: None,
             linear_cursor: None,
             github_cursor: BTreeMap::new(),

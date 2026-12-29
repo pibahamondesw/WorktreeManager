@@ -19,8 +19,9 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Runtime};
 
 use super::call;
-use super::definition::{self, AutomationDefinition, CatchUp, Schedule};
+use super::definition::{self, AutomationDefinition, CatchUp, Completion, Schedule};
 use super::instants::{iana_zone, parse_rfc3339, rfc3339};
+use super::limits;
 use super::routine::is_waiting_routine;
 use super::store::events::{
     awaits_slot, FailureReason, ItemState, ItemStatus, LoggedEvent, MissedSlots, RunEvent,
@@ -109,7 +110,7 @@ pub trait Executor: Send + Sync {
     /// slots still free.
     fn refill(&self, _automation: &str) {}
 
-    /// The automation's Inbox entries changed without any of its runs doing so.
+    /// The automation's Inbox entries or state changed without any of its runs doing so.
     fn inbox_changed(&self, _automation: &str) {}
 
     /// Starts the queued events of the automation that fit in its free slots.
@@ -123,6 +124,7 @@ pub struct Automation {
     pub max_runs: u64,
     pub active_pool: u64,
     pub run_deadline: SignedDuration,
+    pub completion: Completion,
 }
 
 impl Automation {
@@ -136,6 +138,7 @@ impl Automation {
             max_runs: definition.max_runs(&changed),
             active_pool: definition.active_pool(&changed),
             run_deadline: SignedDuration::from_secs(definition.budgets.run_deadline_secs as i64),
+            completion: definition.completion.clone(),
         }
     }
 }
@@ -211,12 +214,27 @@ impl<C: Clock> Scheduler<C> {
     fn tick_automation(&mut self, automation: &Automation, now: Timestamp) -> Result<(), String> {
         self.cancel_orphans(&automation.name)?;
         self.sweep(automation, now)?;
+        self.stop_expired(automation, now)?;
         let name = &automation.name;
         let open = self.open_runs(name)?;
         if open.iter().any(|run| run.status == RunStatus::Queued) {
             self.executor.start_queued(name);
         }
         self.fire(automation, now)
+    }
+
+    /// Pauses the automation once its `stop_after` passes, without waiting for a trigger.
+    fn stop_expired(&self, automation: &Automation, now: Timestamp) -> Result<(), String> {
+        let (name, completion) = (&automation.name, &automation.completion);
+        let state = self.store.state(name)?;
+        if !state.enabled || !limits::stop_passed(completion, &state, now) {
+            return Ok(());
+        }
+        let writer = self.store.writer(name)?;
+        limits::enforce(&self.store, &writer, name, completion, now)?;
+        drop(writer);
+        self.executor.inbox_changed(name);
+        Ok(())
     }
 
     fn active_runs(&mut self, name: &str) -> Result<Vec<RunState>, String> {
@@ -313,7 +331,7 @@ impl<C: Clock> Scheduler<C> {
             return Ok(());
         };
         let writer = self.store.writer(name)?;
-        let mut state = self.store.state(name)?;
+        let mut state = limits::enforce(&self.store, &writer, name, &automation.completion, now)?;
         if state.next_run_at != plan.expected {
             return Ok(());
         }

@@ -19,7 +19,7 @@ pub fn start_queued(
 ) -> Result<(), String> {
     let name = &definition.name;
     let writer = store.writer(name)?;
-    let state = store.state(name)?;
+    let state = limits::enforce(store, &writer, name, &definition.completion, now)?;
     if !state.enabled || state.archived.is_some() {
         return Ok(());
     }

@@ -37,7 +37,7 @@ A condensed v1 summary for authors. The contract, with every rule and default, i
 | `budgets`       | see below                                                | Per-item limits.                                                               |
 | `authorization` | `{allow: [], deny: []}`                                  | Verbs; `caps` per verb (default 20 over the item's whole life).                |
 | `report`        | `{inbox: on_findings, archive_noop: true, notify: true}` | When runs reach the Inbox.                                                     |
-| `completion`    | none                                                     | `selector_empty`, `stop_after`, `max_runs`.                                    |
+| `completion`    | none                                                     | `selector_empty`, `stop_after`, `max_runs`: pauses once one is reached. Resuming starts the count over; a `stop_after` instant that passed must change first. |
 | `variables`     | none                                                     | Values the owner changes without editing the file. See below.                  |
 | `inputs`        | none                                                     | Present ⇒ callable: `{<name>: {required, description}}`.                       |
 | `output`        | the step that completed it                               | The step whose output a call gets.                                             |

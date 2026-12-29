@@ -24,6 +24,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Runtime, State};
 
 use super::definition::{self, AutomationDefinition, TaskMode};
+use super::limits;
 use super::operator::pass_limits;
 use super::scheduler::{
     capacity_skip, is_active, pool_is_full, reschedule, Automation, Executor, RunRequest,
@@ -133,15 +134,15 @@ pub fn refill(
 ) -> Result<Refill, String> {
     let name = &definition.name;
     let writer = store.writer(name)?;
-    let state = store.state(name)?;
-    let limits = pass_limits(definition, &state, false);
-    if definition.selector.is_none() || !state.enabled || limits.exhausted() {
+    let state = limits::enforce(store, &writer, name, &definition.completion, now)?;
+    let pass = pass_limits(definition, &state, false);
+    if definition.selector.is_none() || !state.enabled || pass.exhausted() {
         return Ok(Refill::Idle);
     }
     if !active_runs(store, name)?.is_empty() {
         return Ok(Refill::Busy);
     }
-    if !has_free_slot(store, name, limits.max_active)? {
+    if !has_free_slot(store, name, pass.max_active)? {
         return Ok(Refill::Idle);
     }
     let trigger = RunTrigger {
@@ -181,7 +182,7 @@ pub fn refill_routine(
     let name = &definition.name;
     let writer = store.writer(name)?;
     let active = active_runs(store, name)?;
-    let state = store.state(name)?;
+    let state = limits::enforce(store, &writer, name, &definition.completion, now)?;
     let automation = Automation::of(definition, &state);
     let full = capacity_skip(&automation, &active).is_some() || pool_is_full(&automation, &active);
     if !state.enabled || full {
@@ -276,6 +277,7 @@ pub fn pause(
 }
 
 /// Enables a paused automation from its next slot after `now`; the slots it missed are skipped.
+/// One that reached a limit starts counting again, unless its `stop_after` instant passed.
 pub fn resume(
     store: &RunStore,
     definition: &AutomationDefinition,
@@ -287,6 +289,13 @@ pub fn resume(
     archive::ensure_unarchived(store, &definition.name)?;
     let mut state = store.state(&definition.name)?;
     if !state.enabled {
+        limits::renew(
+            store,
+            &definition.name,
+            &definition.completion,
+            &mut state,
+            now,
+        )?;
         let automation = Automation::of(definition, &state);
         reschedule(&mut state, &automation, now);
         state.last_toggle = Some(Toggle::now(true, by, reason));

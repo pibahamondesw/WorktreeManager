@@ -71,7 +71,7 @@ pub(super) fn fire_trigger(
         Claim::Existing(run_id) => return existing(store, name, &run_id),
         Claim::Created(run_id) => run_id,
     };
-    let state = store.state(name)?;
+    let state = limits::enforce(store, &writer, name, &definition.completion, fired.now)?;
     let event = fired
         .payload
         .as_ref()
