@@ -22,6 +22,7 @@ const KIND_BADGES: Record<
   taken_over: { label: "Taken over", variant: "warning" },
   cost_limit: { label: "Cost limit", variant: "warning" },
   agent_out: { label: "On hold", variant: "warning" },
+  missed_activity: { label: "Missed activity", variant: "warning" },
   noop: { label: "No-op", variant: "default" },
   completed: { label: "Completed", variant: "success" },
 };

@@ -305,6 +305,10 @@ impl Executor for RoutineExecutor {
     fn refill(&self, automation: &str) {
         RoutineExecutor::refill(self, automation);
     }
+
+    fn inbox_changed(&self, automation: &str) {
+        (self.runs_changed)(automation);
+    }
 }
 
 fn did_not_resume(request: &RunRequest, error: &str) {

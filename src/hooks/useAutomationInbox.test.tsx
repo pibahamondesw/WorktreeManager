@@ -97,6 +97,22 @@ it("notifies entries that arrive after the first load and keeps marks in app dat
   expect(result.current.unread).toBe(0);
 });
 
+it("lists the GitHub activity an automation may have missed", async () => {
+  const missing = summary("demo");
+  const automations = [missing];
+  missing.state = {
+    enabled: true,
+    pause_reason: null,
+    next_run_at: null,
+    consecutive_failures: 0,
+    github_missed: { "acme/api": { at: "2026-11-10T12:00:00Z", since: "2026-11-10T09:00:00Z" } },
+  };
+  vi.mocked(listAutomationRuns).mockResolvedValue({ runs: [], next_before: null });
+  const { result } = renderHook(() => useAutomationInbox(automations, vi.fn()));
+  await waitFor(() => expect(result.current.items).toHaveLength(1));
+  expect(result.current.items[0].kind).toBe("missed_activity");
+});
+
 it("opens the entry of a clicked notification and marks it read", async () => {
   const onOpenEntry = vi.fn();
   const { result } = renderInbox([failed("2")], onOpenEntry);

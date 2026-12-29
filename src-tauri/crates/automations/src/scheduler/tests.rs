@@ -1034,6 +1034,7 @@ fn an_executor_that_cannot_resume_ends_the_quit_items_as_interrupted() {
     let clock = FakeClock::at(SystemClock.now() + SignedDuration::from_secs(1));
     let (mut scheduler, executor) = scheduler(&scratch, &clock);
     executor.quit();
+    executor.inbox_changed("demo");
 
     scheduler.recover_interrupted(&[hourly("quit")]);
 

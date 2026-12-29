@@ -5,6 +5,7 @@ import {
   AutomationEntry,
   AutomationItem,
   AutomationRun,
+  MissedActivity,
   PermissionRequest,
   PipelineStep,
   ReportPolicy,
@@ -29,7 +30,8 @@ export type InboxKind =
   | "approval"
   | "taken_over"
   | "cost_limit"
-  | "agent_out";
+  | "agent_out"
+  | "missed_activity";
 
 /** Where an entry leads: an agent conversation in the run's task. */
 export interface ConversationTarget {
@@ -107,6 +109,7 @@ export interface InboxBridge {
 export interface AutomationRuns {
   entry: AutomationEntry;
   runs: AutomationRun[];
+  githubMissed?: Record<string, MissedActivity>;
 }
 
 export const EMPTY_INBOX_MARKS: InboxMarks = { read: [], archived: [] };
@@ -126,8 +129,9 @@ export function inboxEntries(
   outages: AgentOutage[] = []
 ): InboxEntry[] {
   const byKey = new Map(outages.map(outageEntry).map((entry) => [entry.key, entry]));
-  for (const { entry, runs } of automations) {
+  for (const { entry, runs, githubMissed = {} } of automations) {
     const policy = reportPolicy(entry);
+    for (const missed of missedEntries(entry, githubMissed, policy)) byKey.set(missed.key, missed);
     const oldestFirst = [...runs].sort((a, b) => (a.id < b.id ? -1 : 1));
     for (const run of oldestFirst) {
       const entries = [
@@ -173,6 +177,27 @@ function outageEntry(outage: AgentOutage): InboxEntry {
     autoArchived: false,
     notify: true,
   };
+}
+
+function missedEntries(
+  entry: AutomationEntry,
+  missed: Record<string, MissedActivity>,
+  policy: ReportPolicy
+): InboxEntry[] {
+  if (policy.inbox === "never") return [];
+  return Object.entries(missed).map(([repo, { at, since }]) => ({
+    key: `missed_activity:${entry.name}:${repo}:${at}`,
+    automation: entry.name,
+    runId: "",
+    kind: "missed_activity",
+    title: "May have missed GitHub activity",
+    detail: `Check older pull requests and failed runs of ${repo} since ${new Date(since).toLocaleString()}`,
+    at: Date.parse(at),
+    test: false,
+    target: null,
+    autoArchived: false,
+    notify: policy.notify,
+  }));
 }
 
 function runEntries(entry: AutomationEntry, run: AutomationRun, policy: ReportPolicy) {

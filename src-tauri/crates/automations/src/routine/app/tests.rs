@@ -1,3 +1,4 @@
+use crate::scheduler::Executor;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -187,7 +188,8 @@ fn the_app_executor_tells_the_main_window_which_automation_changed() {
     });
     let executor = executor(&app);
     (executor.runs_changed)("demo");
-    assert_eq!(*changed.lock().unwrap(), [r#""demo""#]);
+    Executor::inbox_changed(&executor, "other");
+    assert_eq!(*changed.lock().unwrap(), [r#""demo""#, r#""other""#]);
 }
 
 struct ScriptedBridge(fn(&str, &Value) -> Value);
