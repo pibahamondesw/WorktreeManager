@@ -281,6 +281,7 @@ function App() {
       setAutoShelve: (id, enabled) => operations.setTaskAutoShelve(id, enabled),
       shelveTasks: (ids) => operations.shelveTasks(ids),
       reorderPinned: (id, targetId) => operations.reorderPinnedTasks(id, targetId),
+      createIssue: (workspaceId, input) => operations.createIssue(workspaceId, input),
       linkIssue: (id, issue) => operations.linkTaskIssue(id, issue),
       rename: (id, title) => operations.renameTask(id, title),
       markPrReady: (taskId, pr) => operations.markPrReady(taskId, pr),

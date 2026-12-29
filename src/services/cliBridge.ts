@@ -8,7 +8,7 @@ import { AttentionBridge } from "./attention";
 import { isCatalogAgent } from "./agents";
 import { snoozeInstant } from "./snooze";
 import { getTaskSetup, reviewableSetups } from "./taskSetup";
-import { MarkedIssueInput } from "./linear";
+import { MarkedIssueInput, NewIssueInput } from "./linear";
 import {
   Operations,
   OperationError,
@@ -166,6 +166,7 @@ function taskInput(value: unknown): CreateTaskInput {
     "branchName",
     "repoIds",
     "linearIssue",
+    "startIssue",
     "automationId",
     "baseRefs",
     "exactBranch",
@@ -176,10 +177,12 @@ function taskInput(value: unknown): CreateTaskInput {
   };
   if (input.automationId !== undefined) result.automationId = text(input.automationId);
   if (input.baseRefs !== undefined) result.baseRefs = baseRefs(input.baseRefs);
-  if (input.exactBranch !== undefined) {
-    if (typeof input.exactBranch !== "boolean")
-      throw new OperationError("invalid_params", "exactBranch must be a boolean.");
-    result.exactBranch = input.exactBranch;
+  for (const option of ["exactBranch", "startIssue"] as const) {
+    const value = input[option];
+    if (value === undefined) continue;
+    if (typeof value !== "boolean")
+      throw new OperationError("invalid_params", `${option} must be a boolean.`);
+    result[option] = value;
   }
   if (input.repoIds !== undefined) {
     if (!Array.isArray(input.repoIds))
@@ -302,6 +305,17 @@ function labelList(value: unknown): string[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) throw new OperationError("invalid_params", "labels must be a list.");
   return value.map(renderedText);
+}
+
+function newIssueInput(value: unknown) {
+  const input = object(value, ["workspaceId", "id", "team", "title", "description"]);
+  const issue: NewIssueInput = {
+    id: text(input.id),
+    team: text(input.team),
+    title: text(input.title),
+  };
+  if (input.description !== undefined) issue.description = renderedText(input.description);
+  return { workspaceId: text(input.workspaceId), issue };
 }
 
 function markedIssueInput(params: Record<string, unknown>): MarkedIssueInput {
@@ -603,6 +617,8 @@ export async function dispatchCliBridge(
       "settings.list": [],
       "settings.get": ["key"],
       "settings.set": ["key", "value", "reassign"],
+      "linear.issue-create": ["input"],
+      "linear.issue-start": ["workspaceId", "issue"],
       "linear.issue": ["workspaceId", "issue"],
       "linear.issue-upsert": [
         "workspaceId",
@@ -1041,6 +1057,14 @@ export async function dispatchCliBridge(
           value: params.value,
           reassign: params.reassign === true,
         });
+        break;
+      case "linear.issue-create": {
+        const { workspaceId, issue } = newIssueInput(params.input);
+        result = await operations.createIssue(workspaceId, issue);
+        break;
+      }
+      case "linear.issue-start":
+        result = await operations.startIssue(text(params.workspaceId), text(params.issue));
         break;
       case "linear.issue":
         result = await operations.linearIssue(text(params.workspaceId), text(params.issue));

@@ -4,11 +4,14 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import "@testing-library/jest-dom/vitest";
 import { NewWorktreeModal } from "./NewWorktreeModal";
 import { CreateTaskInput, OperationError, TaskReady } from "../../services/operations";
-import { Task, Workspace } from "../../types";
+import { LinearIssue, Task, Workspace } from "../../types";
+
+type NewWorktreeModalPropsForTest = React.ComponentProps<typeof NewWorktreeModal>;
 
 const linearMock = vi.hoisted(() => ({
   current: null as null | Record<string, ReturnType<typeof vi.fn>>,
 }));
+const createIssue = vi.fn<NewWorktreeModalPropsForTest["onCreateIssue"]>();
 vi.mock("../../contexts/useLinear", () => ({ useLinear: () => linearMock.current }));
 vi.mock("../../hooks/useEditorOcclusion", () => ({ useEditorOcclusion: vi.fn() }));
 vi.mock("../../services/store", () => ({ persist: vi.fn() }));
@@ -16,6 +19,7 @@ vi.mock("../../services/taskSessions", () => ({ closeTaskSessions: vi.fn() }));
 afterEach(() => {
   cleanup();
   linearMock.current = null;
+  createIssue.mockReset();
 });
 
 const workspace: Workspace = {
@@ -60,6 +64,7 @@ it("opens and closes on readiness while setup remains pending, without duplicate
       workspace={workspace}
       editorApp="cursor"
       onCreated={onCreated}
+      onCreateIssue={createIssue}
       onClose={onClose}
       onOpenTask={onOpenTask}
     />
@@ -95,6 +100,7 @@ it("shows completed and failed destinations for partial creation", async () => {
       workspace={workspace}
       editorApp="cursor"
       onCreated={onCreated}
+      onCreateIssue={createIssue}
       onClose={vi.fn()}
     />
   );
@@ -122,12 +128,12 @@ it("creates the Linear issue first and uses its branch name for the task", async
   linearMock.current = {
     fetchSuggestedIssues: vi.fn().mockResolvedValue([]),
     listTeams: vi.fn().mockResolvedValue([{ id: "team-1", key: "WOR", name: "Worktree" }]),
-    createIssue: vi.fn(async () => {
-      order.push("issue");
-      return createdIssue;
-    }),
-    startIssue: vi.fn().mockResolvedValue(undefined),
+    forgetSuggestions: vi.fn(),
   };
+  createIssue.mockImplementation(async () => {
+    order.push("issue");
+    return createdIssue;
+  });
   const onCreated = vi.fn(async (input: CreateTaskInput) => {
     order.push(`task:${input.branchName}`);
     return { data: task, warnings: [] };
@@ -138,6 +144,7 @@ it("creates the Linear issue first and uses its branch name for the task", async
       workspace={workspace}
       editorApp="cursor"
       onCreated={onCreated}
+      onCreateIssue={createIssue}
       onClose={vi.fn()}
     />
   );
@@ -151,8 +158,9 @@ it("creates the Linear issue first and uses its branch name for the task", async
   fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
 
   await waitFor(() => expect(onCreated).toHaveBeenCalled());
-  expect(linearMock.current.createIssue).toHaveBeenCalledWith({
-    teamId: "team-1",
+  expect(createIssue).toHaveBeenCalledWith("workspace", {
+    id: expect.any(String) as unknown,
+    team: "team-1",
     title: "New thing",
     description: "",
   });
@@ -160,7 +168,9 @@ it("creates the Linear issue first and uses its branch name for the task", async
   expect(onCreated.mock.calls[0][0]).toMatchObject({
     branchName: "me/wor-1-new-thing",
     linearIssue: { id: "issue-1", identifier: "WOR-1" },
+    startIssue: true,
   });
+  expect(linearMock.current.forgetSuggestions).toHaveBeenCalledOnce();
 });
 
 async function renderNewIssueForm(
@@ -170,23 +180,24 @@ async function renderNewIssueForm(
   const service = {
     fetchSuggestedIssues: vi.fn().mockResolvedValue([]),
     listTeams: vi.fn().mockResolvedValue([{ id: "team-1", key: "WOR", name: "Worktree" }]),
-    createIssue: vi.fn().mockResolvedValue({
-      id: "issue-1",
-      identifier: "WOR-1",
-      title: "New thing",
-      branchName: "me/wor-1-new-thing",
-      priority: 0,
-      updatedAt: "2026-10-04",
-    }),
-    startIssue: vi.fn().mockResolvedValue(undefined),
+    forgetSuggestions: vi.fn(),
   };
   linearMock.current = service;
+  createIssue.mockResolvedValue({
+    id: "issue-1",
+    identifier: "WOR-1",
+    title: "New thing",
+    branchName: "me/wor-1-new-thing",
+    priority: 0,
+    updatedAt: "2026-10-04",
+  });
   render(
     <NewWorktreeModal
       open
       workspace={{ ...workspace, repos }}
       editorApp="cursor"
       onCreated={onCreated}
+      onCreateIssue={createIssue}
       onClose={vi.fn()}
     />
   );
@@ -196,17 +207,14 @@ async function renderNewIssueForm(
     target: { value: "New thing" },
   });
   await waitFor(() => expect(screen.getByRole("combobox")).toHaveValue("team-1"));
-  return service;
 }
-
-type NewWorktreeModalPropsForTest = React.ComponentProps<typeof NewWorktreeModal>;
 
 it("reuses a created issue after worktree failure and locks its fields", async () => {
   const onCreated = vi
     .fn()
     .mockRejectedValueOnce(new Error("worktree failed"))
     .mockResolvedValue({ data: task, warnings: [] });
-  const service = await renderNewIssueForm(onCreated);
+  await renderNewIssueForm(onCreated);
   fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
   await screen.findByText("worktree failed");
   expect(screen.getByLabelText("Issue title")).toBeDisabled();
@@ -215,13 +223,13 @@ it("reuses a created issue after worktree failure and locks its fields", async (
   expect(screen.getByText(/Issue WOR-1 was created/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
   await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(2));
-  expect(service.createIssue).toHaveBeenCalledOnce();
+  expect(createIssue).toHaveBeenCalledOnce();
   expect(onCreated.mock.calls[1][0]).toEqual(onCreated.mock.calls[0][0]);
 });
 
 it("uses the manual branch after disabling issue creation and retains the issue for a later retry", async () => {
   const onCreated = vi.fn().mockRejectedValue(new Error("worktree failed"));
-  const service = await renderNewIssueForm(onCreated);
+  await renderNewIssueForm(onCreated);
   fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
   await screen.findByText("worktree failed");
   fireEvent.click(screen.getByLabelText("Also create Linear issue"));
@@ -240,14 +248,14 @@ it("uses the manual branch after disabling issue creation and retains the issue 
   expect(screen.getByLabelText("Issue title")).toBeDisabled();
   fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
   await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(3));
-  expect(service.createIssue).toHaveBeenCalledOnce();
+  expect(createIssue).toHaveBeenCalledOnce();
   expect(onCreated.mock.calls[2][0]).toMatchObject({ linearIssue: { id: "issue-1" } });
 });
 
-it("does not create worktrees when Linear rejects creation and allows correcting the draft", async () => {
+it("retries with the same issue id, and corrects the draft, when Linear fails to create it", async () => {
   const onCreated = vi.fn().mockResolvedValue({ data: task, warnings: [] });
-  const service = await renderNewIssueForm(onCreated);
-  service.createIssue.mockRejectedValueOnce(new Error("Linear unavailable"));
+  await renderNewIssueForm(onCreated);
+  createIssue.mockRejectedValueOnce(new Error("Linear unavailable"));
   fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
   await screen.findByText("Linear unavailable");
   expect(onCreated).not.toHaveBeenCalled();
@@ -255,8 +263,9 @@ it("does not create worktrees when Linear rejects creation and allows correcting
   fireEvent.change(screen.getByLabelText("Issue title"), { target: { value: "Corrected title" } });
   fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
   await waitFor(() => expect(onCreated).toHaveBeenCalledOnce());
-  expect(service.createIssue).toHaveBeenLastCalledWith({
-    teamId: "team-1",
+  expect(createIssue).toHaveBeenLastCalledWith("workspace", {
+    id: createIssue.mock.calls[0][1].id,
+    team: "team-1",
     title: "Corrected title",
     description: "",
   });
@@ -264,7 +273,7 @@ it("does not create worktrees when Linear rejects creation and allows correcting
 
 it("validates repository selection before creating an issue and passes only selected repositories", async () => {
   const onCreated = vi.fn().mockResolvedValue({ data: task, warnings: [] });
-  const service = await renderNewIssueForm(onCreated, [
+  await renderNewIssueForm(onCreated, [
     ...workspace.repos,
     { id: "web", name: "Web", localPath: "/web", worktreeBasePath: "/webtrees" },
   ]);
@@ -272,7 +281,7 @@ it("validates repository selection before creating an issue and passes only sele
   fireEvent.click(screen.getByLabelText("Web"));
   fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
   await screen.findByText("Select at least one repository");
-  expect(service.createIssue).not.toHaveBeenCalled();
+  expect(createIssue).not.toHaveBeenCalled();
   fireEvent.click(screen.getByLabelText("Web"));
   fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
   await waitFor(() => expect(onCreated).toHaveBeenCalledOnce());
@@ -311,16 +320,16 @@ it("lists the checklist repositories alphabetically", async () => {
 
 it("prevents duplicate submissions and mode changes while issue creation is pending", async () => {
   const onCreated = vi.fn().mockResolvedValue({ data: task, warnings: [] });
-  const service = await renderNewIssueForm(onCreated);
-  let finish!: (issue: Awaited<ReturnType<typeof service.createIssue>>) => void;
-  const pending = new Promise((resolve) => {
+  await renderNewIssueForm(onCreated);
+  let finish!: (issue: LinearIssue) => void;
+  const pending = new Promise<LinearIssue>((resolve) => {
     finish = resolve;
   });
-  service.createIssue.mockReturnValueOnce(pending);
+  createIssue.mockReturnValueOnce(pending);
   const title = screen.getByLabelText("Issue title");
   fireEvent.keyDown(title, { key: "Enter" });
   fireEvent.keyDown(title, { key: "Enter" });
-  expect(service.createIssue).toHaveBeenCalledOnce();
+  expect(createIssue).toHaveBeenCalledOnce();
   expect(onCreated).not.toHaveBeenCalled();
   expect(screen.getByLabelText("Also create Linear issue")).toBeDisabled();
   expect(screen.getByRole("button", { name: "Back to Linear issues" })).toBeDisabled();
@@ -342,7 +351,6 @@ it("shows team loading errors and keeps issue creation disabled", async () => {
   linearMock.current = {
     fetchSuggestedIssues: vi.fn().mockResolvedValue([]),
     listTeams: vi.fn().mockRejectedValue(new Error("offline")),
-    createIssue: vi.fn(),
   };
   render(
     <NewWorktreeModal
@@ -350,6 +358,7 @@ it("shows team loading errors and keeps issue creation disabled", async () => {
       workspace={workspace}
       editorApp="cursor"
       onCreated={onCreated}
+      onCreateIssue={createIssue}
       onClose={vi.fn()}
     />
   );
@@ -358,6 +367,6 @@ it("shows team loading errors and keeps issue creation disabled", async () => {
   fireEvent.change(screen.getByLabelText("Issue title"), { target: { value: "New thing" } });
   expect(await screen.findByRole("alert")).toHaveTextContent("Could not load Linear teams");
   expect(screen.getByRole("button", { name: "Create Task" })).toBeDisabled();
-  expect(linearMock.current.createIssue).not.toHaveBeenCalled();
+  expect(createIssue).not.toHaveBeenCalled();
   expect(onCreated).not.toHaveBeenCalled();
 });

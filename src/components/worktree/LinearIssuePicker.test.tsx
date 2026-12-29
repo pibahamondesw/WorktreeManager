@@ -7,12 +7,11 @@ import { NewWorktreeModal } from "./NewWorktreeModal";
 import { LinearIssue, Workspace, Task } from "../../types";
 import { CreateTaskInput, TaskReady } from "../../services/operations";
 
-const { fetchSuggestedIssues, startIssue } = vi.hoisted(() => ({
+const { fetchSuggestedIssues } = vi.hoisted(() => ({
   fetchSuggestedIssues: vi.fn(),
-  startIssue: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("../../contexts/useLinear", () => {
-  const service = { fetchSuggestedIssues, startIssue };
+  const service = { fetchSuggestedIssues };
   return { useLinear: () => service };
 });
 vi.mock("../../hooks/useEditorOcclusion", () => ({ useEditorOcclusion: vi.fn() }));
@@ -184,6 +183,7 @@ describe("shared Linear issue picker", () => {
         onClose={onClose}
         workspace={workspace}
         onCreated={onCreated}
+        onCreateIssue={vi.fn()}
         editorApp="cursor"
       />
     );
@@ -203,6 +203,7 @@ describe("shared Linear issue picker", () => {
           title: assigned.title,
           projectName: assigned.projectName,
         },
+        startIssue: true,
       },
       expect.any(Function),
       expect.any(Function)

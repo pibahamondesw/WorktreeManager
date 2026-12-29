@@ -27,6 +27,8 @@ wtm workspace list                       # workspaces with their repositories an
 wtm task list [--workspace <id>]         # tasks with branch, issue, member paths and shelvedAt/snoozedUntil when set
 wtm task get <id> --git                  # plus ahead/behind/dirty per member repository
 wtm task create --input task.json        # or --input - for stdin
+wtm linear issue-create --input issue.json   # {"workspaceId","id","team","title","description"?}; id is a new UUID, and repeating it after a failure returns the same issue
+wtm linear issue-start WOR-123 --workspace <id>   # move it to In Progress if it has not started
 wtm task link-issue <id> --issue WOR-123
 wtm task open <id>                       # show the task in the app
 wtm task pin|unpin <id>
@@ -62,7 +64,7 @@ wtm automation runs <name> [--before <run_id>] [--limit <n>]   # newest first; p
 wtm automation status <name> <run_id>    # one run: status, items and step attempts
 ```
 
-Task input: `{"workspaceId":"…","branchName":"…","repoIds":["…"],"linearIssue":{"id":"<uuid>","identifier":"WOR-80","title":"…"}}`. Omit `repoIds` to include every repository. With `linearIssue`, pass Linear's exact `branchName`.
+Task input: `{"workspaceId":"…","branchName":"…","repoIds":["…"],"linearIssue":{"id":"<uuid>","identifier":"WOR-80","title":"…"}}`. Omit `repoIds` to include every repository. With `linearIssue`, pass Linear's exact `branchName`, and add `"startIssue":true` to move the issue to In Progress as the app does.
 
 `wtm task chat` sends `--message` without a prefix by default. Include the context the agent needs in the message, or pass `--with-template` to prepend the user's configured first-prompt template. Add that flag to callers that relied on the previous default. With `--tab`, the template is never prepended, even with `--with-template`. Manual UI chats still prefill the composer.
 

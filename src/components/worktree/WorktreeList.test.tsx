@@ -165,6 +165,7 @@ function fixture({
       taskActions={{
         create: vi.fn(),
         delete: onTaskDeleted,
+        createIssue: vi.fn(),
         linkIssue: vi.fn(),
         rename: vi.fn(),
         setPinned: onTaskPinned,

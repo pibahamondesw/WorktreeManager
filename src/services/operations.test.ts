@@ -1798,6 +1798,64 @@ describe("linkTaskIssue", () => {
   });
 });
 
+describe("createIssue", () => {
+  const issue = { team: "WOR", title: "Local CLI" };
+
+  it("creates it with the workspace credential and reports why Linear failed", async () => {
+    const create = vi.spyOn(LinearService.prototype, "createIssue").mockResolvedValue({} as never);
+    const { operations } = await configured();
+    const attempt = { ...issue, id: "3f0c5b0e-6f0e-4a53-9d8b-2f7a4c1e9b10" };
+    await operations.createIssue("w1", attempt);
+    expect(create).toHaveBeenLastCalledWith(attempt);
+    create.mockRejectedValueOnce(new Error("Linear did not answer within 60s"));
+    await expect(operations.createIssue("w1", attempt)).rejects.toMatchObject({
+      code: "linear_failed",
+      message: "Linear did not answer within 60s",
+    });
+  });
+
+  it("rejects an identifier as id, which would return an unrelated issue", async () => {
+    const create = vi.spyOn(LinearService.prototype, "createIssue").mockResolvedValue({} as never);
+    create.mockClear();
+    const { operations } = await configured();
+    await expect(operations.createIssue("w1", { ...issue, id: "WOR-80" })).rejects.toMatchObject({
+      code: "invalid_params",
+    });
+    expect(create).not.toHaveBeenCalled();
+  });
+});
+
+describe("starting the issue of a new task", () => {
+  it("leaves the issue alone unless asked", async () => {
+    const start = vi.spyOn(LinearService.prototype, "startIssue").mockResolvedValue(true);
+    start.mockClear();
+    const { operations } = await configured([]);
+    await operations.createTask(input);
+    expect(start).not.toHaveBeenCalled();
+    await operations.createTask({ ...input, branchName: "other", startIssue: true });
+    expect(start).toHaveBeenCalledExactlyOnceWith("issue-id");
+  });
+
+  it("keeps the task and warns when Linear fails", async () => {
+    vi.spyOn(LinearService.prototype, "startIssue").mockRejectedValue(new Error("offline"));
+    const { operations } = await configured([]);
+    const { data, warnings } = await operations.createTask({ ...input, startIssue: true });
+    expect(operations.task(data.id)).toMatchObject({ linearIssueIdentifier: "WOR-80" });
+    expect(warnings).toContainEqual({
+      stage: "linear",
+      message: "Could not move WOR-80 to In Progress: offline",
+    });
+  });
+
+  it("needs a linked issue", async () => {
+    const { operations } = await configured([]);
+    await expect(
+      operations.createTask({ ...input, linearIssue: undefined, startIssue: true })
+    ).rejects.toMatchObject({ code: "invalid_params" });
+    expect(operations.getState().tasks).toEqual([]);
+  });
+});
+
 describe("Linear requests of a task", () => {
   function heldRequest() {
     let release!: () => void;

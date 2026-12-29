@@ -16,6 +16,7 @@ const HELP: &str = r#"wtm — control the running WorktreeManager app (JSON outp
 
 Usage: wtm                         Open the app
        wtm [--local] <workspace|task> <operation> [id] [options]
+       wtm [--local] linear <issue-create|issue-start> [issue] [options]
        wtm [--local] settings <list|get|set> [key] [value]
        wtm [--local] automation <operation> [name] [run_id] [options]
        wtm [--local] usage <task|issue|run> <id>
@@ -121,6 +122,10 @@ task rewind <id> <message> <conversation|code|both> [--tab <tab>] [--confirm <to
                                      first print the files they change and the token to
                                      pass as --confirm. The agent must be idle.
 task delete <id> <--keep-worktrees|--delete-worktrees> [--force] [--skip-teardown]
+linear issue-create --input <file|->  Creates a Linear issue assigned to you and prints
+                                     it with its branch name.
+linear issue-start <issue> --workspace <id>
+                                     Moves an issue not started yet to In Progress.
 usage task <id>                      Tokens of the task's agents per model, what the cache
                                      saved and their cost in US dollars, the one the agent
                                      logged or an estimate at API list prices, not what a
@@ -240,15 +245,19 @@ Workspace update accepts name, repos (replacement list), linearOrgUrlKey (or nul
 firstPromptTemplate (or null; replaces the global first-prompt template).
 Task input: {"workspaceId":"...","branchName":"feature", "repoIds":["..."]}
 Optional linearIssue: {"id":"uuid","identifier":"WOR-80","title":"Local CLI"}.
+With it, "startIssue":true also moves the issue to In Progress, as the app does.
 Use Linear's exact branchName alongside linearIssue. Without it, branch names
 are namespaced under the Git username and get a suffix on collision.
 Omit repoIds to include all repositories. Creation waits for setup and does not
-open editors or modify Linear. Warnings indicate setup steps needing attention.
+open editors, or modify Linear without startIssue. Warnings indicate setup steps needing attention.
 Repositories declare setup and teardown scripts in .worktreemanager.toml (or
 Conductor, Superset or Cursor config); without one the app detects Doppler, Node
 and Python and installs without lifecycle scripts once its commands are approved.
 Approvals happen in the app, once per repository and again when the commands
 change; setup on a checkout not started from the default branch always waits.
+Issue input: {"workspaceId":"...","id":"uuid","team":"WOR","title":"Local CLI"}
+Optional description. The id is a new UUID the issue takes: after a failure or a
+disconnect, repeat the command with the same id to get that issue, not a duplicate.
 
 Examples:
   wtm
@@ -459,7 +468,7 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
             (&[], false, &[])
         }
         "workspace.get" => (&["id"], false, &[]),
-        "workspace.create" | "task.create" => (&[], true, &[]),
+        "workspace.create" | "task.create" | "linear.issue-create" => (&[], true, &[]),
         "workspace.update" => (&["id"], true, &[]),
         "workspace.delete" | "task.delete" => (
             &["id"],
@@ -468,6 +477,7 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
         ),
         "task.list" => (&[], false, &["workspaceId"]),
         "task.link-issue" => (&["id"], false, &["issue"]),
+        "linear.issue-start" => (&["issue"], false, &["workspaceId"]),
         "task.get" => (&["id"], false, &["git"]),
         "task.chat" => (
             &["id"],
@@ -663,6 +673,7 @@ fn required_option(method: &str) -> Option<(&'static str, &'static str)> {
         "task.rename" | "task.conversation-rename" => {
             Some(("title", "Provide --title with the new title"))
         }
+        "linear.issue-start" => Some(("workspaceId", "Provide --workspace with the workspace ID")),
         "task.pr-ready" => Some(("pr", "Provide --pr with the pull request URL")),
         _ => None,
     }
@@ -1203,6 +1214,27 @@ mod tests {
             "task get t1 --issue WOR-123",
             "task link-issue t1 --issue A --issue B",
             "task link-issue t1 --issue A --input -",
+        ] {
+            assert!(parse(&args(invalid)).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn parses_linear_issue_operations() {
+        let created = parse(&args("linear issue-create --input -")).unwrap();
+        assert_eq!(created.method, "linear.issue-create");
+        assert_eq!(created.input.as_deref(), Some("-"));
+        let started = parse(&args("linear issue-start WOR-1 --workspace w1")).unwrap();
+        assert_eq!(started.method, "linear.issue-start");
+        assert_eq!(
+            Value::Object(started.params),
+            json!({ "issue": "WOR-1", "workspaceId": "w1" })
+        );
+        for invalid in [
+            "linear issue-create",
+            "linear issue-start WOR-1",
+            "linear issue-start --workspace w1",
+            "linear issue-state WOR-1",
         ] {
             assert!(parse(&args(invalid)).is_err(), "{invalid}");
         }

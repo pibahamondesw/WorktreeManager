@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef, useId } from "react";
+import { v4 as uuid } from "uuid";
 import { Modal } from "../ui/Modal";
 import { Badge } from "../ui/Badge";
 import { ChevronLeftIcon } from "../ui/Icons";
@@ -7,6 +8,7 @@ import { NewLinearIssueForm, NewLinearIssueDraft } from "./NewLinearIssueForm";
 import { RepositoryChecklist } from "./RepositoryChecklist";
 import { NewTaskFooter } from "./NewTaskFooter";
 import { useLinear } from "../../contexts/useLinear";
+import { NewIssueInput } from "../../services/linear";
 import { EditorApp, LinearIssue, Task, Workspace } from "../../types";
 import {
   CreateTaskInput,
@@ -25,6 +27,7 @@ interface NewWorktreeModalProps {
     progress?: (message: string) => void,
     onReady?: TaskReady
   ) => Promise<OperationResult<Task>>;
+  onCreateIssue: (workspaceId: string, input: NewIssueInput) => Promise<LinearIssue>;
   onOpenTask?: (task: Task, options?: OpenTaskOptions) => Promise<boolean>;
   editorApp: EditorApp;
   onOpenHint?: (msg: string) => void;
@@ -39,6 +42,7 @@ export function NewWorktreeModal({
   onClose,
   workspace,
   onCreated,
+  onCreateIssue,
   onOpenTask,
   onOpenHint,
 }: NewWorktreeModalProps) {
@@ -57,6 +61,7 @@ export function NewWorktreeModal({
     teamId: "",
   });
   const [createdIssue, setCreatedIssue] = useState<LinearIssue | null>(null);
+  const [newIssueId, setNewIssueId] = useState(() => uuid());
   const [repoSel, setRepoSel] = useState<Record<string, RepoSelection>>({});
 
   useEffect(() => {
@@ -67,6 +72,7 @@ export function NewWorktreeModal({
       setManualBranch("");
       setIssueDraft({ title: "", description: "", teamId: "" });
       setCreatedIssue(null);
+      setNewIssueId(uuid());
       return;
     }
     // Initialize the repo checklist: all repos included, each at its default mode.
@@ -109,11 +115,13 @@ export function NewWorktreeModal({
             : null;
       if (!linearIssue && mode === "newIssue" && linear) {
         setCreatingStatus("Creating Linear issue...");
-        linearIssue = await linear.createIssue({
-          teamId: issueDraft.teamId,
+        linearIssue = await onCreateIssue(workspace.id, {
+          id: newIssueId,
+          team: issueDraft.teamId,
           title: issueDraft.title.trim(),
           description: issueDraft.description.trim(),
         });
+        linear.forgetSuggestions();
         setCreatedIssue(linearIssue);
       }
       const branchInput = (linearIssue?.branchName ?? manualBranch).trim();
@@ -132,6 +140,7 @@ export function NewWorktreeModal({
                   projectId: linearIssue.projectId,
                   projectName: linearIssue.projectName,
                 },
+                startIssue: true,
               }
             : {}),
         },
@@ -140,11 +149,6 @@ export function NewWorktreeModal({
         },
         async (task) => {
           ready = true;
-          if (linearIssue && linear) {
-            void linear
-              .startIssue(linearIssue.id)
-              .catch(() => onOpenHint?.("Could not update Linear issue status"));
-          }
           try {
             return (
               (await onOpenTask?.(task, { onMessage: onOpenHint, onError: onOpenHint })) ?? false

@@ -212,7 +212,7 @@ describe("starting an issue", () => {
     request
       .mockResolvedValueOnce(startable("unstarted"))
       .mockResolvedValueOnce({ data: { issueUpdate: { success: true } } });
-    await service.startIssue("issue");
+    await expect(service.startIssue("issue")).resolves.toBe(true);
     expect(request).toHaveBeenCalledTimes(2);
     expect(request).toHaveBeenLastCalledWith(expect.stringContaining("issueUpdate"), {
       id: "issue",
@@ -226,9 +226,78 @@ describe("starting an issue", () => {
   ])("only reads one that %s", async (_case, response) => {
     const { service, request } = serviceWithRequests();
     request.mockResolvedValueOnce(response);
-    await service.startIssue("issue");
+    await expect(service.startIssue("issue")).resolves.toBe(false);
     expect(request).toHaveBeenCalledOnce();
   });
+});
+
+const ISSUE_ID = "3f0c5b0e-6f0e-4a53-9d8b-2f7a4c1e9b10";
+const TEAM_ID = "8a1d2c3b-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+
+describe("repeating an issue creation", () => {
+  const issue = {
+    id: ISSUE_ID,
+    identifier: "WOR-1",
+    title: "New thing",
+    branchName: "me/wor-1",
+    description: null,
+    priority: 0,
+    updatedAt: "2026-10-04T00:00:00.000Z",
+    project: null,
+    state: null,
+  };
+  const attempt = { id: ISSUE_ID, team: TEAM_ID, title: "New thing" };
+
+  function serviceFailing(error: Error, lookup: () => unknown) {
+    const { service, request } = serviceWithRequests();
+    request.mockImplementation(async (query: string) => {
+      if (query.includes("CreateIssue")) throw error;
+      if (query.includes("CreatedIssue")) return { data: { issue: lookup() } };
+      return { data: { viewer: { id: "viewer" } } };
+    });
+    return { service, request };
+  }
+
+  it("returns the issue whose response was lost", async () => {
+    const { service, request } = serviceFailing(new Error("timeout"), () => issue);
+    await expect(service.createIssue(attempt)).resolves.toMatchObject({ identifier: "WOR-1" });
+    expect(request).toHaveBeenLastCalledWith(expect.stringContaining("CreatedIssue"), {
+      id: ISSUE_ID,
+    });
+  });
+
+  it("reports the original failure when no issue has the id or it cannot be read", async () => {
+    const missing = serviceFailing(new Error("timeout"), () => null);
+    await expect(missing.service.createIssue(attempt)).rejects.toThrow("timeout");
+    const offline = serviceFailing(new Error("timeout"), () => {
+      throw new Error("offline");
+    });
+    await expect(offline.service.createIssue(attempt)).rejects.toThrow("timeout");
+  });
+
+  it("does not hand over an issue that was deleted", async () => {
+    const { service } = serviceFailing(new Error("conflict"), () => ({ ...issue, trashed: true }));
+    await expect(service.createIssue(attempt)).rejects.toThrow(
+      "WOR-1 was already created with this id and deleted"
+    );
+  });
+});
+
+it("creates an issue in the team named by its key and rejects an unknown team", async () => {
+  const { service, request } = serviceWithRequests();
+  vi.spyOn(service, "listTeams").mockResolvedValue([{ id: TEAM_ID, key: "WOR", name: "App" }]);
+  request.mockImplementation(async (query: string) =>
+    query.includes("CreateIssue")
+      ? { data: { issueCreate: { success: true, issue: { id: ISSUE_ID } } } }
+      : { data: { viewer: { id: "viewer" } } }
+  );
+  await service.createIssue({ id: ISSUE_ID, team: "wor", title: "New thing" });
+  expect(request).toHaveBeenLastCalledWith(expect.stringContaining("CreateIssue"), {
+    input: expect.objectContaining({ teamId: TEAM_ID }) as unknown,
+  });
+  await expect(
+    service.createIssue({ id: ISSUE_ID, team: "OPS", title: "New thing" })
+  ).rejects.toThrow("Linear team OPS not found");
 });
 
 it("creates an assigned issue with nested data returned by the mutation", async () => {
@@ -250,7 +319,7 @@ it("creates an assigned issue with nested data returned by the mutation", async 
     .mockResolvedValueOnce({ data: { issueCreate: { success: true, issue } } });
   Object.defineProperty(service, "gql", { value: { rawRequest: request } });
   await expect(
-    service.createIssue({ teamId: "team", title: "New thing", description: "Details" })
+    service.createIssue({ id: ISSUE_ID, team: TEAM_ID, title: "New thing", description: "Details" })
   ).resolves.toEqual({
     id: "issue",
     identifier: "WOR-1",
@@ -266,7 +335,13 @@ it("creates an assigned issue with nested data returned by the mutation", async 
   });
   expect(request).toHaveBeenCalledTimes(2);
   expect(request).toHaveBeenLastCalledWith(expect.stringContaining("mutation CreateIssue"), {
-    input: { teamId: "team", title: "New thing", description: "Details", assigneeId: "viewer" },
+    input: {
+      id: ISSUE_ID,
+      teamId: TEAM_ID,
+      title: "New thing",
+      description: "Details",
+      assigneeId: "viewer",
+    },
   });
 });
 
@@ -278,11 +353,12 @@ it.each([
   const request = vi
     .fn()
     .mockResolvedValueOnce({ data: { viewer: { id: "viewer" } } })
-    .mockResolvedValueOnce({ data: { issueCreate: payload } });
+    .mockResolvedValueOnce({ data: { issueCreate: payload } })
+    .mockResolvedValueOnce({ data: { issue: null } });
   Object.defineProperty(service, "gql", { value: { rawRequest: request } });
-  await expect(service.createIssue({ teamId: "team", title: "New thing" })).rejects.toThrow(
-    "Linear rejected the issue creation"
-  );
+  await expect(
+    service.createIssue({ id: ISSUE_ID, team: TEAM_ID, title: "New thing" })
+  ).rejects.toThrow("Linear rejected the issue creation");
 });
 
 describe("Linear issue suggestions", () => {
@@ -480,7 +556,8 @@ describe("Linear issue suggestions", () => {
       return { data: { viewer: { id: "viewer" }, issues: page(issues) } };
     });
     await service.fetchSuggestedIssues();
-    await service.createIssue({ teamId: "team", title: "new" });
+    await service.createIssue({ id: ISSUE_ID, team: TEAM_ID, title: "new" });
+    service.forgetSuggestions();
     expect((await service.fetchSuggestedIssues()).map((issue) => issue.id)).toEqual(["old", "new"]);
   });
 

@@ -196,16 +196,50 @@ it("passes the creating automation through task creation", async () => {
   const exact = { ...input, exactBranch: true };
   expect(await call("task.create", { input: exact })).toMatchObject({ ok: true });
   expect(create.mock.calls[2][0]).toEqual(exact);
-  expect(await call("task.create", { input: { ...input, exactBranch: "yes" } })).toMatchObject({
-    ok: false,
-    error: { code: "invalid_params" },
-  });
+  const starting = { ...input, startIssue: true };
+  expect(await call("task.create", { input: starting })).toMatchObject({ ok: true });
+  expect(create.mock.calls[3][0]).toEqual(starting);
+  for (const option of ["exactBranch", "startIssue"])
+    expect(await call("task.create", { input: { ...input, [option]: "yes" } })).toMatchObject({
+      ok: false,
+      error: { code: "invalid_params" },
+    });
   for (const refs of [["origin/develop"], { r1: " " }, null])
     expect(await call("task.create", { input: { ...input, baseRefs: refs } })).toMatchObject({
       ok: false,
       error: { code: "invalid_params" },
     });
   create.mockRestore();
+});
+
+it("creates and starts Linear issues for socket clients", async () => {
+  const create = vi
+    .spyOn(LinearService.prototype, "createIssue")
+    .mockResolvedValue({ identifier: "WOR-1", branchName: "me/wor-1" } as never);
+  const start = vi.spyOn(LinearService.prototype, "startIssue").mockResolvedValue(true);
+  const id = "3f0c5b0e-6f0e-4a53-9d8b-2f7a4c1e9b10";
+  const issue = { id, team: "WOR", title: "New", description: "" };
+  expect(
+    await call("linear.issue-create", { input: { workspaceId: "w1", ...issue } })
+  ).toMatchObject({ ok: true, data: { identifier: "WOR-1", branchName: "me/wor-1" } });
+  expect(create).toHaveBeenCalledExactlyOnceWith(issue);
+  for (const invalid of [
+    { title: " " },
+    { description: 1 },
+    { id: "WOR-1" },
+    { id: undefined },
+    { priority: 1 },
+  ])
+    expect(
+      await call("linear.issue-create", { input: { workspaceId: "w1", ...issue, ...invalid } })
+    ).toMatchObject({ ok: false, error: { code: "invalid_params" } });
+  expect(await call("linear.issue-start", { workspaceId: "w1", issue: "WOR-1" })).toMatchObject({
+    ok: true,
+    data: { issue: "WOR-1", started: true },
+  });
+  expect(start).toHaveBeenCalledExactlyOnceWith("WOR-1");
+  create.mockRestore();
+  start.mockRestore();
 });
 
 it("routes issue linking through the shared operation and validates its parameters", async () => {
