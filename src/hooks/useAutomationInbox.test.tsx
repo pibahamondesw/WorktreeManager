@@ -7,7 +7,7 @@ import {
   AutomationRun,
   AutomationSummary,
   listAgentOutages,
-  listAutomationRuns,
+  listInboxRuns,
 } from "../services/automations";
 import { loadAutomationInbox, persist } from "../services/store";
 import { useAutomationInbox } from "./useAutomationInbox";
@@ -16,7 +16,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(undef
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(() => {}) }));
 vi.mock("../services/automations", async (original) => ({
   ...(await original<typeof import("../services/automations")>()),
-  listAutomationRuns: vi.fn(),
+  listInboxRuns: vi.fn(),
   listAgentOutages: vi.fn(),
 }));
 vi.mock("../services/store", () => ({
@@ -58,8 +58,8 @@ beforeEach(() => {
 });
 
 function renderInbox(runs: AutomationRun[], onOpenEntry = vi.fn()) {
-  vi.mocked(listAutomationRuns).mockImplementation(async (name) =>
-    name === "broken" ? Promise.reject("unreadable") : { runs, next_before: null }
+  vi.mocked(listInboxRuns).mockImplementation(async (name) =>
+    name === "broken" ? Promise.reject("unreadable") : runs
   );
   return renderHook(({ automations }) => useAutomationInbox(automations, onOpenEntry), {
     initialProps: { automations: [summary("demo"), summary("broken")] },
@@ -73,10 +73,7 @@ it("notifies entries that arrive after the first load and keeps marks in app dat
   expect(result.current.badge).toBe(1);
   expect(notifications()).toEqual([]);
 
-  vi.mocked(listAutomationRuns).mockResolvedValue({
-    runs: [failed("3", null), failed("2"), failed("1")],
-    next_before: null,
-  });
+  vi.mocked(listInboxRuns).mockResolvedValue([failed("3", null), failed("2"), failed("1")]);
   rerender({ automations: [summary("demo")] });
   await waitFor(() => expect(notifications()).toHaveLength(1));
   expect(notifications()[0][1]).toEqual({
@@ -107,7 +104,7 @@ it("lists the GitHub activity an automation may have missed", async () => {
     consecutive_failures: 0,
     github_missed: { "acme/api": { at: "2026-11-10T12:00:00Z", since: "2026-11-10T09:00:00Z" } },
   };
-  vi.mocked(listAutomationRuns).mockResolvedValue({ runs: [], next_before: null });
+  vi.mocked(listInboxRuns).mockResolvedValue([]);
   const { result } = renderHook(() => useAutomationInbox(automations, vi.fn()));
   await waitFor(() => expect(result.current.items).toHaveLength(1));
   expect(result.current.items[0].kind).toBe("missed_activity");
@@ -131,7 +128,7 @@ it("opens the entry of a clicked notification and marks it read", async () => {
 });
 
 it("offers the CLI the entries once their marks load and tells it whether a mark was saved", async () => {
-  vi.mocked(listAutomationRuns).mockResolvedValue({ runs: [failed("2")], next_before: null });
+  vi.mocked(listInboxRuns).mockResolvedValue([failed("2")]);
   const { result, rerender } = renderHook(
     ({ automations, loaded }) => useAutomationInbox(automations, vi.fn(), loaded),
     { initialProps: { automations: [] as AutomationSummary[], loaded: false } }

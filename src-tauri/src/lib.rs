@@ -137,6 +137,7 @@ pub fn run() {
                 commands::automations::definition::migrate::automation_migration_apply,
                 commands::automations::definition::migrate::automation_migration_undo,
                 commands::automations::store::automation_runs_list,
+                commands::automations::inbox::automation_inbox_runs,
                 commands::automations::store::automation_run_get,
                 commands::automations::store::automation_state,
                 commands::automations::actions::automation_run,

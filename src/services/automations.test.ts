@@ -9,6 +9,7 @@ import {
   AutomationItem,
   automationStatus,
   itemActions,
+  listInboxRuns,
   loadAutomationSummaries,
   needsAttention,
   toggleSummary,
@@ -247,6 +248,15 @@ describe("loadAutomationSummaries", () => {
       before: null,
       limit: 1,
     });
+  });
+});
+
+it("asks for the newest runs and the earlier ones waiting for the owner", async () => {
+  vi.mocked(invoke).mockReset().mockResolvedValue([run()]);
+  expect(await listInboxRuns("pr-babysitter", 50)).toEqual([run()]);
+  expect(invoke).toHaveBeenCalledWith("automation_inbox_runs", {
+    name: "pr-babysitter",
+    limit: 50,
   });
 });
 

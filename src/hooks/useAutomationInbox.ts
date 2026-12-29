@@ -6,7 +6,7 @@ import {
   AutomationRun,
   AutomationSummary,
   listAgentOutages,
-  listAutomationRuns,
+  listInboxRuns,
 } from "../services/automations";
 import {
   EMPTY_INBOX_MARKS,
@@ -23,7 +23,7 @@ import {
 import { NotificationTarget } from "../services/agentActivity";
 import { loadAutomationInbox, persist } from "../services/store";
 
-/** Runs per automation the Inbox reads entries from. */
+/** Newest runs per automation the Inbox reads; earlier ones that wait or ended lately come too. */
 const INBOX_RUNS = 50;
 const NOTIFICATION_OPEN_EVENT = "agent-notification-open";
 
@@ -60,8 +60,9 @@ function notify(item: InboxItem) {
 }
 
 /**
- * The automation Inbox: entries derived from the newest runs of every automation, with their read
- * and archived marks. New unread entries notify; clicking a notification opens its entry.
+ * The automation Inbox: entries derived from the newest runs of every automation and the earlier
+ * ones that wait for the owner or ended lately, with their read and archived marks. New unread
+ * entries notify; clicking a notification opens its entry.
  */
 export function useAutomationInbox(
   automations: AutomationSummary[],
@@ -84,7 +85,7 @@ export function useAutomationInbox(
   useEffect(() => {
     let current = true;
     const names = automations.map(({ entry }) => entry.name);
-    const loadingRuns = names.map((name) => listAutomationRuns(name, null, INBOX_RUNS));
+    const loadingRuns = names.map((name) => listInboxRuns(name, INBOX_RUNS));
     void Promise.all([Promise.allSettled(loadingRuns), listAgentOutages().catch(() => [])]).then(
       ([results, outages]) => {
         if (!current) return;
@@ -101,7 +102,7 @@ export function useAutomationInbox(
             return;
           }
           next.loaded.push(names[index]);
-          next.byName[names[index]] = result.value.runs;
+          next.byName[names[index]] = result.value;
         });
         setRuns(next);
       }

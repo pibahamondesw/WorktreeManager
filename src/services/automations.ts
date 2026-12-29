@@ -681,6 +681,10 @@ export const listAgentOutages = () => invoke<AgentOutage[]>("automation_outages"
 export const listAutomationRuns = (name: string, before: string | null, limit: number) =>
   invoke<AutomationRunPage>("automation_runs_list", { name, before, limit });
 
+/** The newest `limit` runs, and the earlier ones that may wait for the owner or ended lately. */
+export const listInboxRuns = (name: string, limit: number) =>
+  invoke<AutomationRun[]>("automation_inbox_runs", { name, limit });
+
 export async function loadAutomationSummaries(): Promise<AutomationSummary[]> {
   const entries = await invoke<AutomationEntry[]>("automations_list");
   return Promise.all(entries.map(summarize));
