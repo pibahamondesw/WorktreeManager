@@ -33,6 +33,7 @@ fn claimed(trigger: RunTrigger) -> RunEvent {
     RunEvent::Claimed {
         trigger,
         variables: Default::default(),
+        concurrency_key: None,
     }
 }
 

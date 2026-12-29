@@ -386,6 +386,8 @@ export interface AutomationRun {
   trigger: { source: string; scheduled_for: string | null; test: boolean } | null;
   /** The variables changed when it started; missing when all had their default. */
   variables?: Record<string, VariableValue>;
+  /** Active runs sharing it count together toward `concurrency.max_runs`; missing in older runs. */
+  concurrency_key?: string;
   status: RunStatus;
   skip_reason: string | null;
   failure_reason: string | null;
@@ -752,12 +754,19 @@ function eventSummaries(trigger: AutomationDefinition["trigger"]): string[] {
 
 export const humanize = (value: string) => value.replace(/_/g, " ");
 
+/** Why the run did not start, with the key it shares with the runs already active. */
+function limitReached({ skip_reason, concurrency_key }: AutomationRun): string {
+  const reason = humanize(skip_reason ?? "");
+  const shared = skip_reason === "already_running" && concurrency_key;
+  return shared ? `${reason} (${concurrency_key})` : reason;
+}
+
 export function runResult(run: AutomationRun): string {
   switch (run.status) {
     case "skipped":
-      return run.skip_reason ? `Skipped: ${humanize(run.skip_reason)}` : "Skipped";
+      return run.skip_reason ? `Skipped: ${limitReached(run)}` : "Skipped";
     case "queued":
-      return run.skip_reason ? `Queued: ${humanize(run.skip_reason)}` : "Queued";
+      return run.skip_reason ? `Queued: ${limitReached(run)}` : "Queued";
     case "failed":
       return run.failure_reason ? `Failed: ${humanize(run.failure_reason)}` : "Failed";
     case "completed":

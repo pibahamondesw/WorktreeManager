@@ -27,6 +27,9 @@ pub enum RunEvent {
         /// The variables the owner had changed, which the run works with to its end.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         variables: Values,
+        /// Missing in runs claimed before it was recorded and in records of slots missed asleep.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        concurrency_key: Option<String>,
     },
     Skipped {
         reason: SkipReason,
@@ -524,6 +527,9 @@ pub struct RunState {
     /// The variables changed when it was claimed, by name; the others have their default.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub variables: Values,
+    /// `concurrency.max_runs` counts the active runs that share it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub concurrency_key: Option<String>,
     pub status: RunStatus,
     pub skip_reason: Option<SkipReason>,
     pub missed_slots: Option<MissedSlots>,
@@ -750,6 +756,7 @@ pub fn reduce(id: &str, events: impl IntoIterator<Item = LoggedEvent>) -> RunSta
         id: id.to_string(),
         trigger: None,
         variables: Values::new(),
+        concurrency_key: None,
         status: RunStatus::Starting,
         skip_reason: None,
         missed_slots: None,
@@ -809,11 +816,16 @@ impl RunState {
 
     fn apply(&mut self, LoggedEvent { at_ms, event }: LoggedEvent) {
         match event {
-            RunEvent::Claimed { trigger, variables } => {
+            RunEvent::Claimed {
+                trigger,
+                variables,
+                concurrency_key,
+            } => {
                 if self.trigger.is_none() || self.status == RunStatus::Queued {
                     self.status = RunStatus::Starting;
                     self.skip_reason = None;
                     self.variables = variables;
+                    self.concurrency_key = concurrency_key;
                     self.trigger = Some(trigger);
                     self.claimed_at_ms = Some(at_ms);
                 }

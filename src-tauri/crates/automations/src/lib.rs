@@ -2,6 +2,7 @@ pub mod actions;
 pub mod agent_catalog;
 pub mod call;
 pub mod command;
+pub mod concurrency;
 pub mod decisions;
 pub mod definition;
 pub mod instants;

@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Runtime, State};
 
+use super::concurrency::ConcurrencyKeys;
 use super::definition::{self, AutomationDefinition, TaskMode};
 use super::limits;
 use super::operator::pass_limits;
@@ -86,9 +87,11 @@ pub fn start_run(
         test,
         task_id,
     };
-    let (Claim::Created(run_id) | Claim::Existing(run_id)) = writer.claim(trigger)?;
-    let state = store.state(name)?;
-    let skip = capacity_skip(&Automation::of(definition, &state), &active);
+    let automation = Automation::of(definition, &store.state(name)?);
+    let key = automation.concurrency.key(&trigger, payload.as_ref());
+    let (Claim::Created(run_id) | Claim::Existing(run_id)) =
+        writer.claim_keyed(trigger, key.clone())?;
+    let skip = capacity_skip(store, &automation, &active, &key);
     let request = run_request(definition, run_id, test, now);
     launch(writer, executor, request, skip, payload)
 }
@@ -153,7 +156,8 @@ pub fn refill(
         test: false,
         task_id: None,
     };
-    let (Claim::Created(run_id) | Claim::Existing(run_id)) = writer.claim(trigger)?;
+    let key = ConcurrencyKeys::of(definition, &state).key(&trigger, None);
+    let (Claim::Created(run_id) | Claim::Existing(run_id)) = writer.claim_keyed(trigger, key)?;
     let request = run_request(definition, run_id, false, now);
     let started = launch(writer, executor, request, None, None)?;
     Ok(Refill::Started(started.run_id))
@@ -183,11 +187,6 @@ pub fn refill_routine(
     let writer = store.writer(name)?;
     let active = active_runs(store, name)?;
     let state = limits::enforce(store, &writer, name, &definition.completion, now)?;
-    let automation = Automation::of(definition, &state);
-    let full = capacity_skip(&automation, &active).is_some() || pool_is_full(&automation, &active);
-    if !state.enabled || full {
-        return Ok(None);
-    }
     let ended_at = ended.ended_at_ms.unwrap_or_default();
     let trigger = RunTrigger {
         source: RunSource::Capacity,
@@ -197,7 +196,14 @@ pub fn refill_routine(
         test: false,
         task_id: None,
     };
-    let Claim::Created(run_id) = writer.claim(trigger)? else {
+    let automation = Automation::of(definition, &state);
+    let key = automation.concurrency.key(&trigger, None);
+    let full = capacity_skip(store, &automation, &active, &key).is_some()
+        || pool_is_full(&automation, &active);
+    if !state.enabled || full {
+        return Ok(None);
+    }
+    let Claim::Created(run_id) = writer.claim_keyed(trigger, key)? else {
         return Ok(None);
     };
     let request = run_request(definition, run_id, false, now);

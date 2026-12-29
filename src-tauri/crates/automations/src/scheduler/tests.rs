@@ -81,6 +81,7 @@ fn automation(name: &str, cron: &str, tz: &str, catch_up: CatchUp) -> Automation
             tz: tz.into(),
             catch_up,
         }),
+        concurrency: ConcurrencyKeys::default(),
         max_runs: 1,
         active_pool: 1,
         run_deadline: SignedDuration::from_hours(2),
@@ -446,6 +447,7 @@ fn ticks_start_queued_events_and_still_sweep_them_once_claimed() {
     let claimed = RunEvent::Claimed {
         trigger,
         variables: Default::default(),
+        concurrency_key: None,
     };
     let writer = store.writer("busy").unwrap();
     writer.append(&id, &claimed).unwrap();

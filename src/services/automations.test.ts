@@ -178,6 +178,10 @@ it("describes run results, start and duration", () => {
     "Skipped: already running"
   );
   expect(runResult(run({ status: "skipped" }))).toBe("Skipped");
+  const waiting = { status: "queued", skip_reason: "already_running" } as const;
+  expect(runResult(run({ ...waiting, concurrency_key: "acme/api:pr:2" }))).toBe(
+    "Queued: already running (acme/api:pr:2)"
+  );
   expect(runResult(run({ status: "queued", skip_reason: "capped" }))).toBe("Queued: capped");
   expect(runResult(run({ status: "queued" }))).toBe("Queued");
   expect(runResult(run({ status: "failed", failure_reason: "step_failed" }))).toBe(

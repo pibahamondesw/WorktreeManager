@@ -27,7 +27,7 @@ fn a_target_without_a_task_needs_no_repositories_and_its_steps_work_without_one(
     assert_eq!(definition.target.task, TaskMode::None);
     assert!(definition.target.repos.is_empty());
     assert_eq!(definition.target.branch, None);
-    assert_eq!(definition.concurrency.key, "{automation}");
+    assert_eq!(definition.concurrency.key, None);
     assert_eq!(definition.steps[0].task, StepTask::None);
 
     let implicit = valid(TASKLESS);

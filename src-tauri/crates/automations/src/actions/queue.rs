@@ -42,6 +42,7 @@ fn claim_queued(
     started: &mut Vec<(RunRequest, Value)>,
 ) -> Result<(), String> {
     let name = &definition.name;
+    let keys = ConcurrencyKeys::of(definition, state);
     let mut active = active_runs(store, name)?;
     for (run, trigger) in queued_runs(store, name)? {
         let payload = payload_of(store, name, &run.id);
@@ -49,7 +50,8 @@ fn claim_queued(
             skip_run(writer, &run.id, reason)?;
             continue;
         }
-        if event_skip(store, definition, state, &active, &trigger, &payload)?.is_some() {
+        let key = keys.key(&trigger, Some(&payload));
+        if event_skip(store, definition, state, &active, &key)?.is_some() {
             continue;
         }
         let claimed = RunEvent::Claimed {
@@ -58,6 +60,7 @@ fn claim_queued(
                 ..trigger
             },
             variables: state.changed_variables(),
+            concurrency_key: Some(key),
         };
         writer.append(&run.id, &claimed)?;
         started.push((run_request(definition, run.id.clone(), false, now), payload));
@@ -98,39 +101,19 @@ pub(super) fn enqueue(
     writer.append(run_id, &queued)
 }
 
-/// Why an event may not start a run beside the `active` ones. `concurrency.max_runs` counts those
-/// about the same task, pull request or thread when its source has one; the `active` pool counts
-/// every run, or in campaigns every item, as a selection pass does.
+/// Why an event may not start a run with `key` beside the `active` ones. `concurrency.max_runs`
+/// counts those that share it; the `active` pool counts every run, or in campaigns every item, as a
+/// selection pass does.
 pub(super) fn event_skip(
     store: &RunStore,
     definition: &AutomationDefinition,
     state: &AutomationState,
     active: &[RunState],
-    trigger: &RunTrigger,
-    payload: &Value,
+    key: &str,
 ) -> Result<Option<SkipReason>, String> {
     let automation = Automation::of(definition, state);
-    let about = |run: &RunState, fields: &[&str]| {
-        let other = store.payload(&automation.name, &run.id).ok().flatten();
-        other.is_some_and(|other| {
-            fields
-                .iter()
-                .all(|field| other.pointer(field) == payload.pointer(field))
-        })
-    };
-    let same_subject = |run: &&RunState| match payload["source"].as_str() {
-        Some("app") => {
-            let task = run
-                .trigger
-                .as_ref()
-                .and_then(|other| other.task_id.as_ref());
-            task == trigger.task_id.as_ref()
-        }
-        Some("github") => about(run, &["/repo", "/pr/number"]),
-        Some("slack") => about(run, &["/concurrencyKey"]),
-        _ => true,
-    };
-    if active.iter().filter(same_subject).count() as u64 >= automation.max_runs {
+    let sharing = automation.concurrency.sharing(store, active, key);
+    if sharing.len() as u64 >= automation.max_runs {
         return Ok(Some(SkipReason::AlreadyRunning));
     }
     let full = if definition.selector.is_some() {

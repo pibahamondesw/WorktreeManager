@@ -67,7 +67,9 @@ pub(super) fn fire_trigger(
     let writer = store.writer(name)?;
     archive::ensure_unarchived(store, name)?;
     let active = active_runs(store, name)?;
-    let run_id = match writer.claim(fired.trigger.clone())? {
+    let keys = ConcurrencyKeys::of(definition, &store.state(name)?);
+    let key = keys.key(&fired.trigger, fired.payload.as_ref());
+    let run_id = match writer.claim_keyed(fired.trigger.clone(), key.clone())? {
         Claim::Existing(run_id) => return existing(store, name, &run_id),
         Claim::Created(run_id) => run_id,
     };
@@ -78,7 +80,7 @@ pub(super) fn fire_trigger(
         .filter(|_| state.enabled && fired.trigger.source == RunSource::Event);
     if let Some(payload) = event {
         let behind = queue::has_queued(store, name)?.then_some(SkipReason::Capped);
-        let skip = queue::event_skip(store, definition, &state, &active, &fired.trigger, payload)?;
+        let skip = queue::event_skip(store, definition, &state, &active, &key)?;
         if let Some(reason) = skip.or(behind) {
             queue::enqueue(store, &writer, name, &run_id, reason, payload)?;
             drop(writer);
@@ -93,7 +95,7 @@ pub(super) fn fire_trigger(
     let skip = match event {
         _ if !state.enabled => Some(SkipReason::Paused),
         Some(_) => None,
-        None => capacity_skip(&Automation::of(definition, &state), &active),
+        None => capacity_skip(store, &Automation::of(definition, &state), &active, &key),
     };
     let request = run_request(definition, run_id, false, fired.now);
     let run = launch(writer, executor, request, skip, fired.payload)?;

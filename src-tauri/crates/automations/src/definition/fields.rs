@@ -354,7 +354,7 @@ fn template_problem(report: &Report, text: &str) -> Option<String> {
 }
 
 /// The variables `text` names, in order; braces doubled for a literal brace name none.
-fn template_variables(text: &str) -> Vec<&str> {
+pub(super) fn template_variables(text: &str) -> Vec<&str> {
     let mut variables = Vec::new();
     let mut rest = text;
     while let Some(position) = rest.find(['{', '}']) {

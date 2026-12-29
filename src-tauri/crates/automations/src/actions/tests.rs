@@ -271,7 +271,7 @@ fn a_test_run_works_in_the_task_it_is_given_in_place_of_the_event_task() {
 #[test]
 fn a_test_run_in_a_task_reuses_only_a_payload_of_that_task() {
     let harness = Harness::new(&format!(
-        "{EVENT_TASK_TARGET}concurrency: {{ max_runs: 5 }}\n"
+        "{EVENT_TASK_TARGET}concurrency: {{ max_runs: 5 }}\npools: {{ active: 5 }}\n"
     ));
     harness
         .run_in("demo", true, Some(json!({ "pr": 1 })), Some("t1"))
@@ -842,6 +842,7 @@ fn an_automation_that_cannot_fire_does_not_stop_the_others() {
 
 mod archive;
 mod cancel;
+mod concurrency;
 mod intervene;
 mod queue;
 

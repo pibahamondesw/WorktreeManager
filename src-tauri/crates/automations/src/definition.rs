@@ -295,7 +295,8 @@ pub enum CatchUp {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Concurrency {
-    pub key: String,
+    /// `None` takes the default of the run's trigger and target.
+    pub key: Option<String>,
     pub max_runs: u64,
 }
 
