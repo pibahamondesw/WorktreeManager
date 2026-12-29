@@ -455,8 +455,7 @@ fn end_interrupted(
 
 /// Whether the run pinned a definition other than the current one and kept none to go on with.
 fn pins_another_definition(automation: &Automation, run: &RunState) -> bool {
-    run.retried_hash.is_none()
-        && !run.waits_for_agent()
+    !run.goes_on_with_kept_definition()
         && run
             .pinned_hash()
             .is_some_and(|pinned| pinned != automation.definition_hash)

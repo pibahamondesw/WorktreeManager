@@ -546,15 +546,15 @@ const OPEN_ITEM_STATUSES = ["queued", "active", "waiting"];
 
 /**
  * What the owner can do to an item now: take over an agent step with a task it runs or is blocked
- * on, hand back one taken over, retry one that failed or is blocked, or that its routine's failed
- * run left open once it had its task, or without one when its steps need none.
+ * on, hand back or retry one taken over, retry one that failed or is blocked, or that its routine's
+ * failed run left open once it had its task, or without one when its steps need none.
  */
 export function itemActions(
   item: AutomationItem,
   steps: PipelineStep[],
   run: AutomationRun | null
 ): ItemAction[] {
-  if (isTakenOver(item)) return ["hand_back"];
+  if (isTakenOver(item)) return ["hand_back", "retry"];
   const step = steps.find((candidate) => candidate.id === item.phase);
   const onAgent = !!step && "agent" in step.kind && step.task !== "none";
   const taskless = steps.every((candidate) => candidate.task === "none");

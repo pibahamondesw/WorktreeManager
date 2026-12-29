@@ -286,6 +286,7 @@ describe("itemActions", () => {
     expect(itemActions(item("active", "check"), steps, null)).toEqual([]);
     expect(itemActions(item("paused", "fix", "human_takeover"), steps, null)).toEqual([
       "hand_back",
+      "retry",
     ]);
     expect(itemActions(item("paused", "fix"), steps, null)).toEqual([]);
   });

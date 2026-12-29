@@ -1,8 +1,9 @@
 //! What the owner does to one item: take it over, hand it back and retry it. Taking over pauses
 //! the item at its agent step so the owner continues that conversation in the task's chat;
-//! handing it back drives it again from that step with an optional note for its next agent step;
-//! retrying a failed or blocked item drives it again from the step it stopped at, or another one,
-//! on the current definition or on the one its run started with, with a fresh count of the
+//! handing it back drives it again from that step, on the definition its run pins even once the
+//! file changed, with an optional note for its next agent step; retrying a failed, blocked or
+//! taken-over item drives it again from the step it stopped at, or another one, on the current
+//! definition or on the one its run started with, with a fresh count of the
 //! counter that blocked it. Publish effects already recorded are not executed again: later steps
 //! never re-run them and a retried publish step reconciles them. A retried or handed-back campaign
 //! item counts toward `pools.active`: while it is full the item stays queued until a slot frees,
@@ -112,8 +113,8 @@ pub fn take_over(
     }
 }
 
-/// Drives a taken-over item again from the step it was taken over at, once a campaign has a free
-/// slot for it; the next agent step reads `note`.
+/// Drives a taken-over item again from the step it was taken over at, on `definition`, the one its
+/// run pins, once a campaign has a free slot for it; the next agent step reads `note`.
 pub fn hand_back(
     store: &RunStore,
     executor: &dyn Executor,
@@ -129,16 +130,10 @@ pub fn hand_back(
     if !taken_over(item) {
         return Err(format!("Item {} is not taken over", item.id));
     }
-    let pinned = run.pinned_hash().unwrap_or_default();
-    let kept = run.retried_hash.is_some() && store.kept_definition(name, pinned)?.is_some();
-    if pinned != definition.hash && !kept {
-        return Err(format!(
-            "{name} changed since run {} started; retry item {} on the current definition instead",
-            run.id, item.id
-        ));
-    }
+    still_has_its_step(definition, item)?;
     let routine = run.is_routine();
     still_stopping(executor, &run, routine)?;
+    keep(store, definition)?;
     let note = note
         .map(|note| note.trim().to_string())
         .filter(|note| !note.is_empty());
@@ -157,9 +152,10 @@ pub fn hand_back(
     go_on_unless_awaiting(store, executor, name, &run.id, &item.id, awaiting_slot, now)
 }
 
-/// Drives a failed or blocked item again from the step it stopped at, or from `from`, on
-/// `chosen`, which the run pins from then on. The exhausted counter, active time or cost budget
-/// that blocked it starts again.
+/// Drives a failed, blocked or taken-over item again from the step it stopped at, or from `from`,
+/// on `chosen`, which the run pins from then on. The exhausted counter, active time or cost budget
+/// that blocked it starts again, and so does the cost budget of a taken-over item, as when it is
+/// handed back.
 pub fn retry(
     store: &RunStore,
     executor: &dyn Executor,
@@ -176,7 +172,7 @@ pub fn retry(
     let taskless_routine = routine && chosen.target.task == TaskMode::None;
     if !retriable(&run, item, taskless_routine) {
         return Err(format!(
-            "Item {} is {}; only a failed or blocked item can be retried",
+            "Item {} is {}; only a failed, blocked or taken-over item can be retried",
             item.id,
             status_name(item.status)
         ));
@@ -190,14 +186,17 @@ pub fn retry(
         keeps_its_item(chosen, item, &step)?;
     }
     if run.pinned_hash() != Some(chosen.hash.as_str()) && others_open(&run, item) {
+        let way_out = if taken_over(item) {
+            format!("hand item {} back instead", item.id)
+        } else {
+            format!("retry item {} on it instead", item.id)
+        };
         return Err(format!(
-            "Other items of run {} are still going on its definition; retry item {} on it instead",
-            run.id, item.id
+            "Other items of run {} are still going on its definition; {way_out}",
+            run.id
         ));
     }
-    if let Some(text) = definition::source_text(chosen) {
-        store.keep_definition(name, &chosen.hash, &text)?;
-    }
+    keep(store, chosen)?;
     let writer = store.writer(name)?;
     if routine && !is_active(run.status) {
         writer.append(&run.id, &RunEvent::Reopened)?;
@@ -210,7 +209,7 @@ pub fn retry(
         by,
         reset_counter: exhausted_counter(item),
         reset_active_time: blocked_by(item, ACTIVE_TIME_BUDGET),
-        reset_cost: blocked_by(item, COST_BUDGET),
+        reset_cost: blocked_by(item, COST_BUDGET) || taken_over(item),
         awaiting_slot,
     };
     writer.append(&run.id, &retried)?;
@@ -295,13 +294,42 @@ pub fn retry_definition(
     let run = store.run(name, run_id)?;
     let original = run.trigger.and_then(|trigger| trigger.definition_hash);
     let original = original.ok_or_else(|| format!("Run {run_id} did not record its definition"))?;
-    if let Some(current) = current.filter(|current| current.hash == original) {
-        return Ok(current);
-    }
-    store
-        .kept_definition(name, &original)?
-        .and_then(|text| kept(&text))
+    current_or_kept(store, current, name, &original, kept)?
         .ok_or_else(|| format!("The definition run {run_id} started with was not kept"))
+}
+
+/// The definition a handed-back item goes on with: the one its run pins.
+pub fn hand_back_definition(
+    store: &RunStore,
+    current: Option<AutomationDefinition>,
+    name: &str,
+    run_id: &str,
+    kept: impl FnOnce(&str) -> Option<AutomationDefinition>,
+) -> Result<AutomationDefinition, String> {
+    let run = store.run(name, run_id)?;
+    let pinned = run
+        .pinned_hash()
+        .ok_or_else(|| format!("Run {run_id} did not record its definition"))?;
+    current_or_kept(store, current, name, pinned, kept)?.ok_or_else(|| {
+        format!(
+            "{name} changed and the definition run {run_id} goes on with was not kept; retry the \
+             item on the current definition instead"
+        )
+    })
+}
+
+fn current_or_kept(
+    store: &RunStore,
+    current: Option<AutomationDefinition>,
+    name: &str,
+    hash: &str,
+    kept: impl FnOnce(&str) -> Option<AutomationDefinition>,
+) -> Result<Option<AutomationDefinition>, String> {
+    if let Some(current) = current.filter(|current| current.hash == hash) {
+        return Ok(Some(current));
+    }
+    let text = store.kept_definition(name, hash)?;
+    Ok(text.and_then(|text| kept(&text)))
 }
 
 fn pick<'a>(run: &'a RunState, item: Option<&str>) -> Result<&'a ItemState, String> {
@@ -334,15 +362,15 @@ fn is_taskless_step(definition: &AutomationDefinition, step: &str) -> bool {
         .any(|candidate| candidate.id == step && candidate.task == StepTask::None)
 }
 
-/// Failed and blocked items, and those a routine's failed run left open, as on its deadline: a
-/// routine whose target has a task left them open once it had its task.
+/// Failed, blocked and taken-over items, and those a routine's failed run left open, as on its
+/// deadline: a routine whose target has a task left them open once it had its task.
 fn retriable(run: &RunState, item: &ItemState, taskless_routine: bool) -> bool {
     match item.status {
         ItemStatus::Failed | ItemStatus::Blocked => true,
         ItemStatus::Queued | ItemStatus::Active | ItemStatus::Waiting => {
             !is_active(run.status) && (run.task_id.is_some() || taskless_routine)
         }
-        _ => false,
+        _ => taken_over(item),
     }
 }
 
@@ -390,6 +418,27 @@ fn retry_step(
         )
     };
     step.map(|step| step.id.clone()).ok_or_else(missing)
+}
+
+/// A retry of another item of the run may have pinned a definition without the step.
+fn still_has_its_step(definition: &AutomationDefinition, item: &ItemState) -> Result<(), String> {
+    let step = item.phase.as_deref().unwrap_or_default();
+    if definition.steps.iter().any(|known| known.id == step) {
+        return Ok(());
+    }
+    Err(format!(
+        "The definition its run goes on with has no step {step}; retry item {} from another step \
+         with `wtm automation retry --from <step>` instead",
+        item.id
+    ))
+}
+
+/// Keeps the definition's text for the run to go on with once the file changes.
+fn keep(store: &RunStore, definition: &AutomationDefinition) -> Result<(), String> {
+    match definition::source_text(definition) {
+        Some(text) => store.keep_definition(&definition.name, &definition.hash, &text),
+        None => Ok(()),
+    }
 }
 
 /// A campaign's item goes on as itself: a routine's step that defines the item would swap it.
@@ -553,13 +602,16 @@ pub async fn automation_hand_back<R: Runtime>(
     let executor = engine.0.clone();
     blocking(move || {
         let store = RunStore::of(&app)?;
-        let definition = valid_definition(&app, &target.automation(&app, &store)?)?;
-        let target = target.target();
+        let name = target.automation(&app, &store)?;
+        archive::ensure_unarchived(&store, &name)?;
+        let current = definition::load_current_named(&app, &name)?.definition;
+        let kept = |text: &str| definition::load_kept(&app, &name, text);
+        let definition = hand_back_definition(&store, current, &name, &target.run_id, kept)?;
         hand_back(
             &store,
             executor.as_ref(),
             &definition,
-            target,
+            target.target(),
             note,
             by,
             now(),

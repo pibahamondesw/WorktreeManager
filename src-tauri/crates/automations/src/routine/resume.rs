@@ -188,8 +188,9 @@ impl ItemSteps<'_> {
                     ..
                 } => {
                     definition = definition_hash.clone();
-                    let stopped = cost_stopped
+                    let stopped = taken_over
                         .clone()
+                        .or_else(|| cost_stopped.clone())
                         .filter(|stopped| stopped == step && *item == self.item.id);
                     self.continue_stopped_conversation(stopped.as_ref());
                 }
@@ -248,6 +249,7 @@ impl ItemSteps<'_> {
                     ..
                 } if *item == self.item.id && finished(*status) => {
                     cost_stopped = (cause.as_deref() == Some(COST_BUDGET)).then(|| step.clone());
+                    taken_over = None;
                     self.keep_prior(PriorStep {
                         step: step.clone(),
                         attempt: *attempt,

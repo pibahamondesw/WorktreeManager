@@ -154,7 +154,7 @@ fn a_waiting_campaign_item_is_not_retried_once_its_automation_is_a_routine() {
 
     let refused = harness.retry(&before.id, RetryDefinition::Current);
 
-    let reason = "Item a is waiting; only a failed or blocked item can be retried";
+    let reason = "Item a is waiting; only a failed, blocked or taken-over item can be retried";
     assert_eq!(refused, Err(reason.into()));
 }
 
