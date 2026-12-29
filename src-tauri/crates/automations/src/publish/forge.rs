@@ -1,6 +1,7 @@
 //! Git and `gh` as the owner runs them: pushes and GitHub calls go through the login shell so
 //! hooks, credential helpers and `gh` auth see the user's environment.
 
+use std::io;
 use std::path::Path;
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ use super::{Forge, NewPullRequest, PullRequest};
 use wtm_base::git::git_command;
 use wtm_base::github::{run_gh_launch, run_process, GithubError};
 use wtm_base::login_shell::LoginShell;
-use wtm_base::process::tail;
+use wtm_base::process::{output_within, tail};
 use wtm_base::pty::run_headless;
 
 const HEADLESS_SESSION: &str = "automation-publish";
@@ -20,11 +21,17 @@ const PUSH_REFUSED: &str = "failed to push some refs";
 const REMOTE_FAILED: &str = "(Internal Server Error)";
 const CHECK_QUERY: &str = "query=query { viewer { login } }";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long GitHub may take to answer one `gh` command or a query to `origin`.
+const CALL_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+/// A fetch also downloads the branch's commits.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const PR_FIELDS: &str = "number,url,title,body,isDraft";
 
 pub struct CliForge {
     gh: String,
     env: Vec<(String, String)>,
+    call_timeout: Duration,
+    fetch_timeout: Duration,
 }
 
 impl Default for CliForge {
@@ -39,6 +46,17 @@ impl CliForge {
         Self {
             gh: gh.to_string(),
             env,
+            call_timeout: CALL_TIMEOUT,
+            fetch_timeout: FETCH_TIMEOUT,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn answering_within(self, timeout: Duration) -> Self {
+        Self {
+            call_timeout: timeout,
+            fetch_timeout: timeout,
+            ..self
         }
     }
 
@@ -50,16 +68,10 @@ impl CliForge {
 
     fn gh(&self, worktree: &Path, args: &[&str]) -> Result<String, GithubError> {
         run_gh_launch(&self.login(&self.gh, args, worktree), |command| {
-            let output = command.output().map_err(|error| {
-                GithubError::from_spawn(&error).during(&format!("gh {}", args[0]))
-            })?;
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                let command = format!("gh {} {}", args[0], args[1]);
-                return Err(GithubError::from_exit(output.status.code(), &stderr).during(&command));
-            }
-            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+            run_process(command, &[], self.call_timeout, false)
+                .map_err(|error| error.during(&format!("gh {} {}", args[0], args[1])))
         })
+        .map(|output| String::from_utf8_lossy(&output).into_owned())
     }
 
     fn git(&self, worktree: &Path, args: &[&str]) -> Result<String, String> {
@@ -103,10 +115,15 @@ impl Forge for CliForge {
 
     fn remote_head(&self, worktree: &Path, branch: &str) -> Result<Option<String>, GithubError> {
         let reference = format!("refs/heads/{branch}");
-        let output = self
-            .login("git", &["ls-remote", "origin", &reference], worktree)
-            .output()
-            .map_err(|e| format!("git ls-remote: {e}"))?;
+        let launch = self.login("git", &["ls-remote", "origin", &reference], worktree);
+        let output =
+            output_within(&mut launch.command(), &[], self.call_timeout).map_err(|error| {
+                let message = format!("git ls-remote: {error}");
+                match error.kind() {
+                    io::ErrorKind::TimedOut => GithubError::transient(message),
+                    _ => message.into(),
+                }
+            })?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let message = format!("git ls-remote: {}", stderr.trim());
@@ -135,7 +152,10 @@ impl Forge for CliForge {
             .terminal();
         let exit = run_headless(&spec, HEADLESS_SESSION, Some(timeout))?;
         match (exit.timed_out, exit.code) {
-            (true, _) => Err(format!("git push timed out: {}", tail(&exit.output)).into()),
+            (true, _) => Err(GithubError::transient(format!(
+                "git push timed out: {}",
+                tail(&exit.output)
+            ))),
             (false, Some(0)) => Ok(()),
             _ => {
                 let message = format!("git push failed: {}", tail(exit.output.trim()));
@@ -152,9 +172,8 @@ impl Forge for CliForge {
 
     fn fast_forward(&self, worktree: &Path, branch: &str) -> Result<(), String> {
         let reference = format!("refs/heads/{branch}");
-        let output = self
-            .login("git", &["fetch", "origin", &reference], worktree)
-            .output()
+        let launch = self.login("git", &["fetch", "origin", &reference], worktree);
+        let output = output_within(&mut launch.command(), &[], self.fetch_timeout)
             .map_err(|e| format!("git fetch: {e}"))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);

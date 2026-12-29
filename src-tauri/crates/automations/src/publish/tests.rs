@@ -1685,7 +1685,7 @@ fn cli_forge_reports_a_gh_that_cannot_start_as_not_installed() {
     let forge = CliForge::with("/nonexistent/wtm-gh", Vec::new());
     let error = forge.set_draft(&dir.0, 7, true).unwrap_err();
     assert_eq!(error.failure, GithubFailure::NotInstalled);
-    assert!(error.to_string().starts_with("gh pr: "), "{error}");
+    assert!(error.to_string().starts_with("gh pr ready: "), "{error}");
 }
 
 #[test]
@@ -1696,10 +1696,54 @@ fn cli_forge_stops_a_push_whose_hooks_outlast_the_timeout() {
 
     let error = forge
         .push(&clone.0, "wtm/x", None, &[], Duration::from_millis(1500))
-        .unwrap_err()
-        .to_string();
+        .unwrap_err();
 
-    assert!(error.starts_with("git push timed out"), "{error}");
+    assert_eq!(error.failure, GithubFailure::Transient);
+    let message = error.to_string();
+    assert!(message.starts_with("git push timed out"), "{message}");
+}
+
+#[test]
+fn cli_forge_stops_a_gh_that_never_answers() {
+    let dir = TempDir::new("silent-gh");
+    let program = dir.0.join("gh");
+    write_executable(&program, "#!/bin/sh\nsleep 60\n");
+    let forge = CliForge::with(&program.to_string_lossy(), Vec::new())
+        .answering_within(Duration::from_millis(100));
+
+    let error = forge.comment(&dir.0, 7, "hi").unwrap_err();
+
+    assert_eq!(error.failure, GithubFailure::Transient);
+    assert_eq!(error.to_string(), "gh pr comment: GitHub command timed out");
+}
+
+#[test]
+fn cli_forge_stops_an_origin_that_never_answers() {
+    let (_remote, clone) = clone_with_remote();
+    let mut env = isolated_git();
+    env.push(("GIT_SSH_COMMAND".into(), "sleep 60 #".into()));
+    git(
+        &clone.0,
+        &["remote", "set-url", "origin", "ssh://git@example.com/o/r"],
+    );
+    let forge = CliForge::with("gh", env).answering_within(Duration::from_millis(500));
+
+    let unread = forge.remote_head(&clone.0, "wtm/x").unwrap_err();
+    let unfetched = forge.fast_forward(&clone.0, "wtm/x").unwrap_err();
+
+    assert_eq!(unread.failure, GithubFailure::Transient);
+    assert_eq!(unread.to_string(), "git ls-remote: timed out");
+    assert_eq!(unfetched, "git fetch: timed out");
+}
+
+#[test]
+fn cli_forge_reports_a_missing_worktree_as_its_own_failure() {
+    let forge = CliForge::with("gh", isolated_git());
+    let missing = Path::new("/nonexistent/wtm-worktree");
+    let error = forge.remote_head(missing, "wtm/x").unwrap_err();
+    assert_eq!(error.failure, GithubFailure::Other);
+    let error = forge.fast_forward(missing, "wtm/x").unwrap_err();
+    assert!(error.starts_with("git fetch: "), "{error}");
 }
 
 #[test]

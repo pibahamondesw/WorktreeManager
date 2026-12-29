@@ -1,11 +1,9 @@
-use std::io::{Read, Write};
-use std::process::{Command, Stdio};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::process::OwnedProcess;
+use crate::process::output_within;
 
 mod error;
 mod launch;
@@ -29,47 +27,15 @@ pub fn run_process(
     timeout: Duration,
     allow_partial: bool,
 ) -> Result<Vec<u8>, GithubError> {
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut process =
-        OwnedProcess::try_spawn(command).map_err(|error| GithubError::from_spawn(&error))?;
-    let stdout = read_all(process.child_mut().stdout.take().unwrap());
-    let stderr = read_all(process.child_mut().stderr.take().unwrap());
-    let mut stdin = process.child_mut().stdin.take().unwrap();
-    let payload = input.to_vec();
-    let writer = std::thread::spawn(move || stdin.write_all(&payload));
-    let deadline = Instant::now() + timeout;
-    let exit = loop {
-        match process.poll()? {
-            Some(code) => break Ok(code),
-            None if Instant::now() >= deadline => break Err(GithubError::timed_out()),
-            None => std::thread::sleep(Duration::from_millis(20)),
-        }
-    };
-    process.terminate();
-    let _ = writer.join();
-    let output = stdout
-        .join()
-        .map_err(|_| "Could not read GitHub response")?
-        .map_err(|_| "Could not read GitHub response")?;
-    let printed = stderr.join().ok().and_then(Result::ok).unwrap_or_default();
-    match exit? {
-        Some(0) => Ok(output),
-        _ if allow_partial && has_partial_data(&output) => Ok(output),
-        code => Err(GithubError::from_exit(
-            code,
-            &String::from_utf8_lossy(&printed),
-        )),
+    let output =
+        output_within(command, input, timeout).map_err(|error| GithubError::from_run(&error))?;
+    if output.status.success() || (allow_partial && has_partial_data(&output.stdout)) {
+        return Ok(output.stdout);
     }
-}
-
-fn read_all(mut stream: impl Read + Send + 'static) -> JoinHandle<std::io::Result<Vec<u8>>> {
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stream.read_to_end(&mut bytes).map(|_| bytes)
-    })
+    Err(GithubError::from_exit(
+        output.status.code(),
+        &String::from_utf8_lossy(&output.stderr),
+    ))
 }
 
 #[cfg(test)]
