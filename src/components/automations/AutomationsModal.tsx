@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApprovalAnswer,
   AutomationSummary,
@@ -12,6 +12,8 @@ import { AutomationDetail } from "./AutomationDetail";
 import { AutomationInbox } from "./AutomationInbox";
 import { OpenConversation, OpenConversationContext } from "./openConversation";
 import { AutomationTasksContext } from "./automationTasks";
+import { DiscardStepsConfirmation } from "./DiscardStepsConfirmation";
+import { UnsavedStepsContext } from "./unsavedSteps";
 import { InboxItem } from "../../services/automationInbox";
 import { useSlackEventsOff } from "../../hooks/useSlackEventsOff";
 
@@ -70,6 +72,18 @@ export function AutomationsModal({
   const slackEventsOff = useSlackEventsOff();
   const [inboxRunId, setInboxRunId] = useState<string | null>(null);
 
+  const [stepsUnsaved, setStepsUnsaved] = useState(false);
+  const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
+  const report = useCallback((unsaved: boolean) => {
+    setStepsUnsaved(unsaved);
+    if (!unsaved) setPendingLeave(null);
+  }, []);
+  const leave = useCallback(
+    (action: () => void) => (stepsUnsaved ? setPendingLeave(() => action) : action()),
+    [stepsUnsaved]
+  );
+  const unsavedSteps = useMemo(() => ({ report, leave }), [report, leave]);
+
   const select = (name: string) => {
     setInboxRunId(null);
     onSelect(name);
@@ -90,58 +104,78 @@ export function AutomationsModal({
   }, [open]);
 
   return (
-    <Modal open={open} onClose={onClose} title="Automations" size="settings" trapFocus>
+    <Modal
+      open={open}
+      onClose={() => (pendingLeave ? setPendingLeave(null) : leave(onClose))}
+      title="Automations"
+      size="settings"
+      trapFocus
+    >
       {open && (
         <OpenConversationContext.Provider value={onOpenConversation}>
-          <div ref={contentRef} className="flex h-full min-h-0">
-            <div className="w-52 shrink-0 border-r border-border p-3 overflow-y-auto bg-bg-tertiary/30">
-              {error && (
-                <p className="px-1 pb-2 text-xs text-danger break-words select-text">{error}</p>
-              )}
-              <AutomationList
-                automations={automations}
-                selectedName={selected?.entry.name ?? null}
-                onSelect={select}
-                inbox={{ unread: inbox.unread, selected: inboxSelected, onSelect: onSelectInbox }}
-              />
-              {automations.length === 0 && !error && (
-                <p className="px-3 pt-2 text-xs text-text-muted">No automations yet</p>
-              )}
-            </div>
-            <div
-              id="automation-panel"
-              role="tabpanel"
-              aria-label={inboxSelected ? "Inbox" : selected?.entry.name}
-              className="flex-1 min-w-0 min-h-0"
-            >
-              {inboxSelected ? (
-                <AutomationInbox
-                  items={inbox.items}
-                  onOpen={(item) => !!item.target && onOpenConversation(item.target)}
-                  onOpenRun={openRun}
-                  onSetRead={inbox.setRead}
-                  onSetArchived={inbox.setArchived}
-                  onAnswer={(item, answer) => answerApproval(item, answer).then(onChanged)}
-                  onContinue={(item) => continuePastCostLimit(item).then(onChanged)}
-                  taskIds={taskIds}
-                  focusKey={inbox.focusKey}
-                  slackEventsOff={slackEventsOff}
-                />
-              ) : (
-                selected && (
-                  <AutomationTasksContext.Provider value={tasks}>
-                    <AutomationDetail
-                      key={selected.entry.name}
-                      summary={selected}
-                      runId={inboxRunId}
-                      editorApp={editorApp}
-                      onChanged={onChanged}
+          <UnsavedStepsContext.Provider value={unsavedSteps}>
+            <div className="flex flex-col h-full min-h-0">
+              <div ref={contentRef} className="flex flex-1 min-h-0">
+                <div className="w-52 shrink-0 border-r border-border p-3 overflow-y-auto bg-bg-tertiary/30">
+                  {error && (
+                    <p className="px-1 pb-2 text-xs text-danger break-words select-text">{error}</p>
+                  )}
+                  <AutomationList
+                    automations={automations}
+                    selectedName={selected?.entry.name ?? null}
+                    onSelect={select}
+                    inbox={{
+                      unread: inbox.unread,
+                      selected: inboxSelected,
+                      onSelect: onSelectInbox,
+                    }}
+                  />
+                  {automations.length === 0 && !error && (
+                    <p className="px-3 pt-2 text-xs text-text-muted">No automations yet</p>
+                  )}
+                </div>
+                <div
+                  id="automation-panel"
+                  role="tabpanel"
+                  aria-label={inboxSelected ? "Inbox" : selected?.entry.name}
+                  className="flex-1 min-w-0 min-h-0"
+                >
+                  {inboxSelected ? (
+                    <AutomationInbox
+                      items={inbox.items}
+                      onOpen={(item) => !!item.target && onOpenConversation(item.target)}
+                      onOpenRun={openRun}
+                      onSetRead={inbox.setRead}
+                      onSetArchived={inbox.setArchived}
+                      onAnswer={(item, answer) => answerApproval(item, answer).then(onChanged)}
+                      onContinue={(item) => continuePastCostLimit(item).then(onChanged)}
+                      taskIds={taskIds}
+                      focusKey={inbox.focusKey}
+                      slackEventsOff={slackEventsOff}
                     />
-                  </AutomationTasksContext.Provider>
-                )
+                  ) : (
+                    selected && (
+                      <AutomationTasksContext.Provider value={tasks}>
+                        <AutomationDetail
+                          key={selected.entry.name}
+                          summary={selected}
+                          runId={inboxRunId}
+                          editorApp={editorApp}
+                          onChanged={onChanged}
+                        />
+                      </AutomationTasksContext.Provider>
+                    )
+                  )}
+                </div>
+              </div>
+              {pendingLeave && (
+                <DiscardStepsConfirmation
+                  onKeepEditing={() => setPendingLeave(null)}
+                  onDiscard={pendingLeave}
+                />
               )}
             </div>
-          </div>
+          </UnsavedStepsContext.Provider>
         </OpenConversationContext.Provider>
       )}
     </Modal>

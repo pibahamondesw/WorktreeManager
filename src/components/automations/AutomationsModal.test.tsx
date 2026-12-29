@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -242,4 +242,119 @@ it("continues an item past its cost limit from the Inbox as the owner", async ()
     definition: "current",
   });
   await screen.findByRole("button", { name: "Continue with another $5.00" });
+});
+
+async function editSteps() {
+  const { definition } = summary("babysitter").entry;
+  const editable = (name: string): AutomationSummary => ({
+    ...summary(name),
+    entry: { ...summary(name).entry, definition: { ...definition!, name } },
+  });
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "agents_catalog") return [];
+    if (command === "automation_steps_source")
+      return { hash: "h1", steps: [{ id: "verify", command: ["scripts/verify"] }] };
+    if (command === "automation_steps_save") return { status: "saved", entry: {} };
+    if (command === "automation_run_start") return { run_id: "9", status: "running" };
+    return { runs: [], next_before: null };
+  });
+  render(<Harness automations={[editable("babysitter"), editable("nightly")]} />);
+  fireEvent.click(screen.getByRole("button", { name: "Open automations" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Pipeline" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Edit steps" }));
+  await screen.findByLabelText("Label");
+}
+
+const editLabel = () =>
+  fireEvent.change(screen.getByLabelText("Label"), { target: { value: "Check" } });
+const confirmation = () => screen.queryByRole("alertdialog", { name: "Unsaved changes" });
+const automationsDialog = () => screen.queryByRole("dialog", { name: "Automations" });
+
+it.each<[string, () => void]>([
+  ["Escape", () => fireEvent.keyDown(document.body, { key: "Escape" })],
+  ["a click outside", () => fireEvent.click(automationsDialog()!.parentElement!)],
+  ["the close button", () => fireEvent.click(screen.getByLabelText("Close Automations"))],
+  ["another automation", () => fireEvent.click(screen.getByRole("tab", { name: /nightly/ }))],
+  ["the Inbox", () => fireEvent.click(screen.getByRole("tab", { name: /Inbox/ }))],
+  ["another tab", () => fireEvent.click(screen.getByRole("tab", { name: "Runs" }))],
+])("asks before losing unsaved steps with %s", async (_, exit) => {
+  await editSteps();
+  editLabel();
+
+  exit();
+  expect(confirmation()).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Keep editing" })).toHaveFocus();
+  fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+  expect(confirmation()).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Label")).toHaveValue("Check");
+
+  exit();
+  fireEvent.click(within(confirmation()!).getByRole("button", { name: "Discard" }));
+  expect(confirmation()).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Label")).not.toBeInTheDocument();
+});
+
+it("closes without asking when the steps have no changes", async () => {
+  await editSteps();
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(automationsDialog()).not.toBeInTheDocument();
+});
+
+it("asks before losing a step id that is still being typed", async () => {
+  await editSteps();
+  fireEvent.change(screen.getByLabelText("Id"), { target: { value: "check" } });
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(confirmation()).toBeInTheDocument();
+});
+
+it("stops asking once the steps are saved", async () => {
+  await editSteps();
+  editLabel();
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByRole("button", { name: "Edit steps" });
+  await waitFor(() => expect(confirmation()).not.toBeInTheDocument());
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(automationsDialog()).not.toBeInTheDocument();
+});
+
+it("keeps unsaved steps when the automation is run or its own tab is chosen again", async () => {
+  await editSteps();
+  editLabel();
+  fireEvent.click(screen.getByRole("button", { name: "Test run" }));
+  await screen.findByText(/^Test run .* started$/);
+  fireEvent.click(screen.getByRole("tab", { name: /babysitter/ }));
+  fireEvent.click(screen.getByRole("tab", { name: "Pipeline" }));
+  expect(confirmation()).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Label")).toHaveValue("Check");
+});
+
+it("keeps editing with Escape while it asks", async () => {
+  await editSteps();
+  editLabel();
+  fireEvent.click(screen.getByRole("tab", { name: "Runs" }));
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(confirmation()).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Label")).toHaveValue("Check");
+});
+
+it.each([
+  ["the detail tabs", "Pipeline", "ArrowRight", "Decisions"],
+  ["the automation list", /babysitter/, "ArrowDown", /nightly/],
+])("moves the focus in %s only when the steps are discarded", async (_, from, key, to) => {
+  await editSteps();
+  editLabel();
+  const current = screen.getByRole("tab", { name: from });
+  const next = screen.getByRole("tab", { name: to });
+  current.focus();
+
+  fireEvent.keyDown(current, { key });
+  fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+  await waitFor(() => expect(current).toHaveFocus());
+
+  fireEvent.keyDown(current, { key });
+  fireEvent.click(within(confirmation()!).getByRole("button", { name: "Discard" }));
+  await waitFor(() => expect(confirmation()).not.toBeInTheDocument());
+  expect(next).toHaveFocus();
+  expect(next).toHaveAttribute("aria-selected", "true");
 });

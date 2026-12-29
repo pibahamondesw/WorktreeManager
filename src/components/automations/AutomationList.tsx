@@ -5,6 +5,7 @@ import {
   automationStatus,
 } from "../../services/automations";
 import { AutomationStatusDot } from "./AutomationStatusDot";
+import { useUnsavedSteps } from "./unsavedSteps";
 import { CollapsibleSectionHeader } from "../ui/CollapsibleSectionHeader";
 
 /** The Inbox tab, listed before the automations. */
@@ -107,6 +108,14 @@ export function AutomationList({
 /** Without a selected tab, the first one takes the focus from Tab. */
 function ListTabs({ label, tabs }: { label: string; tabs: ListTab[] }) {
   const anySelected = tabs.some((tab) => tab.selected);
+  const { leave } = useUnsavedSteps();
+  const choose = (tab: ListTab) => {
+    if (tab.selected) return;
+    leave(() => {
+      tab.select();
+      document.getElementById(tab.id)?.focus();
+    });
+  };
   const selectWithKeys = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     let next: number;
     if (event.key === "ArrowDown") next = (index + 1) % tabs.length;
@@ -115,8 +124,7 @@ function ListTabs({ label, tabs }: { label: string; tabs: ListTab[] }) {
     else if (event.key === "End") next = tabs.length - 1;
     else return;
     event.preventDefault();
-    tabs[next].select();
-    document.getElementById(tabs[next].id)?.focus();
+    choose(tabs[next]);
   };
 
   return (
@@ -130,7 +138,7 @@ function ListTabs({ label, tabs }: { label: string; tabs: ListTab[] }) {
           aria-selected={tab.selected}
           aria-controls="automation-panel"
           tabIndex={tab.selected || (!anySelected && index === 0) ? 0 : -1}
-          onClick={tab.select}
+          onClick={() => choose(tab)}
           onKeyDown={(event) => selectWithKeys(event, index)}
           title={tab.title}
           className={`w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left transition-colors cursor-pointer ${

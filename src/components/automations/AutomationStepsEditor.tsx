@@ -32,6 +32,7 @@ import {
   writtenTransition,
 } from "../../services/automationStepEditor";
 import { Button } from "../ui/Button";
+import { useUnsavedSteps } from "./unsavedSteps";
 import { JumpList, LANE_WIDTH, NODE_HEIGHT, NODE_WIDTH, PipelineJumps } from "./PipelineJumps";
 
 const CONTROL =
@@ -71,6 +72,10 @@ export function AutomationStepsEditor({ name, onClose, onSaved }: AutomationStep
   }, [name]);
 
   useEffect(load, [load]);
+
+  const { report } = useUnsavedSteps();
+  useEffect(() => report(dirty), [report, dirty]);
+  useEffect(() => () => report(false), [report]);
 
   const change = (next: DraftStep[], index = selected) => {
     setSteps(next);
@@ -168,6 +173,7 @@ export function AutomationStepsEditor({ name, onClose, onSaved }: AutomationStep
               step={current.value}
               ids={steps.map((step) => text(step.value.id))}
               onChange={(value) => change(updateStep(steps, selected, value))}
+              onTypeId={() => setDirty(true)}
               onRename={(id) => change(renameStep(steps, selected, id))}
               onMove={(offset) => {
                 const target = selected + offset;
@@ -252,13 +258,15 @@ interface StepFormProps {
   step: WrittenStep;
   ids: string[];
   onChange: (step: WrittenStep) => void;
+  /** The id is only applied to the draft when its field loses focus. */
+  onTypeId: () => void;
   onRename: (id: string) => void;
   /** Undefined where the step cannot move that way. */
   onMove: (offset: -1 | 1) => (() => void) | undefined;
   onRemove?: () => void;
 }
 
-function StepForm({ step, ids, onChange, onRename, onMove, onRemove }: StepFormProps) {
+function StepForm({ step, ids, onChange, onTypeId, onRename, onMove, onRemove }: StepFormProps) {
   const [moveUp, moveDown] = [onMove(-1), onMove(1)];
   const kind = draftKind(step);
   const [id, setId] = useState(text(step.id));
@@ -297,7 +305,10 @@ function StepForm({ step, ids, onChange, onRename, onMove, onRemove }: StepFormP
       <Field label="Id">
         <input
           value={id}
-          onChange={(event) => setId(event.target.value)}
+          onChange={(event) => {
+            setId(event.target.value);
+            onTypeId();
+          }}
           onBlur={commitId}
           onKeyDown={(event) => event.key === "Enter" && commitId()}
           className={`${CONTROL} font-mono`}
