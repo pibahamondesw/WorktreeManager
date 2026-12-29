@@ -2,6 +2,7 @@
 //! that are new work and fit, and records them as queued items of the run. The caller starts the
 //! items, then completes or fails the run; the cursor is stored only when the run completes.
 pub mod agent;
+pub mod claim;
 pub mod github;
 pub mod script;
 pub mod sources;
@@ -18,7 +19,7 @@ use super::store::events::{
     awaits_slot, EffectStatus, FailureReason, ItemState, ItemStatus, RunEvent, RunOutcome,
     RunSource, RunState, RunStatus, SkipReason, ROUTINE_ITEM,
 };
-use super::store::{Actor, PauseReason, RunStore, Toggle};
+use super::store::{Actor, AutomationState, PauseReason, RunStore, Toggle};
 use wtm_base::github::{GithubError, GithubFailure};
 
 const MAX_ITEM_ID_CHARS: usize = 200;
@@ -135,27 +136,9 @@ pub fn select(
     let counts_as_failure = !open.as_ref().is_err_and(is_temporary);
     let output = open.map_err(String::from).and_then(|open| {
         free = free.min(pass.policy.open_prs.saturating_sub(open.len() as u64));
-        let mut busy_files: Vec<String> = open.into_iter().flat_map(|pr| pr.files).collect();
-        busy_files.sort_unstable();
-        busy_files.dedup();
-        let input = SelectorInput {
-            free,
-            active: active_items(&runs)
-                .map(|item| ActiveItem {
-                    id: item.id.clone(),
-                    version: item.version.clone(),
-                    status: item.status,
-                    phase: item.phase.clone(),
-                    data: item.data.clone(),
-                })
-                .collect(),
-            busy_files,
-            cursor,
-            run: run_context(&run),
-        };
-        selector.select(&input)
+        selector.select(&selector_input(&runs, &run, free, open, cursor))
     });
-    if !is_active(pass.store.run(pass.automation, pass.run_id)?.status) {
+    if !still_active(pass)? {
         return Ok(Selection::Completed);
     }
     let (candidates, cursor) = match output {
@@ -197,6 +180,39 @@ pub fn select(
     Ok(Selection::Dispatch(dispatch))
 }
 
+fn still_active(pass: &SelectionPass) -> Result<bool, String> {
+    let run = pass.store.run(pass.automation, pass.run_id)?;
+    Ok(is_active(run.status))
+}
+
+fn selector_input(
+    runs: &[RunState],
+    run: &RunState,
+    free: u64,
+    open: Vec<OpenPullRequest>,
+    cursor: Option<Value>,
+) -> SelectorInput {
+    let mut busy_files: Vec<String> = open.into_iter().flat_map(|pr| pr.files).collect();
+    busy_files.sort_unstable();
+    busy_files.dedup();
+    let active = active_items(runs).filter_map(Worked::of);
+    SelectorInput {
+        free,
+        active: active
+            .map(|worked| ActiveItem {
+                id: worked.id.clone(),
+                version: worked.version.clone(),
+                status: worked.state.status,
+                phase: worked.state.phase.clone(),
+                data: worked.data.clone(),
+            })
+            .collect(),
+        busy_files,
+        cursor,
+        run: run_context(run),
+    }
+}
+
 /// Ends the run once its new items started: stores the cursor, and completes the campaign when
 /// the selector found nothing new and no item is left.
 pub fn complete(pass: &SelectionPass, dispatch: Dispatch) -> Result<(), String> {
@@ -220,12 +236,16 @@ pub fn complete(pass: &SelectionPass, dispatch: Dispatch) -> Result<(), String> 
         && dispatch.items.is_empty()
         && active_items(&runs).next().is_none()
     {
-        state.enabled = false;
-        state.pause_reason = Some(PauseReason::Completed);
-        let reason = "completed its runs".to_string();
-        state.last_toggle = Some(Toggle::now(false, Actor::Auto, Some(reason)));
+        pause_completed(&mut state);
     }
     writer.save_state(&state)
+}
+
+fn pause_completed(state: &mut AutomationState) {
+    state.enabled = false;
+    state.pause_reason = Some(PauseReason::Completed);
+    let reason = "completed its runs".to_string();
+    state.last_toggle = Some(Toggle::now(false, Actor::Auto, Some(reason)));
 }
 
 /// Fails the run and leaves the cursor as it was; the run's items become selectable again.
@@ -296,11 +316,14 @@ fn choose(
     let limit = free.min(policy.max_new_items.unwrap_or(u64::MAX));
     let mut handled: HashSet<(String, String)> = released_items(runs)
         .filter(|item| item.status != ItemStatus::Failed)
-        .map(|item| (item.id.clone(), item.version.clone()))
+        .filter_map(Worked::of)
+        .map(|worked| (worked.id.clone(), worked.version.clone()))
         .collect();
-    let mut busy_ids: HashSet<String> = active_items(runs).map(|item| item.id.clone()).collect();
-    let mut held: HashSet<String> = active_items(runs)
-        .flat_map(|item| exclusive_values(&item.data, &policy.exclusive_on))
+    let active: Vec<Worked> = active_items(runs).filter_map(Worked::of).collect();
+    let mut busy_ids: HashSet<String> = active.iter().map(|worked| worked.id.clone()).collect();
+    let mut held: HashSet<String> = active
+        .iter()
+        .flat_map(|worked| exclusive_values(worked.data, &policy.exclusive_on))
         .collect();
     let mut kept = Vec::new();
     let mut skipped = Vec::new();
@@ -328,6 +351,53 @@ fn choose(
         }
     }
     (kept, skipped)
+}
+
+/// The item a run works on: a campaign's own, or the one a routine's step defined.
+struct Worked<'a> {
+    id: &'a String,
+    version: &'a String,
+    data: &'a Map<String, Value>,
+    state: &'a ItemState,
+}
+
+impl<'a> Worked<'a> {
+    /// `None` for a routine's item no step has defined.
+    fn of(state: &'a ItemState) -> Option<Self> {
+        let (id, version, data) = match &state.defined {
+            Some(defined) => (&defined.id, &defined.version, &defined.data),
+            None if state.id == ROUTINE_ITEM => return None,
+            None => (&state.id, &state.version, &state.data),
+        };
+        Some(Self {
+            id,
+            version,
+            data,
+            state,
+        })
+    }
+}
+
+/// The other run that holds what `item` works on, or that took it later and finished it. Between
+/// two passes of a campaign the newest item with the id is the one that counts.
+pub fn taken_by_another_run(
+    store: &RunStore,
+    automation: &str,
+    run: &RunState,
+    item: &ItemState,
+) -> Result<Option<String>, String> {
+    let worked_id = Worked::of(item).map(|worked| worked.id);
+    let mut runs = history(store, automation)?;
+    runs.retain(|other| other.id != run.id && (other.is_routine() || run.is_routine()));
+    let same =
+        |known: &ItemState| Worked::of(known).is_some_and(|known| Some(known.id) == worked_id);
+    let holds = |run: &RunState| active_items(std::slice::from_ref(run)).any(same);
+    let finished = |other: &RunState| {
+        let completed = |known: &&ItemState| known.status == ItemStatus::Completed;
+        other.id > run.id && other.items.iter().filter(completed).any(same)
+    };
+    let taken = runs.iter().find(|other| holds(other) || finished(other));
+    Ok(taken.map(|other| other.id.clone()))
 }
 
 /// `key=value` for every value of each `exclusive_on` key; list values count element by element.

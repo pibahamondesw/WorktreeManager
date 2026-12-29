@@ -11,7 +11,7 @@ use super::super::actions::intervene::start_items_due_a_slot;
 use super::super::actions::queue::{has_queued, start_queued};
 use super::super::actions::{self, now, Refill};
 use super::super::definition::{
-    AutomationDefinition, ItemSource, LinearOverrides, SelectorSettings, Target, TaskMode,
+    AutomationDefinition, ItemSource, LinearOverrides, Target, TaskMode,
 };
 use super::super::operator::{pass_limits, take_granted};
 use super::super::pipeline::RunLog;
@@ -27,7 +27,7 @@ use super::super::store::events::{ItemStatus, LoggedEvent, RunEvent, RunState, S
 use super::super::variables::Values;
 use super::branch::checked_branch;
 use super::commands::{item_variables, Item};
-use super::selection_agent::AgentSelector;
+use super::selection_agent::{AgentSelector, SelectionAttempt};
 use super::{
     bases, render, run_variables, ItemDrive, LinkedIssue, NewTask, ResolvedTask, RoutineExecutor,
     TaskFailure, WriterLog,
@@ -131,30 +131,19 @@ impl RoutineExecutor {
             run_id: &request.run_id,
             policy: &policy,
         };
-        let script: Box<dyn Selector + '_> = match &settings.source {
-            ItemSource::Script { run: argv } => {
-                match script_selector(definition, argv, settings, request, &run.variables) {
-                    Ok(script) => Box::new(script),
-                    Err(error) => Box::new(Unrunnable(error)),
-                }
-            }
-            ItemSource::Agent(source) => Box::new(AgentSelector {
-                executor: self,
-                source,
-                request,
-                timeout: Duration::from_secs(settings.timeout_secs),
-            }),
-            source => Box::new(SourceSelector {
-                source,
-                sources: &self.item_sources,
-                target: &definition.target,
-            }),
-        };
+        let source = self.queue(&QueueRead {
+            definition,
+            source: &settings.source,
+            request,
+            variables: &run.variables,
+            timeout: Duration::from_secs(settings.timeout_secs),
+            recorded_as: SelectionAttempt::CAMPAIGN_PASS,
+        });
         let selection = match recorded {
             Some(dispatch) => Selection::Dispatch(dispatch),
             None => {
                 let selection =
-                    selector::select(&pass, script.as_ref(), self.pull_requests.as_ref());
+                    selector::select(&pass, source.as_ref(), self.pull_requests.as_ref());
                 (self.runs_changed)(name);
                 selection?
             }
@@ -174,6 +163,28 @@ impl RoutineExecutor {
         Ok(items)
     }
 
+    /// Reads the items of a campaign's selector or of a `select` step.
+    pub(super) fn queue<'a>(&'a self, read: &QueueRead<'a>) -> Box<dyn Selector + 'a> {
+        match read.source {
+            ItemSource::Script { run } => match script_selector(read, run) {
+                Ok(script) => Box::new(script),
+                Err(error) => Box::new(Unrunnable(error)),
+            },
+            ItemSource::Agent(source) => Box::new(AgentSelector {
+                executor: self,
+                source,
+                request: read.request,
+                recorded_as: read.recorded_as,
+                timeout: read.timeout,
+            }),
+            source => Box::new(SourceSelector {
+                source,
+                sources: &self.item_sources,
+                target: &read.definition.target,
+            }),
+        }
+    }
+
     /// Drives the retried and handed-back items awaiting the slot an item freed, then starts a selection pass for
     /// the slots still free. A pass still in flight may have missed it, so the automation waits
     /// for that pass to end, or for the next tick.
@@ -186,7 +197,13 @@ impl RoutineExecutor {
         };
         let refilled = start_items_due_a_slot(&self.store, self, &definition, now())
             .and_then(|()| start_queued(&self.store, self, &definition, now()))
-            .and_then(|()| actions::refill(&self.store, self, &definition, now()));
+            .and_then(|()| {
+                let held = definition.refills_from_queue() && self.outage_of(&definition).is_some();
+                if held {
+                    return Ok(Refill::Idle);
+                }
+                actions::refill(&self.store, self, &definition, now())
+            });
         match refilled {
             Ok(Refill::Busy) => {
                 self.refills_pending
@@ -232,6 +249,23 @@ impl RoutineExecutor {
         for automation in pending {
             self.refill(&automation);
         }
+    }
+
+    /// Starts the run that takes the next item once `request`'s run took one, which happens when it
+    /// ends or its item waits. A run that took none starts another only for a slot freed while it
+    /// was choosing.
+    pub(super) fn refill_after(&self, request: &RunRequest) -> Result<(), String> {
+        if request.test {
+            return Ok(());
+        }
+        let automation = &request.automation;
+        let run = self.store.run(automation, &request.run_id)?;
+        let took_an_item = run.items.iter().any(|item| item.defined.is_some());
+        let missed_release = self.refills_pending.lock().unwrap().remove(automation);
+        if took_an_item || missed_release {
+            self.refill(automation);
+        }
+        Ok(())
     }
 
     /// Drives one item in its task. A resumed item brings the run's log and the task it had.
@@ -436,16 +470,22 @@ fn recorded_selection(run: &RunState) -> Option<Dispatch> {
     .filter(|dispatch| !dispatch.items.is_empty())
 }
 
+/// One read of a queue and the run it is for.
+pub(super) struct QueueRead<'a> {
+    pub definition: &'a AutomationDefinition,
+    pub source: &'a ItemSource,
+    pub request: &'a RunRequest,
+    /// The variables the run was claimed with.
+    pub variables: &'a Values,
+    pub timeout: Duration,
+    pub recorded_as: SelectionAttempt<'a>,
+}
+
 /// `selector.run` with the run's values, in the automation folder, with each repository's main
 /// checkout as `WTM_BASE_<REPO>`.
-fn script_selector(
-    definition: &AutomationDefinition,
-    run: &[String],
-    settings: &SelectorSettings,
-    request: &RunRequest,
-    changed: &Values,
-) -> Result<ScriptSelector, String> {
-    let variables = run_variables(definition, request, changed);
+fn script_selector(read: &QueueRead, run: &[String]) -> Result<ScriptSelector, String> {
+    let definition = read.definition;
+    let variables = run_variables(definition, read.request, read.variables);
     let mut argv = run
         .iter()
         .map(|template| render(template, &variables))
@@ -460,8 +500,8 @@ fn script_selector(
     Ok(ScriptSelector {
         argv,
         cwd: definition.folder.clone(),
-        env: selector_env(&definition.target, request),
-        timeout: Duration::from_secs(settings.timeout_secs),
+        env: selector_env(&definition.target, read.request),
+        timeout: read.timeout,
     })
 }
 

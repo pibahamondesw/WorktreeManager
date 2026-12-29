@@ -13,6 +13,7 @@ use wtm_base::agents::{
 
 mod call;
 mod defined_item;
+mod select;
 mod selector_agent;
 mod slack_trigger;
 mod step_outputs;
@@ -1663,7 +1664,7 @@ fn agent_and_command_steps_may_complete_the_item_on_noop() {
             ),
             "steps[0].on_noop"
         ),
-        "only agent and command steps can end noop"
+        "only agent, command and select steps can end noop"
     );
 }
 

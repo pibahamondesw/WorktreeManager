@@ -1568,6 +1568,7 @@ mod outages;
 mod outputs;
 mod publish_quit;
 mod resume;
+mod select;
 mod selector_agent;
 mod spending;
 mod takeover;

@@ -5,6 +5,7 @@ use jiff::SignedDuration;
 use serde_json::json;
 
 use super::*;
+use crate::selector::claim;
 
 /// An event that waited longer is too old to act on.
 const MAX_WAIT: SignedDuration = SignedDuration::from_hours(7 * 24);
@@ -120,7 +121,9 @@ pub(super) fn event_skip(
         let limits = pass_limits(definition, state, false);
         limits.exhausted() || !has_free_slot(store, &definition.name, limits.max_active)?
     } else {
-        pool_is_full(&automation, active)
+        let held_by_items = definition.select_step().is_some()
+            && !claim::has_free_slot(store, &definition.name, automation.active_pool)?;
+        held_by_items || pool_is_full(&automation, active)
     };
     Ok(full.then_some(SkipReason::Capped))
 }

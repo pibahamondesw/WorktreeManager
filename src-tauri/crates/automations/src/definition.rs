@@ -409,6 +409,16 @@ pub enum StepKind {
     Publish(Vec<Effect>),
     /// Runs another automation in the item's task and waits for its output.
     Call(CallStep),
+    /// Takes the item a routine's later steps work on from a queue.
+    Select(SelectStep),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectStep {
+    pub source: ItemSource,
+    /// Keys of the item's `data` whose values no two items in progress share.
+    pub exclusive_on: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]

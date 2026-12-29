@@ -18,7 +18,13 @@ const VARIABLES: &str = "variables";
 const STEPS: &str = "steps";
 const MAX_TEXT_CHARS: usize = 2_000;
 /// Fields of a step that are read as written, so a placeholder would reach the agent as text.
-const LITERAL_STEP_FIELDS: [&str; 4] = ["label", "agent.model", "agent.effort", "agent.skill"];
+const LITERAL_STEP_FIELDS: [&str; 5] = [
+    "label",
+    "agent.model",
+    "agent.effort",
+    "agent.skill",
+    "select.agent.prompt",
+];
 const STEP_PROMPT: &str = "agent.prompt";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

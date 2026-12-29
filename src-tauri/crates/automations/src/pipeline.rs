@@ -608,7 +608,11 @@ fn reject_transition(step: &Step) -> &Transition {
     let on_reject = match &step.kind {
         StepKind::Agent(agent) => agent.on_reject.as_ref(),
         StepKind::Approval(approval) => approval.on_reject.as_ref(),
-        StepKind::Command(_) | StepKind::Wait(_) | StepKind::Publish(_) | StepKind::Call(_) => None,
+        StepKind::Command(_)
+        | StepKind::Wait(_)
+        | StepKind::Publish(_)
+        | StepKind::Call(_)
+        | StepKind::Select(_) => None,
     };
     on_reject.unwrap_or(&step.on_fail)
 }

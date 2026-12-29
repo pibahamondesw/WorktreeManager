@@ -610,6 +610,9 @@ pub struct ItemState {
     /// The item a step of a routine defined, which its later steps work on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub defined: Option<DefinedItem>,
+    /// The step that defined it.
+    #[serde(skip)]
+    pub defined_by: Option<String>,
     #[serde(skip)]
     pub handed_back: bool,
 }
@@ -870,9 +873,15 @@ impl RunState {
                 title,
                 data,
             } => self.create_item(item, version, title, data),
-            RunEvent::ItemDefined { item, defined, .. } => {
+            RunEvent::ItemDefined {
+                item,
+                step,
+                defined,
+                ..
+            } => {
                 if let Some(item) = self.open_item(&item) {
                     item.defined = Some(defined);
+                    item.defined_by = Some(step);
                 }
             }
             RunEvent::ItemStatus {
@@ -907,6 +916,9 @@ impl RunState {
                 head,
             } => {
                 let mut held_ms = 0;
+                if outcome == Some(StepOutcome::Noop) {
+                    self.forget_defined(&item, &step);
+                }
                 if let Some(attempt) = self
                     .open_item(&item)
                     .and_then(|item| item.open_attempt(step, attempt))
@@ -1165,6 +1177,16 @@ impl RunState {
         true
     }
 
+    /// A retried step that chooses the item again and finds none leaves the run without the item
+    /// it had.
+    fn forget_defined(&mut self, item: &str, step: &str) {
+        let item = self.open_item(item);
+        if let Some(item) = item.filter(|item| item.defined_by.as_deref() == Some(step)) {
+            item.defined = None;
+            item.defined_by = None;
+        }
+    }
+
     fn create_item(
         &mut self,
         id: String,
@@ -1189,6 +1211,7 @@ impl RunState {
             task_id: None,
             cost_resets: 0,
             defined: None,
+            defined_by: None,
             handed_back: false,
         });
     }

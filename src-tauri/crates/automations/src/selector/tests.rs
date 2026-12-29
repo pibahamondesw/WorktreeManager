@@ -12,6 +12,8 @@ use crate::store::events::RunTrigger;
 use crate::store::{AutomationState, Claim};
 use wtm_base::github::GithubError;
 
+mod claims;
+
 const NAME: &str = "campaign";
 
 struct Scratch(PathBuf);

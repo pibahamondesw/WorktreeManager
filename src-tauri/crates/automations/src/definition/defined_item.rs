@@ -8,6 +8,7 @@ use super::fields::{index, join, mentions_item, Report};
 use super::{Effect, IssueKind, ResultSchema, Step, StepKind};
 
 const DEFINES_ITEM: &str = "defines_item";
+const SELECT: &str = "select";
 
 pub(super) fn check_defined_item(
     report: &mut Report,
@@ -22,7 +23,7 @@ pub(super) fn check_defined_item(
     let Some((position, step)) = defining.next() else {
         return;
     };
-    let field = join(&index("steps", position), DEFINES_ITEM);
+    let field = join(&index("steps", position), defining_field(&step.kind));
     if campaign {
         report.error(
             IssueKind::Invalid,
@@ -30,10 +31,10 @@ pub(super) fn check_defined_item(
             "only routines define their item; a campaign's selector gives each item",
         );
     }
-    for (other, _) in defining {
+    for (other, defining) in defining {
         report.error(
             IssueKind::Invalid,
-            &join(&index("steps", other), DEFINES_ITEM),
+            &join(&index("steps", other), defining_field(&defining.kind)),
             format!(
                 "only one step may define the item, and step {} does",
                 step.id
@@ -72,9 +73,16 @@ pub(super) fn check_defined_item(
     }
 }
 
+fn defining_field(kind: &StepKind) -> &'static str {
+    match kind {
+        StepKind::Select(_) => SELECT,
+        _ => DEFINES_ITEM,
+    }
+}
+
 fn has_result(kind: &StepKind) -> bool {
     match kind {
-        StepKind::Command(_) => true,
+        StepKind::Command(_) | StepKind::Select(_) => true,
         StepKind::Agent(agent) => matches!(agent.result, Some(ResultSchema::Custom(_))),
         _ => false,
     }
