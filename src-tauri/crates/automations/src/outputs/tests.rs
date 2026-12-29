@@ -44,10 +44,14 @@ fn placeholders_skip_literal_braces_other_variables_and_stop_at_an_unbalanced_br
 }
 
 fn finished(step: &str, outcome: StepOutcome) -> LoggedEvent {
+    finished_attempt(step, 1, outcome)
+}
+
+fn finished_attempt(step: &str, attempt: u32, outcome: StepOutcome) -> LoggedEvent {
     logged(RunEvent::StepStatus {
         item: "unit".into(),
         step: step.into(),
-        attempt: 1,
+        attempt,
         status: StepStatus::Succeeded,
         process_end: None,
         exit_code: None,
@@ -161,4 +165,18 @@ fn outputs_render_strings_as_written_and_anything_else_as_json() {
             ("steps.triage.result.summary".into(), "Fix it".into()),
         ]
     );
+}
+
+#[test]
+fn an_attempt_does_not_take_the_effects_of_an_abandoned_one_as_its_result() {
+    let history = [
+        effect("git.push", None),
+        finished("check", StepOutcome::Success),
+        effect("git.push", None),
+        finished_attempt("open", 2, StepOutcome::Success),
+    ];
+
+    let outputs = StepOutputs::from_log(&history, "unit");
+
+    assert_eq!(outputs, StepOutputs::default());
 }
