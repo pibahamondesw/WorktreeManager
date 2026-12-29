@@ -190,6 +190,8 @@ pub struct Scheduler<C: Clock> {
     store: RunStore,
     clock: C,
     executor: Arc<dyn Executor>,
+    /// When this process began; the runs started or reopened since are its own.
+    boot_ms: u64,
     /// `(automation, run id)` of runs already seen terminal, so ticks stop rereading them.
     settled: HashSet<(String, String)>,
 }
@@ -198,6 +200,7 @@ impl<C: Clock> Scheduler<C> {
     pub fn new(store: RunStore, clock: C, executor: Arc<dyn Executor>) -> Self {
         Self {
             store,
+            boot_ms: clock.now().as_millisecond() as u64,
             clock,
             executor,
             settled: HashSet::new(),
@@ -361,9 +364,8 @@ impl<C: Clock> Scheduler<C> {
     /// ends those it left active otherwise: after a crash, past `MAX_RESUMES` quits or on a
     /// definition other than the one the run pinned, which waiting items adopt or fail on.
     pub fn recover_interrupted(&mut self, automations: &[Automation]) {
-        let boot_ms = self.clock.now().as_millisecond() as u64;
         for automation in automations {
-            if let Err(error) = self.recover(automation, boot_ms) {
+            if let Err(error) = self.recover(automation) {
                 log::warn!(
                     "Automation {} kept its interrupted runs: {error}",
                     automation.name
@@ -372,12 +374,14 @@ impl<C: Clock> Scheduler<C> {
         }
     }
 
-    fn recover(&self, automation: &Automation, boot_ms: u64) -> Result<(), String> {
+    fn recover(&self, automation: &Automation) -> Result<(), String> {
         let name = &automation.name;
         let mut recoveries = Vec::new();
         for id in self.store.run_ids(name)? {
             let run = self.store.run(name, &id)?;
-            let before_boot = run.claimed_at_ms.is_some_and(|claimed| claimed < boot_ms);
+            let before_boot = run
+                .started_at_ms()
+                .is_some_and(|started| started < self.boot_ms);
             let left_items = run.status == RunStatus::Completed
                 && (open_items(&run).next().is_some() || waiting_items(&run).next().is_some());
             if before_boot && (is_active(run.status) || left_items) {
