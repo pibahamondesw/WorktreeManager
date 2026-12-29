@@ -697,7 +697,9 @@ function App() {
         <div className="shrink-0 bg-bg-secondary">
           {persistError && (
             <div className="px-4 py-2 bg-danger/10 border-b border-danger/20 flex items-center justify-between">
-              <span className="text-xs text-danger">{persistError}</span>
+              <span className="min-w-0 max-h-32 overflow-y-auto text-xs text-danger select-text cursor-text whitespace-pre-wrap wrap-break-word">
+                {persistError}
+              </span>
               <button
                 onClick={dismissPersistError}
                 className="text-xs text-danger/70 hover:text-danger transition-colors cursor-pointer ml-4 flex-shrink-0"

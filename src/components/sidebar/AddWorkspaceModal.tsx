@@ -129,7 +129,11 @@ export function AddWorkspaceModal({
           onValidate={() => void linear.runValidation(linear.linearKey)}
         />
 
-        {error && <p className="text-sm text-danger select-text">{error}</p>}
+        {error && (
+          <p className="text-sm text-danger select-text whitespace-pre-wrap wrap-break-word">
+            {error}
+          </p>
+        )}
 
         <div className="flex justify-end gap-3 pt-2">
           <Button variant="ghost" onClick={onClose}>

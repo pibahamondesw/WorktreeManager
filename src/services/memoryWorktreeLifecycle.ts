@@ -98,7 +98,9 @@ export class MemoryWorktreeLifecycle implements WorktreeLifecycle {
     if (members.some((member) => ownedPaths.includes(member.path))) return "owned";
     return this.enter("validateWorktrees", "").then(
       () => "valid",
-      () => "invalid"
+      (error: Error) => ({
+        invalid: members.map(({ path }) => ({ path, reason: error.message })),
+      })
     );
   }
 

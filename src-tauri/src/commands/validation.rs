@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub use wtm_base::validation::{is_valid_branch_name, resolve_file};
 
 use super::git::{git_command, git_worktree_list};
+use super::redact::redact;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,31 +62,52 @@ pub async fn validate_workspace_repos(repos: Vec<Repository>) -> Result<(), Stri
         .map_err(|_| "Validation failed")?
 }
 
+/// Every repository is checked, so the error has the reason of each one that failed.
 fn validate_repos(repos: &[Repository]) -> Result<(), String> {
     if repos.is_empty() {
         return Err("No repositories".into());
     }
     let mut roots = Vec::new();
-    let mut bases: Vec<PathBuf> = Vec::new();
-    for repo in repos {
-        if repo.name.trim().is_empty() {
-            return Err("Repository name is required".into());
-        }
-        let root = repository_root(&repo.local_path)?;
-        let base = resolved_path(Path::new(&repo.worktree_base_path))?;
-        if roots.contains(&root)
-            || bases
-                .iter()
-                .any(|other| base.starts_with(other) || other.starts_with(&base))
-        {
-            return Err("Duplicate repositories or overlapping worktree directories".into());
-        }
-        if base == root {
-            return Err("Worktree directory cannot be the repository root".into());
-        }
-        roots.push(root);
-        bases.push(base);
+    let mut bases = Vec::new();
+    let failures: Vec<_> = repos
+        .iter()
+        .filter_map(|repo| {
+            let reason = validate_repo(repo, &mut roots, &mut bases).err()?;
+            Some(format!(
+                "Failed: {} · {}\n{reason}",
+                repo.name, repo.local_path
+            ))
+        })
+        .collect();
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
     }
+}
+
+fn validate_repo(
+    repo: &Repository,
+    roots: &mut Vec<PathBuf>,
+    bases: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    if repo.name.trim().is_empty() {
+        return Err("Repository name is required".into());
+    }
+    let root = repository_root(&repo.local_path)?;
+    let base = resolved_path(Path::new(&repo.worktree_base_path))?;
+    if roots.contains(&root)
+        || bases
+            .iter()
+            .any(|other| base.starts_with(other) || other.starts_with(&base))
+    {
+        return Err("Duplicate repositories or overlapping worktree directories".into());
+    }
+    if base == root {
+        return Err("Worktree directory cannot be the repository root".into());
+    }
+    roots.push(root);
+    bases.push(base);
     Ok(())
 }
 
@@ -93,7 +115,22 @@ fn validate_repos(repos: &[Repository]) -> Result<(), String> {
 #[serde(rename_all = "snake_case")]
 pub enum WorktreeValidationError {
     Owned,
-    Invalid,
+    Invalid(Vec<WorktreeFailure>),
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct WorktreeFailure {
+    path: String,
+    reason: String,
+}
+
+impl WorktreeFailure {
+    fn new(member: &Member, reason: &str) -> Self {
+        Self {
+            path: member.path.clone(),
+            reason: redact(reason),
+        }
+    }
 }
 
 #[tauri::command]
@@ -104,10 +141,12 @@ pub async fn validate_task_worktrees(
 ) -> Result<(), WorktreeValidationError> {
     tauri::async_runtime::spawn_blocking(move || {
         validate_ownership(&members, &owned_paths)?;
-        validate_members(&members, &base_paths).map_err(|_| WorktreeValidationError::Invalid)
+        validate_members(&members, &base_paths)
+            .inspect_err(|failures| log::warn!("Could not create worktrees: {failures:?}"))
+            .map_err(WorktreeValidationError::Invalid)
     })
     .await
-    .map_err(|_| WorktreeValidationError::Invalid)?
+    .map_err(|_| WorktreeValidationError::Invalid(Vec::new()))?
 }
 
 fn validate_ownership(
@@ -119,8 +158,9 @@ fn validate_ownership(
         .filter_map(|path| resolved_path(Path::new(path)).ok())
         .collect();
     for member in members {
-        let path =
-            resolved_path(Path::new(&member.path)).map_err(|_| WorktreeValidationError::Invalid)?;
+        let path = resolved_path(Path::new(&member.path)).map_err(|reason| {
+            WorktreeValidationError::Invalid(vec![WorktreeFailure::new(member, &reason)])
+        })?;
         if owned.contains(&path) {
             return Err(WorktreeValidationError::Owned);
         }
@@ -128,43 +168,65 @@ fn validate_ownership(
     Ok(())
 }
 
-fn validate_members(members: &[Member], base_paths: &[String]) -> Result<(), String> {
+fn validate_members(members: &[Member], base_paths: &[String]) -> Result<(), Vec<WorktreeFailure>> {
     if members.is_empty() || members.len() != base_paths.len() {
-        return Err("Invalid members".into());
+        return Err(Vec::new());
     }
     let mut destinations = Vec::new();
-    for (member, base) in members.iter().zip(base_paths) {
-        if !is_valid_branch_name(&member.branch_name)? {
-            return Err("Invalid branch".into());
-        }
-        let root = repository_root(&member.local_path)?;
-        let destination = resolved_path(Path::new(&member.path))?;
-        let base = resolved_path(Path::new(base))?;
-        if destination == root
-            || destination == base
-            || !destination.starts_with(&base)
-            || destinations.contains(&destination)
-        {
-            return Err("Invalid destination".into());
-        }
-        let worktrees = git_worktree_list(member.local_path.clone())?;
-        if Path::new(&member.path).exists()
-            && !worktrees.iter().any(|tree| {
-                resolved_path(Path::new(&tree.path)).ok().as_ref() == Some(&destination)
-                    && tree.branch == member.branch_name
-                    && !tree.bare
-            })
-        {
-            return Err("Destination already exists and does not match this worktree".into());
-        }
-        if worktrees.iter().any(|tree| {
-            tree.branch == member.branch_name
-                && resolved_path(Path::new(&tree.path)).ok().as_ref() != Some(&destination)
-        }) {
-            return Err("Branch is already checked out elsewhere".into());
-        }
-        destinations.push(destination);
+    let failures: Vec<_> = members
+        .iter()
+        .zip(base_paths)
+        .filter_map(|(member, base)| {
+            let reason = validate_member(member, base, &mut destinations).err()?;
+            Some(WorktreeFailure::new(member, &reason))
+        })
+        .collect();
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures)
     }
+}
+
+fn validate_member(
+    member: &Member,
+    base: &str,
+    destinations: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    let branch = &member.branch_name;
+    if !is_valid_branch_name(branch)? {
+        return Err(format!("{branch} is not a valid branch name"));
+    }
+    let root = repository_root(&member.local_path)?;
+    let destination = resolved_path(Path::new(&member.path))?;
+    let base = resolved_path(Path::new(base))?;
+    if destination == root
+        || destination == base
+        || !destination.starts_with(&base)
+        || destinations.contains(&destination)
+    {
+        return Err("Invalid destination".into());
+    }
+    let worktrees = git_worktree_list(member.local_path.clone())?;
+    if Path::new(&member.path).exists()
+        && !worktrees.iter().any(|tree| {
+            resolved_path(Path::new(&tree.path)).ok().as_ref() == Some(&destination)
+                && tree.branch == *branch
+                && !tree.bare
+        })
+    {
+        return Err("Destination already exists and does not match this worktree".into());
+    }
+    if let Some(tree) = worktrees.iter().find(|tree| {
+        tree.branch == *branch
+            && resolved_path(Path::new(&tree.path)).ok().as_ref() != Some(&destination)
+    }) {
+        return Err(format!(
+            "Branch {branch} is already checked out at {}",
+            tree.path
+        ));
+    }
+    destinations.push(destination);
     Ok(())
 }
 
@@ -236,6 +298,28 @@ mod tests {
         let mut invalid = repo.repository();
         invalid.worktree_base_path = "relative/path".into();
         assert!(validate_repos(&[invalid]).is_err());
+        let mut missing = repo.repository();
+        missing.name = "gone".into();
+        missing.local_path = "/nonexistent/gone".into();
+        assert_eq!(
+            validate_repos(&[repo.repository(), missing]),
+            Err("Failed: gone · /nonexistent/gone\nNot a Git repository".into())
+        );
+    }
+
+    #[test]
+    fn repositories_need_a_name_and_a_worktree_directory_outside_the_root() {
+        let repo = Repo::new();
+        let mut unnamed = repo.repository();
+        unnamed.name = " ".into();
+        let mut inside = repo.repository();
+        inside.worktree_base_path = inside.local_path.clone();
+        let error = validate_repos(&[unnamed, inside]).unwrap_err();
+        assert!(error.contains("Repository name is required"), "{error}");
+        assert!(
+            error.contains("Worktree directory cannot be the repository root"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -294,34 +378,66 @@ mod tests {
     fn command_validates_destinations_and_reports_invalid_paths_and_branches() {
         let repo = Repo::new();
         let base = repo.repository().worktree_base_path;
-        for (path, branch, expected) in [
-            (format!("{base}/feature"), "feature", Ok(())),
+        for (path, branch, reason) in [
+            (format!("{base}/feature"), "feature", None),
             (
                 format!("{base}/feature"),
                 "--invalid",
-                Err(WorktreeValidationError::Invalid),
+                Some("--invalid is not a valid branch name"),
             ),
             (
                 "relative/path".into(),
                 "feature",
-                Err(WorktreeValidationError::Invalid),
+                Some("Expected an absolute path without traversal"),
             ),
         ] {
             let result = tauri::async_runtime::block_on(validate_task_worktrees(
                 vec![Member {
                     local_path: repo.repository().local_path,
-                    path,
+                    path: path.clone(),
                     branch_name: branch.into(),
                 }],
                 vec![base.clone()],
                 vec![],
             ));
-            assert_eq!(result, expected);
+            let expected = reason.map(
+                |reason| serde_json::json!({ "invalid": [{ "path": path, "reason": reason }] }),
+            );
+            let error = result
+                .err()
+                .map(|error| serde_json::to_value(error).unwrap());
+            assert_eq!(error, expected);
         }
-        assert_eq!(
-            serde_json::to_value(WorktreeValidationError::Invalid).unwrap(),
-            "invalid"
+    }
+
+    #[test]
+    fn every_invalid_member_reports_its_own_reason() {
+        let repo = Repo::new();
+        let other = Repo::new();
+        let taken = repo.0.join("taken").to_string_lossy().into_owned();
+        repo.git(&["worktree", "add", "-b", "feature", &taken]);
+        let occupied = other.0.join("worktrees/feature");
+        std::fs::create_dir_all(&occupied).unwrap();
+        let bases = [&repo, &other].map(|repo| repo.repository().worktree_base_path);
+        let members = [&repo, &other].map(|repo| Member {
+            local_path: repo.repository().local_path,
+            path: format!("{}/feature", repo.repository().worktree_base_path),
+            branch_name: "feature".into(),
+        });
+        let failures = validate_members(&members, &bases).unwrap_err();
+        let reasons: Vec<_> = failures
+            .iter()
+            .map(|failure| failure.reason.as_str())
+            .collect();
+        assert!(
+            reasons[0].starts_with("Branch feature is already checked out at "),
+            "{reasons:?}"
         );
+        assert_eq!(
+            reasons[1..],
+            ["Destination already exists and does not match this worktree"]
+        );
+        assert_eq!(validate_members(&[], &[]), Err(Vec::new()));
     }
 
     #[test]

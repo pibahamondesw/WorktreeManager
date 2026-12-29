@@ -160,18 +160,8 @@ export function NewWorktreeModal({
       if (!ready) {
         let message = e instanceof Error ? e.message : String(e);
         const details = operationErrorDetails(e, "create_failed");
-        if (details) {
-          message +=
-            "\n" +
-            [
-              ...details.completedMembers.map(
-                (member) => `Created: ${member.repoName} · ${member.path}`
-              ),
-              ...details.failedMembers.map(
-                (member) => `Failed: ${member.repoName} · ${member.path}`
-              ),
-            ].join("\n");
-        }
+        for (const member of details?.completedMembers ?? [])
+          message += `\nCreated: ${member.repoName} · ${member.path}`;
         setError(message);
       }
     } finally {

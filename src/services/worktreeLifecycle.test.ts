@@ -28,13 +28,16 @@ describe("tauriWorktreeLifecycle", () => {
   it.each([
     [undefined, "valid"],
     ["owned", "owned"],
-    ["invalid", "invalid"],
-    [new Error("ipc"), "invalid"],
+    [
+      { invalid: [{ path: "/wt/api/feature", reason: "Branch in use" }] },
+      { invalid: [{ path: "/wt/api/feature", reason: "Branch in use" }] },
+    ],
+    [new Error("ipc"), { invalid: [] }],
   ])("maps worktree validation %s to %s", async (error, expected) => {
     if (error) vi.mocked(invoke).mockRejectedValueOnce(error);
-    await expect(tauriWorktreeLifecycle.validateWorktrees([member], ["/wt/api"], [])).resolves.toBe(
-      expected
-    );
+    await expect(
+      tauriWorktreeLifecycle.validateWorktrees([member], ["/wt/api"], [])
+    ).resolves.toEqual(expected);
   });
 
   it("reports every cleanup as failed when the command fails and still closes terminals", async () => {
