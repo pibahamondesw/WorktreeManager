@@ -785,6 +785,8 @@ It cannot hold back what it cannot see: models without a known price count as fr
 | `deny`  | list of verbs      | `[]`                   | Wins over `allow`.                                                                                                  |
 | `caps`  | map verb → integer | `20` per verb per item | Effects executed or staged count; a reconciled one does not. Effects over the cap block the item with `cap:<verb>`. |
 
+`caps` hold for the item's whole life: the count comes from the run log, so waits, retries and restarts do not reset it. At its cap, an effect that finds what it asks for already done, such as an open PR, still goes through; `linear.*` and `wtm.task_log` cannot tell before writing, so they block the item. A blocked item goes on once the cap is raised and it is retried with the current definition.
+
 Verbs: `commit`, `push`, `force_push` (lets `git.push` replace a rebased branch with `force_with_lease`), `pr_create`, `pr_update`, `pr_comment`, `pr_reply` (reply to and resolve review threads), `pr_ready`, `linear_write`, `task_create`, `task_delete`, `task_log`, `chat_open` (`wtm.chat_open`). `merge` and `no_verify` are never allowed in v1; listing them in `allow` is a validation error.
 
 The same verbs govern the engine and the agents: `publish` effects check them, and adapters translate them into the unattended permission rules of every agent step (for example `commit` allows `git commit` in the item worktree; anything not allowed is denied and surfaces in the Inbox). Authorization lives only in the definition and in grants the user records in the app; no payload, agent output or forwarded message can widen it.

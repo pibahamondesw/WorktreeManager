@@ -30,7 +30,7 @@ use super::{
     ItemSource, LeaseHold, LinearOverrides, LinearTracker, OnNoop, Pools, PullRequestEffect,
     RepoRef, ReportPolicy, ResultSchema, Schedule, SelectorSettings, Step, StepKind, StepTask,
     StopAfter, Target, TargetRepo, TaskCreateEffect, TaskMode, Tracker, Transition, Trigger,
-    ValuedPool, Verb, WaitStep, WorkspaceRef, APP_EVENT_KINDS,
+    ValuedPool, Verb, WaitStep, WorkspaceRef, APP_EVENT_KINDS, EFFECT_VERBS,
 };
 use crate::instants::iana_zone;
 use crate::watchers::{COMMAND, PR_CHECKS, PR_INTEGRATED};
@@ -58,19 +58,6 @@ const SELECTOR_AGENT_TIMEOUT_SECS: u64 = 15 * 60;
 /// The scheduler's tick re-checks waits once a minute.
 const MIN_WATCH_INTERVAL_SECS: u64 = 60;
 const MAX_SCRIPT_WATCH_INTERVAL_SECS: u64 = 5 * 60;
-const EFFECTS: [&str; 11] = [
-    "git.push",
-    "github.pr_create",
-    "github.pr_update",
-    "github.pr_comment",
-    "github.pr_ready",
-    "linear.upsert",
-    "linear.state",
-    "wtm.task_create",
-    "wtm.task_log",
-    "wtm.task_delete_clean",
-    "wtm.chat_open",
-];
 /// Effects that work on the tracker alone, so a step without a task may run them.
 const LINEAR_EFFECTS: &str = "linear.";
 /// The effect that gives an item without a task its task.
@@ -2111,11 +2098,14 @@ fn effect(report: &mut Report, scope: &Scope, value: &Value, field: &str) -> Opt
             return None;
         }
     };
-    if !EFFECTS.contains(&name) {
+    if Verb::of_effect(name).is_none() {
         report.error(
             IssueKind::Invalid,
             field,
-            format!("unknown effect {name}; use one of {}", EFFECTS.join(", ")),
+            format!(
+                "unknown effect {name}; use one of {}",
+                EFFECT_VERBS.map(|(name, _)| name).join(", ")
+            ),
         );
         return None;
     }

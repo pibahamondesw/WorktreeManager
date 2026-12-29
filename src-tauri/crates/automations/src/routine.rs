@@ -47,8 +47,8 @@ use super::pipeline::{
     drive, Execution, ItemMachine, Pipeline, RunLog, StepExecutor, StepReport, StepRequest,
 };
 use super::publish::{
-    done_before_waiting, opened_chats, published_values, pushed_commits, upserted_marker, Forge,
-    PublishScope, Publisher,
+    done_before_waiting, effect_counts, opened_chats, published_values, pushed_commits,
+    upserted_marker, Forge, PublishScope, Publisher,
 };
 use super::scheduler::{is_active, record_failure, Executor, RunRequest};
 use super::selector::github::GithubPullRequests;
@@ -641,6 +641,7 @@ impl RoutineExecutor {
             context.define_item(defined)?;
         }
         context.edit_item_data(&edited)?;
+        let recorded = || history.iter().map(|logged| &logged.event);
         let mut steps = ItemSteps {
             definition,
             request,
@@ -656,9 +657,9 @@ impl RoutineExecutor {
             deadline,
             grants: granted(&definition.authorization),
             commands: CommandExecutor::new(definition.folder.clone(), run_dir.clone(), context),
-            publisher: Publisher::new(self.forge.clone(), self.bridge.clone()).with_marker(
-                upserted_marker(history.iter().map(|logged| &logged.event), &item.id),
-            ),
+            publisher: Publisher::new(self.forge.clone(), self.bridge.clone())
+                .with_marker(upserted_marker(recorded(), &item.id))
+                .with_counts(effect_counts(recorded(), &item.id)),
             bases: bases(&definition.target),
             run_dir,
             shared_session: None,

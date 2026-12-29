@@ -1210,3 +1210,37 @@ fn a_restarted_item_back_at_publish_renders_its_tracker_issue() {
 
     publishes_again_with_its_tracker_issue(&harness, &run.id);
 }
+
+const LOGGED_TWICE: &str = "authorization: { allow: [task_log], caps: { task_log: 1 } }
+steps:
+  - id: announce
+    publish: [{ wtm.task_log: { entry: Waiting } }]
+  - id: go
+    wait: { signal: go }
+  - id: ship
+    on_fail: block
+    publish: [{ wtm.task_log: { entry: Shipped } }]
+";
+
+#[test]
+fn a_cap_counts_what_the_item_published_before_a_wait_a_restart_and_a_retry() {
+    let harness = Harness::routine(LOGGED_TWICE, FakeSessions::default());
+    let run = harness.run();
+    assert_eq!(run.items[0].status, ItemStatus::Waiting);
+    let restarted = harness.rearmed(&run.id);
+    harness.signal(&run.id, "go", None, json!({})).unwrap();
+
+    restarted.wake_ready();
+    settles(&harness, &run.id, RunStatus::Completed);
+
+    let capped = harness.state(&run.id);
+    assert_eq!(capped.outcome, Some(RunOutcome::NeedsAttention));
+    let ship = capped.items[0].steps.last().unwrap();
+    assert_eq!(ship.cause.as_deref(), Some("cap:task_log"));
+    assert_eq!(ship.effects[0].status, EffectStatus::Capped);
+
+    harness.redefine(&LOGGED_TWICE.replace("task_log: 1", "task_log: 2"));
+    harness.retry(&run.id, RetryDefinition::Current).unwrap();
+    let retried = harness.settled(&run.id);
+    assert_eq!(retried.outcome, Some(RunOutcome::Reported));
+}

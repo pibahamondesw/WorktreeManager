@@ -21,7 +21,7 @@ pub(super) fn only_item(run_id: &str) -> ItemRef<'_> {
 }
 
 impl Harness {
-    fn redefine(&self, frontmatter: &str) {
+    pub(super) fn redefine(&self, frontmatter: &str) {
         self.scratch.define(&format!("{TARGET}{frontmatter}"));
     }
 

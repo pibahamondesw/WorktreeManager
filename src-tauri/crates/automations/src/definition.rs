@@ -531,6 +531,21 @@ pub enum Effect {
     ChatOpen(ChatOpenEffect),
 }
 
+/// Every `publish` effect and the verb its cap counts.
+pub const EFFECT_VERBS: [(&str, Verb); 11] = [
+    ("git.push", Verb::Push),
+    ("github.pr_create", Verb::PrCreate),
+    ("github.pr_update", Verb::PrUpdate),
+    ("github.pr_comment", Verb::PrComment),
+    ("github.pr_ready", Verb::PrReady),
+    ("linear.upsert", Verb::LinearWrite),
+    ("linear.state", Verb::LinearWrite),
+    ("wtm.task_create", Verb::TaskCreate),
+    ("wtm.task_log", Verb::TaskLog),
+    ("wtm.task_delete_clean", Verb::TaskDelete),
+    ("wtm.chat_open", Verb::ChatOpen),
+];
+
 impl Effect {
     pub fn name(&self) -> &'static str {
         match self {
@@ -755,6 +770,14 @@ impl Verb {
             | Self::TaskLog
             | Self::ChatOpen => None,
         }
+    }
+
+    /// The verb of the effect the run log and definitions call `name`.
+    pub fn of_effect(name: &str) -> Option<Self> {
+        EFFECT_VERBS
+            .iter()
+            .find(|(effect, _)| *effect == name)
+            .map(|(_, verb)| *verb)
     }
 
     /// The name definitions use.
