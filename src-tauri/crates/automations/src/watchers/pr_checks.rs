@@ -39,9 +39,10 @@ fn fields() -> String {
 }
 
 fn checks_page(after: Option<&str>) -> String {
-    let check = "__typename
+    let check = "nodes { __typename
         ... on CheckRun { name status conclusion detailsUrl checkSuite { app { databaseId } } }
-        ... on StatusContext { context state targetUrl }";
+        ... on StatusContext { context state targetUrl } }
+        checkRunCountsByState { state count } statusContextCountsByState { state count }";
     let contexts = page("contexts", after, check);
     format!(
         "commits(last: 1) {{ nodes {{ commit {{ committedDate statusCheckRollup {{ {contexts} }} }} }} }}"
@@ -49,16 +50,17 @@ fn checks_page(after: Option<&str>) -> String {
 }
 
 fn threads_page(after: Option<&str>) -> String {
-    let thread = "isResolved path line comments(first: 1) { nodes { author { login } body url } }";
+    let thread =
+        "nodes { isResolved path line comments(first: 1) { nodes { author { login } body url } } }";
     page("reviewThreads", after, thread)
 }
 
-fn page(list: &str, after: Option<&str>, node: &str) -> String {
+fn page(list: &str, after: Option<&str>, fields: &str) -> String {
     let after = after.map_or(String::new(), |cursor| {
         format!(", after: {}", json!(cursor))
     });
     format!(
-        "{list}(first: 100{after}) {{ nodes {{ {node} }} totalCount pageInfo {{ hasNextPage endCursor }} }}"
+        "{list}(first: 100{after}) {{ {fields} totalCount pageInfo {{ hasNextPage endCursor }} }}"
     )
 }
 
@@ -230,6 +232,31 @@ struct Page<T> {
     nodes: Vec<T>,
     total_count: u64,
     page_info: PageInfo,
+    check_run_counts_by_state: Option<Vec<StateCount>>,
+    status_context_counts_by_state: Option<Vec<StateCount>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StateCount {
+    state: String,
+    count: usize,
+}
+
+impl Page<Context> {
+    /// Whether the checks read are as many in each state as GitHub counted with the last page.
+    fn matches_counts(&self) -> bool {
+        let mut read: HashMap<&str, usize> = HashMap::new();
+        for check in &self.nodes {
+            *read.entry(check.check().conclusion).or_default() += 1;
+        }
+        let runs = self.check_run_counts_by_state.iter().flatten();
+        let mut counted: HashMap<&str, usize> = HashMap::new();
+        for counts in runs.chain(self.status_context_counts_by_state.iter().flatten()) {
+            *counted.entry(&counts.state).or_default() += counts.count;
+        }
+        counted.retain(|_, count| *count > 0);
+        read == counted
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -248,6 +275,24 @@ struct OpenHead<'a> {
 }
 
 impl OpenHead<'_> {
+    fn changed(&self) -> String {
+        format!("{} changed while it was read", self.pr)
+    }
+
+    /// GitHub reorders the checks as they finish, so one may move past the page being read and
+    /// leave another unread in a list of the same size: the count of each state tells.
+    fn complete_checks(&self, checks: &mut Page<Context>) -> Result<(), String> {
+        if !checks.page_info.has_next_page {
+            return Ok(());
+        }
+        self.complete(checks, CHECKS, checks_page)?;
+        if checks.matches_counts() {
+            Ok(())
+        } else {
+            Err(self.changed())
+        }
+    }
+
     /// Adds to `list`, found at `path` of the PR's node, the pages after the ones it has. GitHub's
     /// cursors are offsets, so a list that changed size meanwhile may have skipped a node: that, or
     /// a HEAD that moved, fails the read.
@@ -267,10 +312,11 @@ impl OpenHead<'_> {
                 .map_err(|error| error.to_string())?;
             let next: Page<T> = deserialize(node.pointer(path).unwrap_or(&Value::Null))?;
             if node["headRefOid"] != self.oid || next.total_count != list.total_count {
-                return Err(format!("{} changed while it was read", self.pr));
+                return Err(self.changed());
             }
-            list.nodes.extend(next.nodes);
-            list.page_info = next.page_info;
+            let mut nodes = std::mem::take(&mut list.nodes);
+            nodes.extend(next.nodes);
+            *list = Page { nodes, ..next };
         }
         Ok(())
     }
@@ -462,7 +508,7 @@ impl PullRequest {
         };
         let commit = self.commits.nodes.last_mut().map(|node| &mut node.commit);
         if let Some(rollup) = commit.and_then(|commit| commit.status_check_rollup.as_mut()) {
-            head.complete(&mut rollup.contexts, CHECKS, checks_page)?;
+            head.complete_checks(&mut rollup.contexts)?;
         }
         head.complete(&mut self.review_threads, THREADS, threads_page)
     }
