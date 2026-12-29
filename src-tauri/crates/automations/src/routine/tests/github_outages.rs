@@ -12,6 +12,12 @@ steps:
       - github.pr_create: { title: Lint }
       - wtm.task_log: { entry: Shipped }
 ";
+const OPEN_PR: &str = "authorization: { allow: [pr_create] }
+steps:
+  - id: ship
+    publish:
+      - github.pr_create: { title: Lint }
+";
 const SIGNED_OUT: &str = "gh: Bad credentials (HTTP 401)";
 
 /// A routine whose `gh` fails with what the file `gh-error` says, while there is one.
@@ -36,24 +42,31 @@ impl Shipping {
     }
 
     fn executor(harness: &Harness) -> RoutineExecutor {
+        executor_with_gh(
+            &harness.scratch,
+            harness.tasks.clone(),
+            harness.sessions.clone(),
+            &Self::gh(harness).to_string_lossy(),
+        )
+    }
+
+    /// The `gh` stops answering once it has opened the PR, when a file `gh-hang` says so.
+    fn gh(harness: &Harness) -> PathBuf {
         let dir = harness.scratch.0.display();
         let gh = harness.scratch.0.join("gh");
         let script = format!(
             r#"#!/bin/sh
 if [ -f '{dir}/gh-error' ]; then cat '{dir}/gh-error' >&2; exit 1; fi
 case "$2" in
-  create) echo created >> '{dir}/created' ;;
+  create)
+    echo created >> '{dir}/created'
+    if [ -f '{dir}/gh-hang' ]; then mv '{dir}/gh-hang' '{dir}/gh-error'; sleep 60; fi ;;
   list) if [ -f '{dir}/created' ]; then echo '[{{"number":7,"url":"https://github.com/acme/api/pull/7","title":"Lint","body":"","isDraft":true}}]'; else echo '[]'; fi ;;
 esac
 "#
         );
         write_executable(&gh, &script);
-        executor_with_gh(
-            &harness.scratch,
-            harness.tasks.clone(),
-            harness.sessions.clone(),
-            &gh.to_string_lossy(),
-        )
+        gh
     }
 
     fn fail(&self, stderr: &str) {
@@ -184,4 +197,38 @@ fn a_github_outage_that_cannot_be_recorded_fails_the_step_with_its_cause() {
     assert_eq!(run.status, RunStatus::Failed);
     let cause = run.items[0].steps[0].cause.as_deref().unwrap();
     assert!(cause.contains("GitHub CLI is not signed in"), "{cause}");
+}
+
+#[test]
+fn a_pull_request_opened_by_a_call_that_never_answered_is_not_opened_again() {
+    let (_remote, worktree) = pushable();
+    let mut harness = publishing(OPEN_PR, &worktree);
+    let gh = Shipping::gh(&harness);
+    harness.executor = executor_with_forge(
+        &harness.scratch,
+        harness.tasks.clone(),
+        harness.sessions.clone(),
+        CliForge::with(&gh.to_string_lossy(), isolated_git())
+            .answering_within(Duration::from_secs(2)),
+    );
+    let dir = &harness.scratch.0;
+    fs::write(dir.join("gh-hang"), "gh: HTTP 503").unwrap();
+
+    let run = harness.run();
+
+    let attempt = &run.items[0].steps[0];
+    assert_eq!((attempt.attempt, attempt.status), (1, StepStatus::Waiting));
+    let cause = attempt.cause.as_deref().unwrap();
+    assert!(cause.starts_with("github_unreachable: "), "{cause}");
+    assert_eq!(effects(&run, "ship"), []);
+
+    fs::remove_file(dir.join("gh-error")).unwrap();
+    harness.check_agent(&harness.executor);
+    settles(&harness, &run.id, RunStatus::Completed);
+    assert_eq!(
+        effects(&harness.state(&run.id), "ship"),
+        [EffectStatus::Reconciled]
+    );
+    let created = fs::read_to_string(dir.join("created")).unwrap();
+    assert_eq!(created, "created\n");
 }

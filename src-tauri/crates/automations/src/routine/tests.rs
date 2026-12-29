@@ -323,18 +323,29 @@ fn executor_with_gh(
     sessions: Arc<FakeSessions>,
     gh: &str,
 ) -> RoutineExecutor {
+    let forge = CliForge::with(gh, isolated_git());
+    executor_with_forge(scratch, tasks, sessions, forge)
+}
+
+fn isolated_git() -> Vec<(String, String)> {
+    vec![
+        ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+    ]
+}
+
+fn executor_with_forge(
+    scratch: &Scratch,
+    tasks: Arc<FakeTasks>,
+    sessions: Arc<FakeSessions>,
+    forge: CliForge,
+) -> RoutineExecutor {
     RoutineExecutor::new(
         scratch.store(),
         Arc::new(DirectoryDefinitions(scratch.0.join("automations"))),
         tasks,
         sessions,
-        Arc::new(CliForge::with(
-            gh,
-            vec![
-                ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
-                ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-            ],
-        )),
+        Arc::new(forge),
         Arc::new(LoggingBridge),
     )
 }
