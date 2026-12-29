@@ -84,9 +84,9 @@ it("opens and closes on readiness while setup remains pending, without duplicate
 
 it("shows completed and failed destinations for partial creation", async () => {
   const onCreated = vi.fn().mockRejectedValue(
-    new OperationError("create_failed", "Some worktrees could not be created.", {
+    new OperationError("create_failed", "Failed: Web · /web/feature\nfatal: no space left", {
       completedMembers: task.members,
-      failedMembers: [{ ...task.members[0], repoName: "Web", path: "/web/feature" }],
+      failedMembers: [],
     })
   );
   render(
@@ -103,7 +103,9 @@ it("shows completed and failed destinations for partial creation", async () => {
   });
   fireEvent.click(screen.getByRole("button", { name: "Create Task" }));
   await waitFor(() =>
-    expect(screen.getByText(/Created: API/)).toHaveTextContent("Failed: Web · /web/feature")
+    expect(screen.getByText(/Created: API/)).toHaveTextContent(
+      "Failed: Web · /web/feature fatal: no space left"
+    )
   );
 });
 

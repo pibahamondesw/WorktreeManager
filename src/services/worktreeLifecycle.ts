@@ -5,7 +5,12 @@ import { DetectedSetupPlan, DetectedStep } from "./taskSetup";
 import { taskTokenUsage } from "./tokenUsage";
 import { runTaskScript, TaskScriptRun, terminalClose } from "./terminal";
 
-export type WorktreeValidation = "valid" | "owned" | "invalid";
+interface WorktreeFailure {
+  path: string;
+  reason: string;
+}
+
+export type WorktreeValidation = "valid" | "owned" | { invalid: WorktreeFailure[] };
 
 /** Native work behind a task's lifecycle; Operations owns ordering, persistence and recovery. */
 export interface WorktreeLifecycle {
@@ -59,7 +64,8 @@ export const tauriWorktreeLifecycle: WorktreeLifecycle = {
   validateWorktrees: (members, basePaths, ownedPaths) =>
     invoke("validate_task_worktrees", { members, basePaths, ownedPaths }).then(
       () => "valid",
-      (error) => (error === "owned" ? "owned" : "invalid")
+      (error: "owned" | { invalid?: WorktreeFailure[] }) =>
+        error === "owned" ? "owned" : { invalid: error.invalid ?? [] }
     ),
   addWorktree: (member, base) =>
     invoke("git_worktree_add", {

@@ -48,7 +48,9 @@ export function DeleteOutcomeView({
   if (outcome.kind === "failed")
     return (
       <div className="space-y-2 select-text">
-        <p className={`${textSize} text-danger leading-relaxed whitespace-pre-wrap`}>
+        <p
+          className={`${textSize} text-danger leading-relaxed whitespace-pre-wrap wrap-break-word`}
+        >
           {outcome.message}
         </p>
         <div className="flex items-center justify-between gap-3">

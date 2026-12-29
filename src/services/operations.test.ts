@@ -574,10 +574,29 @@ describe("shared operations", () => {
     expect([...lifecycle.worktrees.keys()]).toEqual(["/wt/web/user/feature"]);
   });
 
+  it("says why a repository cannot be used before any worktree is created", async () => {
+    const { operations, lifecycle } = fixture();
+    lifecycle.fail("validateRepos");
+    await expect(operations.createTask(input)).rejects.toMatchObject({
+      code: "invalid_repositories",
+      message: expect.stringContaining("\nfake validateRepos failure") as string,
+    });
+    expect(lifecycle.worktrees.size).toBe(0);
+  });
+
   it("rejects invalid destinations before any worktree is created", async () => {
     const { operations, lifecycle } = fixture();
     lifecycle.fail("validateWorktrees");
-    await expect(operations.createTask(input)).rejects.toMatchObject({ code: "invalid_worktrees" });
+    await expect(operations.createTask(input)).rejects.toMatchObject({
+      code: "invalid_worktrees",
+      message: expect.stringContaining(`· ${webPath}\nfake validateWorktrees failure`) as string,
+      details: {
+        failedMembers: [
+          { repoId: "api", reason: "fake validateWorktrees failure" },
+          { repoId: "web", reason: "fake validateWorktrees failure" },
+        ],
+      },
+    });
     expect(lifecycle.worktrees.size).toBe(0);
     expect(operations.getState().tasks).toEqual([]);
   });
@@ -601,8 +620,10 @@ describe("shared operations", () => {
     lifecycle.fail("addWorktree", (path) => path === webPath);
     await expect(operations.createTask(input)).rejects.toMatchObject({
       code: "create_failed",
+      message: expect.stringContaining(`· ${webPath}\nfake addWorktree failure`) as string,
       details: {
         completedMembers: [expect.objectContaining({ repoId: "api" })],
+        failedMembers: [{ repoId: "web", reason: "fake addWorktree failure" }],
         attemptedMember: { repoId: "web" },
       },
     });
@@ -693,7 +714,16 @@ describe("shared operations", () => {
     const { operations, lifecycle } = fixture([task]);
     lifecycle.fail("removeWorktree", (path) => path.startsWith("/wt/web"));
     await expect(operations.deleteWorkspace("w1", { deleteWorktrees: true })).rejects.toMatchObject(
-      { code: "delete_failed", details: { removed: [task.members[0]], failed: [task.members[1]] } }
+      {
+        code: "delete_failed",
+        message: expect.stringContaining(
+          "· /wt/web/feature\nfake removeWorktree failure"
+        ) as string,
+        details: {
+          removed: [task.members[0]],
+          failed: [{ ...task.members[1], reason: "fake removeWorktree failure" }],
+        },
+      }
     );
     expect(operations.getState().tasks).toEqual([task]);
     expect(operations.getState().workspaces).toEqual([workspace]);

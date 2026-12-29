@@ -1,4 +1,5 @@
-use super::process::OwnedProcess;
+use super::process::{tail, OwnedProcess};
+use super::redact::redact;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::Read;
@@ -132,6 +133,23 @@ fn first_line(text: &str) -> String {
         .find(|line| !line.is_empty())
         .unwrap_or("unknown error")
         .to_string()
+}
+
+/// The error of a worktree command, logged and without credentials so it can be shown.
+fn worktree_failure(action: &str, worktree_path: &str, error: &str) -> String {
+    let error = redact(error);
+    let reason = error
+        .lines()
+        .filter(|line| !line.starts_with("Preparing worktree"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let reason = match tail(reason.trim()) {
+        "" => "Git did not say why",
+        reason => reason,
+    };
+    let failed = format!("Could not {action} the worktree {worktree_path}: {reason}");
+    log::warn!("{failed}");
+    reason.to_string()
 }
 
 #[derive(Serialize)]
@@ -308,11 +326,12 @@ pub async fn git_worktree_add<R: Runtime>(
     tauri::async_runtime::spawn_blocking(move || {
         worktree_add_blocking(
             repo_path,
-            worktree_path,
+            worktree_path.clone(),
             branch_name,
             base,
             cache_root.as_deref(),
         )
+        .map_err(|error| worktree_failure("create", &worktree_path, &error))
     })
     .await
     .map_err(|e| format!("Task failed: {}", e))?
@@ -575,9 +594,12 @@ pub async fn git_worktree_remove(
     worktree_path: String,
     force: Option<bool>,
 ) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || remove_worktree(&repo_path, &worktree_path, force))
-        .await
-        .map_err(|e| format!("Failed to remove worktree: {}", e))?
+    tauri::async_runtime::spawn_blocking(move || {
+        remove_worktree(&repo_path, &worktree_path, force)
+            .map_err(|error| worktree_failure("remove", &worktree_path, &error))
+    })
+    .await
+    .map_err(|e| format!("Failed to remove worktree: {}", e))?
 }
 
 fn remove_worktree(
@@ -1076,6 +1098,20 @@ mod tests {
     }
 
     #[test]
+    fn a_worktree_failure_keeps_the_reason_without_progress_or_credentials() {
+        let stderr = "Preparing worktree (new branch 'x')\n\
+            fatal: unable to access 'https://user:pw@example.com/r/'\n";
+        assert_eq!(
+            worktree_failure("create", "/wt/x", stderr),
+            "fatal: unable to access 'https://<redacted>@example.com/r/'"
+        );
+        assert_eq!(
+            worktree_failure("create", "/wt/x", "\n"),
+            "Git did not say why"
+        );
+    }
+
+    #[test]
     fn a_failed_fetch_reports_its_first_error_line() {
         let script = "echo 'fatal: no remote' >&2; echo more >&2; exit 1";
         let error = run_fetch(
@@ -1255,7 +1291,13 @@ mod tests {
         let path = worktree.to_string_lossy().into_owned();
         worktree_add_blocking(root.clone(), path.clone(), "feature".into(), None, None).unwrap();
         std::fs::write(worktree.join("uncommitted"), "keep me").unwrap();
-        assert!(remove_worktree(&root, &path, None).is_err());
+        let refused =
+            tauri::async_runtime::block_on(git_worktree_remove(root.clone(), path.clone(), None))
+                .unwrap_err();
+        assert!(
+            refused.contains("contains modified or untracked files"),
+            "{refused}"
+        );
         assert!(worktree.join("uncommitted").exists());
         remove_worktree(&root, &path, Some(true)).unwrap();
         assert!(!worktree.exists());

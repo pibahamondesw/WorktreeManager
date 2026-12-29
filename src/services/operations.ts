@@ -123,7 +123,18 @@ export interface OperationErrorDetails {
   teardown_needs_approval: {
     scripts: { repoName: string; source: ScriptSource; script: string }[];
   };
-  create_failed: { completedMembers: TaskMember[]; failedMembers: TaskMember[] };
+  create_failed: { completedMembers: TaskMember[]; failedMembers: FailedMember[] };
+}
+
+interface FailedMember extends TaskMember {
+  reason: string;
+}
+
+function failureMessage(summary: string, failed: FailedMember[]) {
+  return [
+    summary,
+    ...failed.map(({ repoName, path, reason }) => `Failed: ${repoName} · ${path}\n${reason}`),
+  ].join("\n");
 }
 
 export function operationErrorDetails<Code extends keyof OperationErrorDetails>(
@@ -771,10 +782,10 @@ export class Operations {
       throw new OperationError("invalid_params", "Repository IDs must be unique.");
     }
     assertFirstPromptTemplate(workspace.firstPromptTemplate);
-    await this.lifecycle.validateRepos(workspace.repos).catch(() => {
+    await this.lifecycle.validateRepos(workspace.repos).catch((error) => {
       throw new OperationError(
         "invalid_repositories",
-        "Repositories must be distinct Git repositories with absolute, non-overlapping worktree directories."
+        `Repositories must be distinct Git repositories with absolute, non-overlapping worktree directories.\n${failureCause(error)}`
       );
     });
   }
@@ -962,11 +973,21 @@ export class Operations {
       );
       if (validation === "owned" || branchBeingCreated)
         throw new OperationError("conflict", "A task already owns one of these worktrees.");
-      if (validation === "invalid")
+      if (validation !== "valid") {
+        const failed = members.flatMap((member) =>
+          validation.invalid
+            .filter(({ path }) => path === member.path)
+            .map(({ reason }) => ({ ...member, reason }))
+        );
         throw new OperationError(
           "invalid_worktrees",
-          "Check branch names, destination paths, and existing worktree ownership."
+          failureMessage(
+            "Check branch names, destination paths, and existing worktree ownership.",
+            failed
+          ),
+          { failedMembers: failed }
         );
+      }
       const creation = { workspaceId: workspace.id, members };
       this.creations.add(creation);
       return { workspace, editor, members, creation };
@@ -989,11 +1010,19 @@ export class Operations {
         return added;
       })
     );
-    const failedMembers = members.filter((_, index) => results[index].status === "rejected");
+    const failedMembers = members.flatMap((member, index) => {
+      const result = results[index];
+      return result.status === "rejected"
+        ? [{ ...member, reason: failureCause(result.reason) }]
+        : [];
+    });
     if (failedMembers.length) {
       throw new OperationError(
         "create_failed",
-        "Some worktrees could not be created. Existing worktrees were retained.",
+        failureMessage(
+          "Some worktrees could not be created. Existing worktrees were retained.",
+          failedMembers
+        ),
         {
           completedMembers: members.filter((_, index) => results[index].status === "fulfilled"),
           failedMembers,
@@ -1796,7 +1825,7 @@ export class Operations {
       await run();
       return true;
     } catch (error) {
-      const cause = stage === "open" ? "" : optionalStepFailureCause(error);
+      const cause = stage === "open" ? "" : failureCause(error);
       warnings.push({
         stage,
         ...(repoId ? { repoId } : {}),
@@ -1843,7 +1872,10 @@ export class Operations {
     if (failed.length)
       throw new OperationError(
         "delete_failed",
-        "Some worktrees could not be removed. Records were retained; inspect local changes before retrying with --force.",
+        failureMessage(
+          "Some worktrees could not be removed. Records were retained; inspect local changes before retrying with --force.",
+          failed
+        ),
         { removed, failed }
       );
     await this.removeTaskWorkspaces(tasks, warnings);
@@ -1856,19 +1888,24 @@ export class Operations {
 
   /** Repositories run in parallel; the worktrees of one share Git metadata, so they take turns. */
   private async removeWorktrees(members: TaskMember[], force: boolean) {
-    const failures = new Set<TaskMember>();
+    const reasons = new Map<TaskMember, string>();
     const byRepo = new Map<string, TaskMember[]>();
     for (const member of members)
       byRepo.set(member.localPath, [...(byRepo.get(member.localPath) ?? []), member]);
     await Promise.all(
       [...byRepo.values()].map(async (repoMembers) => {
         for (const member of repoMembers)
-          await this.lifecycle.removeWorktree(member, force).catch(() => failures.add(member));
+          await this.lifecycle
+            .removeWorktree(member, force)
+            .catch((error) => reasons.set(member, failureCause(error)));
       })
     );
     return {
-      removed: members.filter((member) => !failures.has(member)),
-      failed: members.filter((member) => failures.has(member)),
+      removed: members.filter((member) => !reasons.has(member)),
+      failed: members.flatMap((member) => {
+        const reason = reasons.get(member);
+        return reason === undefined ? [] : [{ ...member, reason }];
+      }),
     };
   }
 
@@ -1969,7 +2006,7 @@ export class Operations {
   }
 }
 
-function optionalStepFailureCause(error: unknown) {
+function failureCause(error: unknown) {
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
   return message.trim();
 }
