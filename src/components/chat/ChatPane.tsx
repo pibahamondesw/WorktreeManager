@@ -15,7 +15,7 @@ import { JumpToLatest } from "./JumpToLatest";
 import { ConversationMinimap } from "./ConversationMinimap";
 import { useChatFind } from "./useChatFind";
 import { ItemDetailContext } from "./itemDetailContext";
-import { chatEntries, isMainItem, subagentSteps } from "./chatEntries";
+import { chatEntries, isMainItem, showsLatestStep, subagentSteps } from "./chatEntries";
 import { withSubagentLaunches } from "./subagentLaunches";
 import { visibleRows } from "./toolVisibility";
 import { useToolVisibility } from "./toolVisibilityPreference";
@@ -292,6 +292,7 @@ export function ChatPane({
       ),
     [entries, pendingPlans, findOpen, toolVisibility, busy]
   );
+  const workLineIsLive = showsLatestStep(rows, entries);
   const rowKeys = useMemo(() => rows.map((row) => row.id), [rows]);
   const timeline = useVirtualRows(rowKeys);
   const { stickToBottom } = timeline;
@@ -663,7 +664,8 @@ export function ChatPane({
               </p>
             ) : (
               busy &&
-              pending.length === 0 && (
+              pending.length === 0 &&
+              (!workLineIsLive || snapshot.retry || snapshot.compacting) && (
                 <p className="text-xs text-text-muted motion-pulse-steps">
                   {snapshot.retry
                     ? retryNotice(agentLabel, snapshot.retry)

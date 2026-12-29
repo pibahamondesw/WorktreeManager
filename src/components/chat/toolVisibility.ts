@@ -50,8 +50,11 @@ function shownRow(
   finals: ReadonlySet<string>
 ): ChatEntry | null {
   if (row.kind === "work") {
-    if (visibility !== "hideSuccessful") return null;
-    const items = row.items.filter(isRunningOrFailed);
+    if (visibility === "zen") return null;
+    const items = row.items.filter(
+      (item) =>
+        item.kind === "reasoning" || (visibility === "hideSuccessful" && isRunningOrFailed(item))
+    );
     if (items.length === 0) return null;
     return items.length === row.items.length ? row : { ...row, items };
   }

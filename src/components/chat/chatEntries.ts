@@ -1,7 +1,7 @@
 import { ChatItem } from "../../services/chat";
 import { launchesOf } from "./subagentLaunches";
 
-const WORK_KINDS = new Set<ChatItem["kind"]>(["command", "fileChange", "tool"]);
+const WORK_KINDS = new Set<ChatItem["kind"]>(["command", "fileChange", "tool", "reasoning"]);
 
 export type ChatEntry =
   | { kind: "item"; id: string; item: ChatItem; lastIndex: number }
@@ -11,9 +11,24 @@ export type SubagentSteps = ReadonlyMap<string, ChatItem[]>;
 
 const isWorkItem = (item: ChatItem) => WORK_KINDS.has(item.kind) && launchesOf(item).length === 0;
 
+export const isVisibleStep = (item: ChatItem) =>
+  item.kind !== "reasoning" || !!item.text || !!item.status || item.durationMs !== undefined;
+
+/** Whether the last row shown is a work group with the conversation's latest step in it. */
+export function showsLatestStep(shown: readonly ChatEntry[], all: readonly ChatEntry[]) {
+  const row = shown.at(-1);
+  const latest = all.at(-1);
+  return (
+    row?.kind === "work" &&
+    latest?.kind === "work" &&
+    row.items.at(-1) === latest.items.at(-1) &&
+    row.items.some(isVisibleStep)
+  );
+}
+
 export const isMainItem = (item: ChatItem) => !item.parent;
 
-/** Collapses each run of consecutive tools and edits into one entry. */
+/** Collapses each run of consecutive tools, edits and reasoning into one entry. */
 export function chatEntries(items: ChatItem[]): ChatEntry[] {
   const entries: ChatEntry[] = [];
   items.forEach((item, index) => {

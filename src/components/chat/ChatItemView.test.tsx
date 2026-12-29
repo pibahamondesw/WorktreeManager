@@ -626,13 +626,85 @@ it("asks before loading all of a diff smaller than a huge output", () => {
   expect(expand).toHaveBeenLastCalledWith("f1", "tail");
 });
 
+it("follows the latest step on a running group's line and keeps each one inside", () => {
+  const thought = {
+    id: "r1",
+    kind: "reasoning" as const,
+    text: "Look at the config",
+    status: "completed",
+    durationMs: 5000,
+  };
+  const read = { id: "t1", kind: "tool" as const, text: "", title: "Read", readPath: "/wt/a.ts" };
+  const thinking = { id: "r2", kind: "reasoning" as const, text: "", status: "inProgress" };
+  const { rerender } = render(<WorkGroup items={[thought]} runKey="r1" running />);
+  const line = screen.getByRole("button", { name: "Thought for 5s" });
+
+  rerender(<WorkGroup items={[thought, read]} runKey="r1" running />);
+  expect(line).toHaveAccessibleName("Read 1 file · Read a.ts");
+  rerender(<WorkGroup items={[thought, read, thinking]} runKey="r1" running />);
+  expect(line).toHaveAccessibleName("Read 1 file · Thinking…");
+  rerender(<WorkGroup items={[thought, read]} runKey="r1" running={false} />);
+  expect(line).toHaveAccessibleName("Read 1 file");
+
+  fireEvent.click(line);
+  fireEvent.click(screen.getByRole("button", { name: "Thought for 5s" }));
+  expect(screen.getByText("Look at the config")).toBeVisible();
+});
+
+it("shows what the agent is thinking on the line until it finishes", () => {
+  const read = { id: "t1", kind: "tool" as const, text: "", title: "Read" };
+  const empty = { id: "r1", kind: "reasoning" as const, text: "", status: "inProgress" };
+  const thinking = { ...empty, text: "Look at the config. Then" };
+  const { rerender } = render(<WorkGroup items={[empty]} runKey="r1" running />);
+  const line = screen.getByRole("button", { name: "Thinking…" });
+
+  rerender(<WorkGroup items={[thinking]} runKey="r1" running />);
+  expect(line).toHaveAccessibleName("Look at the config.");
+  fireEvent.click(line);
+  expect(line).toHaveAccessibleName("Thinking…");
+  expect(screen.getByText("Look at the config. Then")).toBeVisible();
+  fireEvent.click(line);
+
+  rerender(<WorkGroup items={[read, thinking]} runKey="r1" running />);
+  expect(line).toHaveAccessibleName("Read 1 file · Look at the config.");
+  rerender(
+    <WorkGroup
+      items={[{ ...thinking, status: "completed", durationMs: 5000 }]}
+      runKey="r1"
+      running
+    />
+  );
+  expect(line).toHaveAccessibleName("Thought for 5s");
+});
+
+it("keeps an open thought open when the next step arrives", () => {
+  const thought = { id: "r1", kind: "reasoning" as const, text: "Hmm", status: "completed" };
+  const command = { id: "c1", kind: "command" as const, text: "", title: "ls" };
+  const { rerender } = render(<WorkGroup items={[thought]} runKey="r1" running />);
+  fireEvent.click(screen.getByRole("button", { name: "Thought" }));
+  rerender(<WorkGroup items={[thought, command]} runKey="r1" running />);
+  expect(screen.getByText("Hmm")).toBeVisible();
+});
+
+it("opens a lone thought straight to its text", () => {
+  const thought = { id: "r1", kind: "reasoning" as const, text: "Hmm", status: "completed" };
+  const { rerender } = render(<WorkGroup items={[thought]} runKey="r1" running={false} />);
+  fireEvent.click(screen.getByRole("button", { name: "Thought" }));
+  expect(screen.getByText("Hmm")).toBeVisible();
+
+  rerender(<WorkGroup items={[{ ...thought, text: "" }]} runKey="r1" running={false} />);
+  expect(screen.getByRole("button", { name: "Thought" })).toBeDisabled();
+});
+
 it("summarizes a work group and counts its time only while it runs", () => {
   const items = [
     { id: "r1", kind: "tool" as const, text: "", title: "Read" },
     { id: "c1", kind: "command" as const, text: "", title: "make test", status: "failed" },
   ];
   const { rerender } = render(<WorkGroup items={items} runKey="r1" running />);
-  const toggle = screen.getByRole("button", { name: "Read 1 file · Ran 1 command · 1 failed" });
+  const toggle = screen.getByRole("button", {
+    name: "Read 1 file · Ran 1 command · 1 failed · make test",
+  });
   expect(toggle).toHaveTextContent(/0s$/);
 
   rerender(<WorkGroup items={items} runKey="r1" running={false} />);
@@ -653,7 +725,7 @@ it("keeps counting a work group's time when its first step is no longer shown", 
     });
 
     rerender(<WorkGroup items={[test]} runKey="group" running />);
-    expect(screen.getByRole("button", { name: "Ran 1 command" })).toHaveTextContent(/3s$/);
+    expect(screen.getByRole("button", { name: /Ran 1 command/ })).toHaveTextContent(/3s$/);
   } finally {
     vi.useRealTimers();
   }

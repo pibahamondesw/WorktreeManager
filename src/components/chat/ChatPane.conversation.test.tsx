@@ -218,7 +218,7 @@ describe("ChatPane conversation", () => {
     ).toBeInTheDocument();
   });
 
-  it("keeps reasoning dropdowns separate from expandable tool steps", async () => {
+  it("gathers reasoning and tools in one line that opens to every step", async () => {
     const items = [
       { id: "u", kind: "user", text: "Investigate" },
       {
@@ -240,14 +240,14 @@ describe("ChatPane conversation", () => {
     );
     render(<ChatPane taskId="t1" agent="codex" folders={["/wt/a"]} />);
     await screen.findByText("Here is the answer");
-    expect(screen.getByText("Thinking…")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Thinking…" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Thinking…" })).toBeDisabled();
+    expect(screen.queryByText("Codex is working…")).not.toBeInTheDocument();
     expect(screen.queryByText("Checking options")).not.toBeInTheDocument();
     expect(screen.queryByText("ls")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Thought for 5s" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Ran 1 command · Used 1 tool · 1 failed" }));
     fireEvent.click(screen.getByRole("button", { name: "Thought for 5s" }));
     expect(screen.getByText("Checking options")).toBeVisible();
-    expect(screen.queryByText("ls")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Ran 1 command · Used 1 tool · 1 failed" }));
     expect(screen.getByText("ls")).toBeVisible();
     expect(screen.getByText("Read file")).toBeVisible();
   });
@@ -742,6 +742,36 @@ describe("Tool calls in chat", () => {
     expect(screen.queryByText("Looking for the bug")).not.toBeInTheDocument();
   });
 
+  const openWorking = (extra: object = {}) => {
+    const items = [
+      { id: "u", kind: "user", text: "Fix the bug" },
+      { id: "r", kind: "reasoning", text: "Hmm", status: "completed", durationMs: 5000 },
+      { id: "c", kind: "command", text: "run tests", status: "inProgress" },
+    ];
+    mocks.invoke.mockImplementation((command: string) =>
+      Promise.resolve(
+        command === "chat_open"
+          ? snapshot({ status: { kind: "busy" }, items, ...extra })
+          : undefined
+      )
+    );
+    render(<ChatPane taskId="t1" agent="codex" folders={["/wt/a"]} />);
+  };
+
+  it("says the agent is working when the step it is on is hidden", async () => {
+    openWorking();
+    await screen.findByRole("button", { name: /Ran 1 command/ });
+    expect(screen.queryByText("Codex is working…")).not.toBeInTheDocument();
+    act(() => void saveToolVisibility("hideAll"));
+    expect(screen.getByRole("button", { name: "Thought for 5s" })).toBeInTheDocument();
+    expect(screen.getByText("Codex is working…")).toBeInTheDocument();
+  });
+
+  it("still says it is compacting below a running work line", async () => {
+    openWorking({ compacting: true });
+    expect(await screen.findByText("Codex is compacting the conversation…")).toBeInTheDocument();
+  });
+
   it("keeps a running call visible while hiding successful ones", async () => {
     mocks.invoke.mockImplementation((command: string) =>
       Promise.resolve(
@@ -761,7 +791,7 @@ describe("Tool calls in chat", () => {
     render(<ChatPane taskId="t1" agent="codex" folders={["/wt/a"]} />);
     const group = await screen.findByRole("button", { name: /Ran 1 command/ });
     fireEvent.click(group);
-    expect(screen.getByText("run tests")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^run tests/ })).toBeInTheDocument();
     expect(screen.queryByText("grep bug")).not.toBeInTheDocument();
   });
 });
