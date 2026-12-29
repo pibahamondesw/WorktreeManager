@@ -5,9 +5,11 @@ use serde_json::Value;
 
 use crate::process::output_within;
 
+mod checks;
 mod error;
 mod launch;
 
+pub use checks::CheckState;
 pub use error::{GithubError, GithubFailure};
 pub use launch::run_gh_launch;
 

@@ -149,6 +149,12 @@ export interface GithubPrCheck {
   url?: string;
 }
 
+export interface GithubPrChecks {
+  checks: GithubPrCheck[];
+  /** How many checks the PR has, which may be more than those listed. */
+  total: number;
+}
+
 export interface PullRequestInfo {
   url: string;
   title: string;

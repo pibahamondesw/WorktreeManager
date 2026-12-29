@@ -15,6 +15,7 @@ mod command;
 mod expiry;
 mod forge;
 mod integrated;
+mod pages;
 
 const PR_URL: &str = "https://github.com/o/r/pull/7";
 const HEAD: &str = "aaa111";
@@ -134,15 +135,20 @@ fn thread(resolved: bool) -> Value {
     ] } })
 }
 
+fn only_page(nodes: Vec<Value>) -> Value {
+    json!({ "nodes": nodes, "totalCount": nodes.len(),
+        "pageInfo": { "hasNextPage": false, "endCursor": null } })
+}
+
 /// An open PR at `head` whose head commit reports `contexts`.
 fn open_pr(head: &str, contexts: Vec<Value>) -> Value {
     json!({
         "url": PR_URL, "number": 7, "state": "OPEN", "mergedAt": null, "headRefOid": head,
         "baseRefName": "main", "mergeable": "MERGEABLE",
         "commits": { "nodes": [{ "commit": { "committedDate": "2026-11-05T12:00:00Z",
-            "statusCheckRollup": { "contexts": { "nodes": contexts } } } }] },
+            "statusCheckRollup": { "contexts": only_page(contexts) } } }] },
         "reviews": { "nodes": [] },
-        "reviewThreads": { "nodes": [] },
+        "reviewThreads": only_page(Vec::new()),
         "comments": { "nodes": [] },
     })
 }

@@ -5,30 +5,62 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::pr_integrated::{self, integration};
 use super::{
     base_checkout, closed, conflict, deserialize, epoch_ms, expired, pushed_head, staged,
-    unchecked, Batched, Github, Mergeability, Polled, PrJob, Spawn, Target, WatchParams, PR_CHECKS,
+    unchecked, Batched, Github, Mergeability, Polled, PrJob, PullRequestRef, Spawn, Target,
+    WatchParams, PR_CHECKS,
 };
 use crate::wait::{Watch, WatchVerdict, Watcher};
+use wtm_base::github::CheckState;
 
 /// The longest review or thread text kept as evidence.
 const MAX_EVIDENCE_TEXT: usize = 2_000;
 /// PRs per query: 20 cost GitHub 21 points and answer in about 3 s.
 const BATCH: usize = 20;
-/// What `pr_checks` reads of a PR, after what `pr_integrated` reads.
-const FIELDS: &str = "
-      commits(last: 1) { nodes { commit { committedDate statusCheckRollup { contexts(first: 100) { nodes {
-        __typename
+const CHECKS: &str = "/commits/nodes/0/commit/statusCheckRollup/contexts";
+const THREADS: &str = "/reviewThreads";
+
+/// What `pr_checks` reads of a PR, after what `pr_integrated` reads: the first page of its checks
+/// and threads, which [`OpenHead`] completes.
+fn fields() -> String {
+    format!(
+        "{} {} {}
+      reviews(last: 50) {{ nodes {{ author {{ __typename login }} state body url commit {{ oid }} }} }}
+      comments(last: 30) {{ nodes {{ body createdAt }} }}",
+        pr_integrated::FIELDS,
+        checks_page(None),
+        threads_page(None),
+    )
+}
+
+fn checks_page(after: Option<&str>) -> String {
+    let check = "__typename
         ... on CheckRun { name status conclusion detailsUrl checkSuite { app { databaseId } } }
-        ... on StatusContext { context state targetUrl }
-      } } } } } }
-      reviews(last: 50) { nodes { author { __typename login } state body url commit { oid } } }
-      reviewThreads(first: 100) { nodes { isResolved path line comments(first: 1) { nodes { author { login } body url } } } }
-      comments(last: 30) { nodes { body createdAt } }";
+        ... on StatusContext { context state targetUrl }";
+    let contexts = page("contexts", after, check);
+    format!(
+        "commits(last: 1) {{ nodes {{ commit {{ committedDate statusCheckRollup {{ {contexts} }} }} }} }}"
+    )
+}
+
+fn threads_page(after: Option<&str>) -> String {
+    let thread = "isResolved path line comments(first: 1) { nodes { author { login } body url } }";
+    page("reviewThreads", after, thread)
+}
+
+fn page(list: &str, after: Option<&str>, node: &str) -> String {
+    let after = after.map_or(String::new(), |cursor| {
+        format!(", after: {}", json!(cursor))
+    });
+    format!(
+        "{list}(first: 100{after}) {{ nodes {{ {node} }} totalCount pageInfo {{ hasNextPage endCursor }} }}"
+    )
+}
 
 pub(super) struct PrChecks {
     github: Arc<Github>,
@@ -114,17 +146,17 @@ impl Watcher for PrChecks {
     fn flush(&self) {
         let github = self.github.clone();
         self.polls.flush(move |jobs, now_ms, deliver| {
-            let fields = format!("{} {FIELDS}", pr_integrated::FIELDS);
             let read = |node: &Value, job: PrJob| {
                 let mut pr: PullRequest = deserialize(node)?;
                 pr.integrated = if pr.state == "OPEN" {
+                    pr.read_remaining_pages(&github, now_ms)?;
                     Some(false)
                 } else {
                     integration(github.forge.as_ref(), node, job.checkout)?.integrated()
                 };
                 Ok(pr)
             };
-            github.read_all(&fields, BATCH, jobs, now_ms, read, deliver);
+            github.read_all(&fields(), BATCH, jobs, now_ms, read, deliver);
         });
     }
 }
@@ -177,7 +209,7 @@ pub(super) struct PullRequest {
     mergeable: Mergeability,
     commits: Nodes<CommitNode>,
     reviews: Nodes<Review>,
-    review_threads: Nodes<Thread>,
+    review_threads: Page<Thread>,
     comments: Nodes<Comment>,
     /// Whether the PR, no longer open, merged or has its changes on the base branch; `None` when it
     /// was closed without merging and there is no checkout to tell.
@@ -189,6 +221,59 @@ pub(super) struct PullRequest {
 #[serde(bound = "T: Deserialize<'de>")]
 struct Nodes<T> {
     nodes: Vec<T>,
+}
+
+/// The nodes read so far of a list GitHub answers in pages.
+#[derive(Debug, Deserialize)]
+#[serde(bound = "T: Deserialize<'de>", rename_all = "camelCase")]
+struct Page<T> {
+    nodes: Vec<T>,
+    total_count: u64,
+    page_info: PageInfo,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+/// The HEAD of an open PR whose lists are read page by page.
+struct OpenHead<'a> {
+    github: &'a Github,
+    pr: PullRequestRef,
+    oid: String,
+    now_ms: u64,
+}
+
+impl OpenHead<'_> {
+    /// Adds to `list`, found at `path` of the PR's node, the pages after the ones it has. GitHub's
+    /// cursors are offsets, so a list that changed size meanwhile may have skipped a node: that, or
+    /// a HEAD that moved, fails the read.
+    fn complete<T: DeserializeOwned>(
+        &self,
+        list: &mut Page<T>,
+        path: &str,
+        page: fn(Option<&str>) -> String,
+    ) -> Result<(), String> {
+        while list.page_info.has_next_page {
+            let fields = format!("headRefOid {}", page(list.page_info.end_cursor.as_deref()));
+            let prs = std::slice::from_ref(&self.pr);
+            let node = self
+                .github
+                .pull_requests(&fields, prs, 1, self.now_ms)
+                .remove(0)
+                .map_err(|error| error.to_string())?;
+            let next: Page<T> = deserialize(node.pointer(path).unwrap_or(&Value::Null))?;
+            if node["headRefOid"] != self.oid || next.total_count != list.total_count {
+                return Err(format!("{} changed while it was read", self.pr));
+            }
+            list.nodes.extend(next.nodes);
+            list.page_info = next.page_info;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -205,7 +290,7 @@ struct Commit {
 
 #[derive(Debug, Deserialize)]
 struct Rollup {
-    contexts: Nodes<Context>,
+    contexts: Page<Context>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -325,16 +410,9 @@ struct Comment {
     created_at: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum CheckStatus {
-    Pending,
-    Passed,
-    Failed,
-}
-
 struct Check<'a> {
     name: &'a str,
-    status: CheckStatus,
+    state: CheckState,
     conclusion: &'a str,
     url: Option<&'a str>,
     app_id: Option<u64>,
@@ -349,35 +427,23 @@ impl Context {
                 conclusion,
                 details_url,
                 check_suite,
-            } => {
-                let conclusion = conclusion.as_deref().unwrap_or(status);
-                let status = match (status.as_str(), conclusion) {
-                    ("COMPLETED", "SUCCESS" | "NEUTRAL" | "SKIPPED") => CheckStatus::Passed,
-                    ("COMPLETED", _) => CheckStatus::Failed,
-                    _ => CheckStatus::Pending,
-                };
-                Check {
-                    name,
-                    status,
-                    conclusion,
-                    url: details_url.as_deref(),
-                    app_id: check_suite
-                        .as_ref()
-                        .and_then(|suite| suite.app.as_ref())
-                        .map(|app| app.database_id),
-                }
-            }
+            } => Check {
+                name,
+                state: CheckState::of_check_run(status, conclusion.as_deref()),
+                conclusion: conclusion.as_deref().unwrap_or(status),
+                url: details_url.as_deref(),
+                app_id: check_suite
+                    .as_ref()
+                    .and_then(|suite| suite.app.as_ref())
+                    .map(|app| app.database_id),
+            },
             Self::StatusContext {
                 context,
                 state,
                 target_url,
             } => Check {
                 name: context,
-                status: match state.as_str() {
-                    "SUCCESS" => CheckStatus::Passed,
-                    "FAILURE" | "ERROR" => CheckStatus::Failed,
-                    _ => CheckStatus::Pending,
-                },
+                state: CheckState::of(state),
                 conclusion: state,
                 url: target_url.as_deref(),
                 app_id: None,
@@ -387,6 +453,20 @@ impl Context {
 }
 
 impl PullRequest {
+    fn read_remaining_pages(&mut self, github: &Github, now_ms: u64) -> Result<(), String> {
+        let head = OpenHead {
+            github,
+            pr: PullRequestRef::parse(&self.url).ok_or("Unexpected PR URL")?,
+            oid: self.head_ref_oid.clone(),
+            now_ms,
+        };
+        let commit = self.commits.nodes.last_mut().map(|node| &mut node.commit);
+        if let Some(rollup) = commit.and_then(|commit| commit.status_check_rollup.as_mut()) {
+            head.complete(&mut rollup.contexts, CHECKS, checks_page)?;
+        }
+        head.complete(&mut self.review_threads, THREADS, threads_page)
+    }
+
     fn head_commit(&self) -> Option<&Commit> {
         self.commits.nodes.last().map(|node| &node.commit)
     }
@@ -433,13 +513,13 @@ impl PullRequest {
         if checks.is_empty()
             || checks
                 .iter()
-                .any(|check| check.status == CheckStatus::Pending)
+                .any(|check| check.state == CheckState::Running)
         {
             return Err(vec![format!("bot_app:{app_id}")]);
         }
         Ok(checks
             .iter()
-            .filter(|check| check.status == CheckStatus::Failed)
+            .filter(|check| check.state == CheckState::Failing)
             .map(|check| check.name.to_string())
             .collect())
     }
@@ -496,16 +576,16 @@ impl PullRequest {
                         .any(|pattern| matches(pattern, check.name))
             })
             .collect();
-        let named = |status| {
+        let named = |state| {
             required
                 .iter()
-                .filter(move |check| check.status == status)
+                .filter(move |check| check.state == state)
                 .map(|check| check.name.to_string())
         };
-        let pending: Vec<String> = named(CheckStatus::Pending).collect();
+        let pending: Vec<String> = named(CheckState::Running).collect();
         let failed: Vec<Value> = required
             .iter()
-            .filter(|check| check.status == CheckStatus::Failed)
+            .filter(|check| check.state == CheckState::Failing)
             .map(|check| json!({ "name": check.name, "conclusion": check.conclusion, "url": check.url }))
             .collect();
         if !failed.is_empty() && pending.is_empty() {
@@ -515,7 +595,7 @@ impl PullRequest {
         }
         let mut waiting_on: Vec<String> = pending
             .into_iter()
-            .chain(named(CheckStatus::Failed))
+            .chain(named(CheckState::Failing))
             .chain(missing(&params.required, &checks))
             .chain(missing(&params.expect, &checks))
             .collect();
