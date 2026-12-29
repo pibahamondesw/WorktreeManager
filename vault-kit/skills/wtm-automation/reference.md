@@ -35,7 +35,7 @@ A condensed v1 summary for authors. The contract, with every rule and default, i
 | `tracker`       | none                                                     | `linear: {team, project, assignee, labels, milestone, title, marker, states}`. |
 | `pools`         | `{active: 1, open_prs: 3}`                               | Built-in caps plus global lease pools from `~/.worktreemanager/pools.toml`.    |
 | `budgets`       | see below                                                | Per-item limits.                                                               |
-| `authorization` | `{allow: [], deny: []}`                                  | Verbs; `caps` per verb (default 20 per item).                                  |
+| `authorization` | `{allow: [], deny: []}`                                  | Verbs; `caps` per verb (default 20 over the item's whole life).                |
 | `report`        | `{inbox: on_findings, archive_noop: true, notify: true}` | When runs reach the Inbox.                                                     |
 | `completion`    | none                                                     | `selector_empty`, `stop_after`, `max_runs`.                                    |
 | `variables`     | none                                                     | Values the owner changes without editing the file. See below.                  |

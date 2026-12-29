@@ -148,6 +148,25 @@ enum Stop {
     Hold(AgentBlock),
 }
 
+/// Why an effect did not go through.
+enum Unpublished {
+    /// It had something to write, and its verb is at its cap.
+    Capped,
+    Failed(GithubError),
+}
+
+impl From<GithubError> for Unpublished {
+    fn from(error: GithubError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<String> for Unpublished {
+    fn from(error: String) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
 struct Outcome {
     status: EffectStatus,
     detail: Option<String>,
@@ -194,6 +213,8 @@ pub struct Publisher {
     bridge: Arc<dyn OperationsBridge>,
     /// Effects executed or staged so far for the item, per verb.
     counts: BTreeMap<Verb, u64>,
+    /// Whether the effect in progress is at its cap: it may only find what it asks for done.
+    capped: bool,
     /// `{tracker.issue}` and `{pr.*}`, once an effect knows them.
     values: BTreeMap<&'static str, String>,
     /// The marker of the item's issue, once an upsert renders it or the run log recalls it.
@@ -210,6 +231,7 @@ impl Publisher {
             forge,
             bridge,
             counts: BTreeMap::new(),
+            capped: false,
             values: BTreeMap::new(),
             marker: None,
             task: None,
@@ -220,6 +242,11 @@ impl Publisher {
     /// Goes on from the marker the item's last `linear.upsert` recorded, if any.
     pub fn with_marker(self, marker: Option<String>) -> Self {
         Self { marker, ..self }
+    }
+
+    /// Goes on from the effects the item already ran, so its caps hold for its whole life.
+    pub fn with_counts(self, counts: BTreeMap<Verb, u64>) -> Self {
+        Self { counts, ..self }
     }
 
     /// Runs the effects in order; the first that does not go through ends the attempt, or holds
@@ -319,20 +346,21 @@ impl Publisher {
             .get(&verb)
             .copied()
             .unwrap_or(DEFAULT_CAP);
-        let count = self.counts.entry(verb).or_default();
-        if *count >= cap {
-            let cause = format!("cap:{}", verb.name());
-            return Outcome::of(EffectStatus::Capped, format!("{cap} per item reached"))
-                .stopping(Stop::Block(cause));
-        }
-        let outcome = if let Some(outcome) = without_task(effect, scope.missing_task) {
-            outcome
+        self.capped = self.counts.get(&verb).copied().unwrap_or_default() >= cap;
+        let attempted = if let Some(outcome) = without_task(effect, scope.missing_task) {
+            Ok(outcome)
         } else if scope.staged {
-            self.staged(effect, scope)
+            self.may_write().map(|()| self.staged(effect, scope))
         } else {
             self.execute(request, effect, scope)
-                .unwrap_or_else(|error| self.failed(error))
         };
+        let outcome = attempted.unwrap_or_else(|refusal| match refusal {
+            Unpublished::Capped => {
+                Outcome::of(EffectStatus::Capped, format!("{cap} per item reached"))
+                    .stopping(Stop::Block(format!("cap:{}", verb.name())))
+            }
+            Unpublished::Failed(error) => self.failed(error),
+        });
         if matches!(
             outcome.status,
             EffectStatus::Executed | EffectStatus::Staged
@@ -340,6 +368,14 @@ impl Publisher {
             *self.counts.entry(verb).or_default() += 1;
         }
         outcome
+    }
+
+    /// Called right before every write, once the effect looked for what an earlier one left.
+    fn may_write(&self) -> Result<(), Unpublished> {
+        if self.capped {
+            return Err(Unpublished::Capped);
+        }
+        Ok(())
     }
 
     fn staged(&self, effect: &Effect, scope: &PublishScope) -> Outcome {
@@ -436,7 +472,7 @@ impl Publisher {
         request: &StepRequest,
         effect: &Effect,
         scope: &PublishScope,
-    ) -> Result<Outcome, GithubError> {
+    ) -> Result<Outcome, Unpublished> {
         match effect {
             Effect::GitPush {
                 repo,
@@ -452,12 +488,12 @@ impl Publisher {
             Effect::PrUpdate(pr) => self.update_pull_request(scope, pr),
             Effect::PrComment { repo, body } => self.comment(request, scope, repo, body),
             Effect::PrReady { repo } => self.ready(scope, repo),
-            Effect::LinearUpsert(overrides) => Ok(self.upsert_issue(scope, overrides)?),
-            Effect::LinearState { state } => Ok(self.move_issue(scope, state)?),
+            Effect::LinearUpsert(overrides) => self.upsert_issue(scope, overrides),
+            Effect::LinearState { state } => self.move_issue(scope, state),
             Effect::TaskCreate(task) => self.create_task(scope, task),
-            Effect::TaskLog { entry } => Ok(self.log(request, scope, entry)?),
-            Effect::TaskDeleteClean => Ok(self.delete_clean_task(scope)?),
-            Effect::ChatOpen(chat) => Ok(self.open_chat(scope, chat)?),
+            Effect::TaskLog { entry } => self.log(request, scope, entry),
+            Effect::TaskDeleteClean => self.delete_clean_task(scope),
+            Effect::ChatOpen(chat) => self.open_chat(scope, chat),
         }
     }
 
@@ -491,7 +527,7 @@ impl Publisher {
         repo: &str,
         force_with_lease: bool,
         timeout: Duration,
-    ) -> Result<Outcome, GithubError> {
+    ) -> Result<Outcome, Unpublished> {
         let stale = (scope.stale_receipts)(repo)?;
         if let Some(step) = stale.first() {
             return Ok(Outcome::of(
@@ -517,6 +553,7 @@ impl Publisher {
         let lease = remote
             .filter(|_| force_with_lease)
             .filter(|remote| scope.pushed.contains(remote));
+        self.may_write()?;
         self.forge.push(
             &worktree,
             branch,
@@ -557,7 +594,7 @@ impl Publisher {
         &mut self,
         scope: &PublishScope,
         pr: &PullRequestEffect,
-    ) -> Result<Outcome, GithubError> {
+    ) -> Result<Outcome, Unpublished> {
         let worktree = worktree(scope, &pr.repo)?;
         if self.open_pull_request(scope, &worktree)?.is_some() {
             let title_only = PullRequestEffect {
@@ -581,6 +618,7 @@ impl Publisher {
                 .clone()
                 .unwrap_or_else(|| DEFAULT_ASSIGNEE.into()),
         };
+        self.may_write()?;
         let created = self.forge.create_pull_request(&worktree, &new)?;
         self.values.insert("pr.number", created.number.to_string());
         self.values.insert("pr.url", created.url.clone());
@@ -595,7 +633,7 @@ impl Publisher {
         &mut self,
         scope: &PublishScope,
         pr: &PullRequestEffect,
-    ) -> Result<Outcome, GithubError> {
+    ) -> Result<Outcome, Unpublished> {
         let worktree = worktree(scope, &pr.repo)?;
         let current = self.required_pull_request(scope, &worktree)?;
         let title = pr
@@ -610,6 +648,9 @@ impl Publisher {
         };
         let draft = pr.draft.filter(|draft| *draft != current.draft);
         let mut changes = Vec::new();
+        if title.is_some() || body.is_some() || draft.is_some() {
+            self.may_write()?;
+        }
         if title.is_some() || body.is_some() {
             self.forge.edit_pull_request(
                 &worktree,
@@ -663,7 +704,7 @@ impl Publisher {
         scope: &PublishScope,
         repo: &str,
         body: &str,
-    ) -> Result<Outcome, GithubError> {
+    ) -> Result<Outcome, Unpublished> {
         let worktree = worktree(scope, repo)?;
         let pr = self.required_pull_request(scope, &worktree)?;
         let head = self.forge.head(&worktree)?;
@@ -679,6 +720,7 @@ impl Publisher {
             .referencing(pr.url));
         }
         let text = format!("{}\n\n{marker}", self.render(scope, body)?);
+        self.may_write()?;
         self.forge.comment(&worktree, pr.number, &text)?;
         Ok(Outcome::of(
             EffectStatus::Executed,
@@ -687,7 +729,7 @@ impl Publisher {
         .referencing(pr.url))
     }
 
-    fn ready(&mut self, scope: &PublishScope, repo: &str) -> Result<Outcome, GithubError> {
+    fn ready(&mut self, scope: &PublishScope, repo: &str) -> Result<Outcome, Unpublished> {
         let worktree = worktree(scope, repo)?;
         let pr = self.required_pull_request(scope, &worktree)?;
         if !pr.draft {
@@ -697,6 +739,7 @@ impl Publisher {
             )
             .referencing(pr.url));
         }
+        self.may_write()?;
         self.forge.set_draft(&worktree, pr.number, false)?;
         Ok(Outcome::of(
             EffectStatus::Executed,
@@ -714,8 +757,9 @@ impl Publisher {
         &mut self,
         scope: &PublishScope,
         overrides: &LinearOverrides,
-    ) -> Result<Outcome, String> {
+    ) -> Result<Outcome, Unpublished> {
         let params = self.issue(scope, overrides)?;
+        self.may_write()?;
         let issue = operation(self.bridge.call("linear.issue-upsert", params.clone()))?;
         let identifier = text(&issue, "identifier")?;
         self.values.insert("tracker.issue", identifier.clone());
@@ -754,13 +798,14 @@ impl Publisher {
         known.or_else(|| published(scope, "tracker.issue")).cloned()
     }
 
-    fn move_issue(&mut self, scope: &PublishScope, state: &str) -> Result<Outcome, String> {
+    fn move_issue(&mut self, scope: &PublishScope, state: &str) -> Result<Outcome, Unpublished> {
         let (marker, name) = self.state_target(scope, state)?;
         let mut params =
             json!({ "workspaceId": scope.workspace_id, "marker": marker, "state": name });
         if let Some(known) = self.known_issue(scope) {
             params["issue"] = json!(known);
         }
+        self.may_write()?;
         let issue = operation(self.bridge.call("linear.issue-state", params))?;
         let identifier = text(&issue, "identifier")?;
         self.values.insert("tracker.issue", identifier.clone());
@@ -783,13 +828,14 @@ impl Publisher {
         request: &StepRequest,
         scope: &PublishScope,
         entry: &str,
-    ) -> Result<Outcome, String> {
+    ) -> Result<Outcome, Unpublished> {
         let key = format!(
             "wtm:{}:{}:{}:{}:{}",
             scope.automation, scope.run_id, request.item, request.step.id, request.attempt
         );
         let params =
             json!({ "id": scope.task.id, "entry": self.render(scope, entry)?, "key": key });
+        self.may_write()?;
         let logged = operation(self.bridge.call("task.log-append", params))?;
         let path = logged["path"].as_str().map(String::from);
         let outcome = match logged["status"].as_str() {
@@ -804,7 +850,11 @@ impl Publisher {
     }
 
     /// Opens the chat as `wtm task chat` does, once per step: a retry finds the one it opened.
-    fn open_chat(&self, scope: &PublishScope, chat: &ChatOpenEffect) -> Result<Outcome, String> {
+    fn open_chat(
+        &self,
+        scope: &PublishScope,
+        chat: &ChatOpenEffect,
+    ) -> Result<Outcome, Unpublished> {
         let agent = &chat.agent;
         let opened = scope
             .chats
@@ -844,6 +894,7 @@ impl Publisher {
         if let Some(with_template) = chat.with_template {
             params["withTemplate"] = json!(with_template);
         }
+        self.may_write()?;
         let opened = operation(self.bridge.call("task.chat", params))?;
         let detail = if opened["continued"] == true {
             format!("Sent the message to the {agent} chat running in the task")
@@ -854,7 +905,7 @@ impl Publisher {
             .referencing(format!("{agent}:{}", text(&opened, "conversationId")?)))
     }
 
-    fn delete_clean_task(&self, scope: &PublishScope) -> Result<Outcome, String> {
+    fn delete_clean_task(&self, scope: &PublishScope) -> Result<Outcome, Unpublished> {
         let task = scope.task;
         let found = self.bridge.call("task.get", json!({ "id": task.id }));
         if found["error"]["code"] == "not_found" {
@@ -875,6 +926,7 @@ impl Publisher {
                 .stopping(Stop::Block("dirty_task".into())));
         }
         let params = json!({ "id": task.id, "deleteWorktrees": true });
+        self.may_write()?;
         let response = self.bridge.call("task.delete", params);
         operation(response.clone())?;
         Ok(Outcome {
@@ -1061,6 +1113,27 @@ pub fn upserted_marker<'a>(
         _ => None,
     });
     markers.last().map(String::from)
+}
+
+/// How many effects of each verb `item` executed or staged, which its caps limit.
+pub fn effect_counts<'a>(
+    events: impl IntoIterator<Item = &'a RunEvent>,
+    item: &str,
+) -> BTreeMap<Verb, u64> {
+    let verbs = events.into_iter().filter_map(|event| match event {
+        RunEvent::EffectRecorded {
+            item: recorded,
+            effect,
+            status: EffectStatus::Executed | EffectStatus::Staged,
+            ..
+        } if recorded == item => Verb::of_effect(effect),
+        _ => None,
+    });
+    let mut counts = BTreeMap::new();
+    for verb in verbs {
+        *counts.entry(verb).or_default() += 1;
+    }
+    counts
 }
 
 /// `{pr.number}` and `{pr.url}` of the PR `item`'s `github.pr_*` effects referenced last.

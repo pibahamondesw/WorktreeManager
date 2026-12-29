@@ -10,7 +10,9 @@ use serde_json::{json, Map, Value};
 
 use super::super::definition::TaskCreateEffect;
 use super::super::routine::{resolved_task, task_of, ResolvedTask, TaskFailure};
-use super::{operation, text, warnings, EffectStatus, Outcome, PublishScope, Publisher};
+use super::{
+    operation, text, warnings, EffectStatus, Outcome, PublishScope, Publisher, Unpublished,
+};
 use wtm_base::github::GithubError;
 use wtm_base::validation::is_valid_branch_name;
 
@@ -85,7 +87,7 @@ impl Publisher {
         &mut self,
         scope: &PublishScope,
         effect: &TaskCreateEffect,
-    ) -> Result<Outcome, GithubError> {
+    ) -> Result<Outcome, Unpublished> {
         let wanted = self.wanted(scope, effect)?;
         let listed = operation(
             self.bridge
@@ -100,7 +102,8 @@ impl Publisher {
         let mut warnings = Vec::new();
         let (mut task, created) = match existing {
             Some(existing) => {
-                let task = task_of(existing).ok_or("The app answered without a task")?;
+                let task =
+                    task_of(existing).ok_or("The app answered without a task".to_string())?;
                 let linked = existing["linearIssueIdentifier"].as_str();
                 match (&wanted.linear_issue, linked) {
                     (Some(wanted), Some(linked)) if wanted != linked => warnings.push(format!(
@@ -111,6 +114,7 @@ impl Publisher {
                 (task, false)
             }
             None => {
+                self.may_write()?;
                 let (task, created_warnings) = self.new_task(scope, &wanted)?;
                 warnings.extend(created_warnings);
                 changes.push(format!("Created a task on {}", wanted.branch));
@@ -119,6 +123,7 @@ impl Publisher {
         };
         if let Some(issue) = wanted.linear_issue.as_deref() {
             if task.linear_issue_id.is_none() {
+                self.may_write()?;
                 let params = json!({ "id": task.id, "issue": issue });
                 task = resolved_task(self.bridge.call("task.link-issue", params))
                     .map_err(failure_cause)?;
@@ -284,7 +289,7 @@ impl Publisher {
 
     /// Brings a worktree to the branch's head on `origin` when it can fast-forward; local commits
     /// are never discarded.
-    fn follow_remote(&self, worktree: &Path, branch: &str) -> Result<Followed, GithubError> {
+    fn follow_remote(&self, worktree: &Path, branch: &str) -> Result<Followed, Unpublished> {
         let head = self.forge.head(worktree)?;
         let Some(remote) = self.forge.remote_head(worktree, branch)? else {
             return Ok(Followed::Kept(format!("origin has no branch {branch}")));
@@ -292,6 +297,7 @@ impl Publisher {
         if remote == head {
             return Ok(Followed::Already);
         }
+        self.may_write()?;
         Ok(match self.forge.fast_forward(worktree, branch) {
             Ok(()) => Followed::FastForwarded,
             Err(error) => Followed::Kept(error),

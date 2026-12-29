@@ -486,6 +486,36 @@ fn caps_count_the_effects_each_verb_ran_for_the_item() {
 }
 
 #[test]
+fn the_log_gives_each_verb_the_effects_the_item_executed_or_staged() {
+    let recorded = |item: &str, effect: &str, status| RunEvent::EffectRecorded {
+        item: item.into(),
+        step: "publish".into(),
+        attempt: 1,
+        effect: effect.into(),
+        status,
+        detail: None,
+        reference: None,
+        warnings: Vec::new(),
+        output: None,
+    };
+    let events = [
+        recorded(ITEM, "linear.upsert", EffectStatus::Executed),
+        recorded(ITEM, "linear.state", EffectStatus::Staged),
+        recorded(ITEM, "git.push", EffectStatus::Executed),
+        recorded(ITEM, "git.push", EffectStatus::Reconciled),
+        recorded(ITEM, "git.push", EffectStatus::Failed),
+        recorded(ITEM, "git.push", EffectStatus::Capped),
+        recorded(ITEM, "later.effect", EffectStatus::Executed),
+        recorded("other", "git.push", EffectStatus::Executed),
+    ];
+
+    assert_eq!(
+        effect_counts(&events, ITEM),
+        BTreeMap::from([(Verb::Push, 1), (Verb::LinearWrite, 2)])
+    );
+}
+
+#[test]
 fn reconciled_effects_do_not_count_toward_the_cap() {
     let forge = Arc::new(FakeForge {
         remote_head: Some("abc".into()),
@@ -500,6 +530,73 @@ fn reconciled_effects_do_not_count_toward_the_cap() {
     assert_eq!(report.outcome, StepOutcome::Success);
     assert_eq!(statuses(&effects), [EffectStatus::Reconciled; 2]);
     assert_eq!(effects[0].reference.as_deref(), Some("abc"));
+}
+
+/// A run whose item, on being resumed, already used the only `verb` its cap allows.
+fn at_its_cap(verb: Verb, forge: FakeForge) -> (Run, Arc<FakeForge>, Publisher) {
+    let mut run = Run::allowing(&[verb]);
+    run.authorization.caps = BTreeMap::from([(verb, 1)]);
+    let forge = Arc::new(forge);
+    let publisher = publisher(&forge, &Arc::new(silent()));
+    let publisher = publisher.with_counts(BTreeMap::from([(verb, 1)]));
+    (run, forge, publisher)
+}
+
+fn with_open_pr() -> FakeForge {
+    FakeForge {
+        pr: Mutex::new(Some(pull_request(true))),
+        ..FakeForge::at("abc")
+    }
+}
+
+#[test]
+fn an_item_at_its_cap_still_finds_the_pr_it_opened() {
+    let (run, _, mut publisher) = at_its_cap(Verb::PrCreate, with_open_pr());
+
+    let (report, effects) = run.publish(&mut publisher, 2, vec![Effect::PrCreate(pr_effect(None))]);
+
+    assert_eq!(report.outcome, StepOutcome::Success);
+    assert_eq!(statuses(&effects), [EffectStatus::Reconciled]);
+}
+
+#[test]
+fn an_item_at_its_cap_changes_nothing_on_its_pr() {
+    let (run, forge, mut publisher) = at_its_cap(Verb::PrUpdate, with_open_pr());
+    let update = PullRequestEffect {
+        draft: Some(false),
+        ..pr_effect(None)
+    };
+
+    let (report, effects) = run.publish(&mut publisher, 2, vec![Effect::PrUpdate(update)]);
+
+    assert_eq!(report.cause.as_deref(), Some("cap:pr_update"));
+    assert_eq!(statuses(&effects), [EffectStatus::Capped]);
+    assert_eq!(forge.calls(), ["open wtm/demo/1"]);
+}
+
+#[test]
+fn an_item_at_its_cap_does_not_ask_the_app_to_write() {
+    let (run, _, mut publisher) = at_its_cap(Verb::LinearWrite, FakeForge::at("abc"));
+
+    let (report, effects) = run.publish(
+        &mut publisher,
+        2,
+        vec![Effect::LinearUpsert(LinearOverrides::default())],
+    );
+
+    assert_eq!(report.cause.as_deref(), Some("cap:linear_write"));
+    assert_eq!(statuses(&effects), [EffectStatus::Capped]);
+}
+
+#[test]
+fn staged_effects_stop_at_the_cap_too() {
+    let (mut run, _, mut publisher) = at_its_cap(Verb::Push, FakeForge::at("abc"));
+    run.staged = true;
+
+    let (report, effects) = run.publish(&mut publisher, 2, vec![push()]);
+
+    assert_eq!(report.cause.as_deref(), Some("cap:push"));
+    assert_eq!(statuses(&effects), [EffectStatus::Capped]);
 }
 
 #[test]
@@ -536,6 +633,10 @@ fn test_runs_stage_every_effect_without_running_any() {
         Effect::TaskDeleteClean,
         Effect::ChatOpen(chat_open("Review {pr.url}")),
     ];
+
+    for effect in &effects {
+        assert_eq!(Verb::of_effect(effect.name()), Some(effect.verb()));
+    }
 
     let (report, effects) = run.publish(&mut publisher(&forge, &bridge), 1, effects);
 
