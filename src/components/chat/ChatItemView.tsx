@@ -326,6 +326,19 @@ function SubagentLaunchCard({ item, launch }: { item: ChatItem; launch: Subagent
   );
 }
 
+const MAX_AUTOMATIC_OUTPUT_BYTES = 1024 * 1024;
+/** Lower because a diff renders an element per line. */
+const MAX_AUTOMATIC_DIFF_BYTES = 128 * 1024;
+
+/** Claude repeats the command above its output, where the row's own label already shows it. */
+function withoutRepeatedCommand(item: ChatItem): ChatItem {
+  const repeated = `$ ${item.title}`;
+  if (item.kind !== "command" || !item.detail?.startsWith(repeated)) return item;
+  const rest = item.detail.slice(repeated.length);
+  if (rest && !rest.startsWith("\n\n")) return item;
+  return { ...item, detail: rest.slice(2) };
+}
+
 const quotableCommand = (command: string) => ({
   "data-quote-source": "command",
   "data-quote-command": command,
@@ -334,10 +347,17 @@ const quotableCommand = (command: string) => ({
 function Activity({ item }: { item: ChatItem }) {
   const [open, setOpen] = useState(false);
   const [full, setFull] = useState(false);
-  useExpandedDetail(item.id, open ? (full ? "full" : "tail") : null);
+  const running = item.status === "inProgress";
+  const automaticLimit =
+    item.kind === "fileChange" ? MAX_AUTOMATIC_DIFF_BYTES : MAX_AUTOMATIC_OUTPUT_BYTES;
+  const showsAll = full || (!running && (item.detailLength ?? 0) <= automaticLimit);
+  useExpandedDetail(item.id, open ? (showsAll ? "full" : "tail") : null);
   const label = item.title ?? item.text;
-  const hasDetail =
-    !!item.detail || item.detailLength !== undefined || (!!item.title && !!item.text);
+  const output = withoutRepeatedCommand(item);
+  const finishedSilently =
+    item.kind === "command" && !running && !output.detail && output.detailLength === undefined;
+  const hasOutput = !!item.detail || item.detailLength !== undefined;
+  const expandable = hasOutput || item.kind === "command" || (!!item.title && !!item.text);
   return (
     <div
       {...(item.kind === "command" && quotableCommand(label))}
@@ -349,16 +369,18 @@ function Activity({ item }: { item: ChatItem }) {
           setOpen(!open);
           setFull(false);
         }}
-        disabled={!hasDetail}
+        disabled={!expandable}
         aria-expanded={open}
         className="w-full flex items-center gap-2 px-3 py-1.5 text-left cursor-pointer disabled:cursor-default"
       >
         <ToolCategoryIcon category={toolCategory(item)} />
-        <span className="flex-1 min-w-0 truncate font-mono text-text-secondary select-text">
+        <span
+          className={`flex-1 min-w-0 font-mono text-text-secondary select-text ${open ? "whitespace-pre-wrap break-words" : "truncate"}`}
+        >
           {label}
         </span>
         <StatusLabel status={item.status} />
-        {hasDetail && (
+        {expandable && (
           <ChevronDownIcon
             className={`opacity-50 transition-transform ${open ? "rotate-180" : ""}`}
           />
@@ -371,7 +393,8 @@ function Activity({ item }: { item: ChatItem }) {
               {item.text}
             </pre>
           )}
-          <ActivityOutput item={item} onShowFull={() => setFull(true)} />
+          <ActivityOutput item={output} onShowFull={() => setFull(true)} />
+          {finishedSilently && <span className="text-text-muted">No output recorded</span>}
         </div>
       )}
     </div>

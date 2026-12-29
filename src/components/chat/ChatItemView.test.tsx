@@ -503,6 +503,7 @@ it("asks for a command's output while its row is expanded and marks a partial on
     kind: "command" as const,
     text: "",
     title: "make test",
+    status: "inProgress",
     detailLength: 40960,
   };
   const { rerender } = render(
@@ -541,8 +542,88 @@ it("asks for a command's output while its row is expanded and marks a partial on
 });
 
 it("keeps a row without output collapsed", () => {
-  render(<ChatItemView item={{ id: "c1", kind: "command", text: "", title: "true" }} />);
-  expect(screen.getByRole("button", { name: /true/ })).toBeDisabled();
+  render(<ChatItemView item={{ id: "t1", kind: "tool", text: "", title: "Read" }} />);
+  expect(screen.getByRole("button", { name: /Read/ })).toBeDisabled();
+});
+
+it.each([undefined, "$ true"])("expands a command that printed nothing: %j", (detail) => {
+  render(<ChatItemView item={{ id: "c1", kind: "command", text: "", title: "true", detail }} />);
+  fireEvent.click(screen.getByRole("button", { name: /true/ }));
+  expect(screen.getByText("No output recorded")).toBeVisible();
+});
+
+it("shows a finished command and its output whole, without repeating the command", () => {
+  const expand = vi.fn();
+  const item = {
+    id: "c1",
+    kind: "command" as const,
+    text: "",
+    title: "make test\nmake lint",
+    status: "completed",
+  };
+  const { rerender } = render(
+    <ItemDetailContext.Provider value={expand}>
+      <ChatItemView item={{ ...item, detailLength: 40960 }} />
+    </ItemDetailContext.Provider>
+  );
+  const label = screen.getByText(/make test/);
+  expect(label).toHaveClass("truncate");
+  fireEvent.click(screen.getByRole("button", { name: /make test/ }));
+  expect(expand).toHaveBeenLastCalledWith("c1", "full");
+  expect(label).not.toHaveClass("truncate");
+
+  rerender(
+    <ItemDetailContext.Provider value={expand}>
+      <ChatItemView item={{ ...item, detail: "$ make test\nmake lint\n\nall lines" }} />
+    </ItemDetailContext.Provider>
+  );
+  expect(screen.getByText("all lines")).toBeVisible();
+  expect(screen.getAllByText(/make lint/)).toHaveLength(1);
+});
+
+it("keeps output that only starts like the command", () => {
+  render(
+    <ChatItemView
+      item={{ id: "c1", kind: "command", text: "", title: "ls", detail: "$ ls -la is an alias" }}
+    />
+  );
+  fireEvent.click(screen.getByRole("button", { name: /ls/ }));
+  expect(screen.getByText("$ ls -la is an alias")).toBeVisible();
+});
+
+it("asks before loading all of a huge output", () => {
+  const expand = vi.fn();
+  render(
+    <ItemDetailContext.Provider value={expand}>
+      <ChatItemView
+        item={{
+          id: "c1",
+          kind: "command",
+          text: "",
+          title: "yes",
+          status: "completed",
+          detail: "y",
+          detailLength: 5 * 1024 * 1024,
+        }}
+      />
+    </ItemDetailContext.Provider>
+  );
+  fireEvent.click(screen.getByRole("button", { name: /yes/ }));
+  expect(expand).toHaveBeenLastCalledWith("c1", "tail");
+  fireEvent.click(screen.getByRole("button", { name: "Show full output" }));
+  expect(expand).toHaveBeenLastCalledWith("c1", "full");
+});
+
+it("asks before loading all of a diff smaller than a huge output", () => {
+  const expand = vi.fn();
+  const item = { id: "f1", kind: "fileChange" as const, text: "", title: "Write a.ts" };
+  render(
+    <ItemDetailContext.Provider value={expand}>
+      <ChatItemView item={{ ...item, status: "completed", detailLength: 900 * 1024 }} />
+    </ItemDetailContext.Provider>
+  );
+  fireEvent.click(screen.getByRole("button", { name: /Write a.ts/ }));
+  expect(expand).toHaveBeenLastCalledWith("f1", "tail");
 });
 
 it("summarizes a work group and counts its time only while it runs", () => {
