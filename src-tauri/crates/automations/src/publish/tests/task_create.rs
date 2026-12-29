@@ -628,3 +628,123 @@ fn a_test_run_shows_a_placeholder_for_the_issue_branch() {
         Some("linear_issue rendered no issue, and there is no branch to create the task on")
     );
 }
+
+/// `origin` has the branch, but stops answering after `answers` queries.
+fn origin_lost_after(answers: usize, out: Option<GithubFailure>) -> Arc<FakeForge> {
+    Arc::new(FakeForge {
+        remote_head: Some("abc".into()),
+        remote_error: Some(github_error(GithubFailure::Transient)),
+        remote_answers: answers,
+        out: out.map(github_error),
+        ..FakeForge::at("abc")
+    })
+}
+
+fn origin_back() -> Arc<FakeForge> {
+    Arc::new(FakeForge {
+        remote_head: Some("abc".into()),
+        ..FakeForge::at("abc")
+    })
+}
+
+fn creations(bridge: &FakeBridge) -> usize {
+    let called = methods(bridge);
+    called
+        .iter()
+        .filter(|method| *method == "task.create")
+        .count()
+}
+
+#[test]
+fn a_task_whose_origin_cannot_be_read_waits_for_github_before_creating_anything() {
+    let forge = origin_lost_after(0, Some(GithubFailure::Transient));
+    let bridge = Arc::new(tasks_bridge(Vec::new()));
+    let run = triaged("");
+    let effects = vec![Effect::TaskCreate(review())];
+    let mut held = publisher(&forge, &bridge);
+
+    let (published, recorded) = run.try_publish(&mut held, 1, effects.clone());
+
+    assert_eq!(published.unwrap_err().kind, BlockKind::Unreachable);
+    assert_eq!(recorded, []);
+    assert!(held.take_task().is_none());
+    assert_eq!(creations(&bridge), 0);
+
+    let (report, recorded) = run.publish(&mut publisher(&origin_back(), &bridge), 1, effects);
+    assert_eq!(report.outcome, StepOutcome::Success);
+    assert_eq!(statuses(&recorded), [EffectStatus::Executed]);
+    assert_eq!(creations(&bridge), 1);
+}
+
+#[test]
+fn an_unreadable_origin_while_github_answers_fails_the_effect() {
+    let bridge = Arc::new(tasks_bridge(Vec::new()));
+
+    let (report, recorded) = triaged("").publish(
+        &mut publisher(&origin_lost_after(0, None), &bridge),
+        1,
+        vec![Effect::TaskCreate(review())],
+    );
+
+    assert_eq!(report.cause.as_deref(), Some("Transient"));
+    assert_eq!(statuses(&recorded), [EffectStatus::Failed]);
+    assert_eq!(creations(&bridge), 0);
+}
+
+#[test]
+fn a_task_created_before_github_went_out_is_reused_when_it_is_back() {
+    let run = triaged("");
+    let effects = vec![Effect::TaskCreate(review())];
+    let bridge = Arc::new(tasks_bridge(Vec::new()));
+    let forge = origin_lost_after(1, Some(GithubFailure::Transient));
+
+    let (published, recorded) =
+        run.try_publish(&mut publisher(&forge, &bridge), 1, effects.clone());
+
+    assert_eq!(published.unwrap_err().kind, BlockKind::Unreachable);
+    assert_eq!(recorded, []);
+    assert_eq!(creations(&bridge), 1);
+
+    let created = listed_task("t2", "feature/review", &["r2", "r1"], None);
+    let bridge = Arc::new(tasks_bridge(vec![created]));
+    let (report, recorded) = run.publish(&mut publisher(&origin_back(), &bridge), 1, effects);
+    assert_eq!(report.outcome, StepOutcome::Success);
+    assert_eq!(recorded[0].reference.as_deref(), Some("t2"));
+    assert_eq!(creations(&bridge), 0);
+}
+
+/// How a creation that fails in the app ends while GitHub is out.
+fn failed_creation(effect: TaskCreateEffect) -> Result<StepReport, AgentBlock> {
+    let forge = Arc::new(FakeForge {
+        remote_head: Some("abc".into()),
+        out: Some(github_error(GithubFailure::Transient)),
+        ..FakeForge::at("abc")
+    });
+    let bridge = Arc::new(FakeBridge::answering(|method, _| match method {
+        "workspace.list" => ok(workspaces()),
+        "task.list" => ok(json!([])),
+        _ => failure("create_failed"),
+    }));
+    let effects = vec![Effect::TaskCreate(effect)];
+    triaged("")
+        .try_publish(&mut publisher(&forge, &bridge), 1, effects)
+        .0
+}
+
+#[test]
+fn a_checkout_of_origin_that_fails_while_github_is_out_waits() {
+    let block = failed_creation(review()).unwrap_err();
+    assert_eq!(block.kind, BlockKind::Unreachable);
+}
+
+#[test]
+fn a_creation_that_needs_nothing_from_origin_fails_even_while_github_is_out() {
+    let report = failed_creation(TaskCreateEffect {
+        from_remote: Vec::new(),
+        ..review()
+    });
+    assert_eq!(
+        report.unwrap().cause.as_deref(),
+        Some("create_failed happened")
+    );
+}

@@ -1,4 +1,6 @@
+use super::waits::settles;
 use super::*;
+use wtm_base::test_support::write_executable;
 
 const TRIAGED: &str = r#"{"verdict":"pass","summary":"feature/review","findings":[]}"#;
 
@@ -152,4 +154,93 @@ steps:
     let places = harness.sessions.places.lock().unwrap();
     assert!(places[0].is_scratch());
     assert_eq!(places[1].id, "t-review");
+}
+
+/// Creates tasks as `TaskBridge` does, in a workspace whose repository is a real clone.
+struct CloneBridge {
+    tasks: TaskBridge,
+    clone: PathBuf,
+    created: Mutex<usize>,
+}
+
+impl OperationsBridge for CloneBridge {
+    fn call(&self, method: &str, params: Value) -> Value {
+        if method == "task.create" {
+            *self.created.lock().unwrap() += 1;
+        }
+        let mut answer = self.tasks.call(method, params);
+        if method == "workspace.list" {
+            answer["data"][0]["repos"][0]["localPath"] = json!(self.clone);
+        }
+        answer
+    }
+}
+
+#[test]
+fn a_taskless_item_waits_for_github_to_create_its_task_and_goes_on_after_a_restart() {
+    let steps = r#"target: { workspace: Acme, task: none }
+agent: { id: claude }
+authorization: { allow: [task_create] }
+steps:
+  - id: open
+    publish:
+      - wtm.task_create: { branch: feature/review, repos: rails, from_remote: rails }
+  - id: check
+    command: [/bin/sh, -c, 'printf "%s" "$WTM_TASK_ID" > out.txt']
+"#;
+    let (remote, clone) = pushable();
+    git(&clone.0, &["push", "-q", "origin", "HEAD:feature/review"]);
+    let origin = remote.0.to_string_lossy().into_owned();
+    let unreachable = "/nonexistent/wtm-remote";
+    git(&clone.0, &["remote", "set-url", "origin", unreachable]);
+
+    let mut harness = Harness::new(steps, FakeTasks::default(), FakeSessions::default());
+    let outage = harness.scratch.0.join("gh-error");
+    fs::write(&outage, "gh: HTTP 503").unwrap();
+    let gh = harness.scratch.0.join("gh");
+    let script = format!(
+        "#!/bin/sh\nif [ -f '{0}' ]; then cat '{0}' >&2; exit 1; fi\n",
+        outage.display()
+    );
+    write_executable(&gh, &script);
+    let bridge = Arc::new(CloneBridge {
+        tasks: TaskBridge(clone.0.clone(), json!([])),
+        clone: clone.0.clone(),
+        created: Mutex::default(),
+    });
+    let executor = |harness: &Harness| {
+        RoutineExecutor::new(
+            harness.scratch.store(),
+            Arc::new(DirectoryDefinitions(harness.scratch.0.join("automations"))),
+            harness.tasks.clone(),
+            harness.sessions.clone(),
+            Arc::new(CliForge::with(&gh.to_string_lossy(), isolated_git())),
+            bridge.clone(),
+        )
+    };
+    harness.executor = executor(&harness);
+
+    let run = harness.run();
+
+    let attempt = &run.items[0].steps[0];
+    assert_eq!((attempt.attempt, attempt.status), (1, StepStatus::Waiting));
+    let cause = attempt.cause.as_deref().unwrap();
+    assert!(cause.starts_with("github_unreachable: "), "{cause}");
+    assert_eq!(*bridge.created.lock().unwrap(), 0);
+
+    let restarted = harness.rearm(executor(&harness), &run.id);
+    git(&clone.0, &["remote", "set-url", "origin", &origin]);
+    fs::remove_file(&outage).unwrap();
+    harness.check_agent(&restarted);
+
+    settles(&harness, &run.id, RunStatus::Completed);
+    let run = harness.state(&run.id);
+    assert_eq!(effects(&run, "open"), [EffectStatus::Executed]);
+    assert_eq!(run.items[0].steps[0].attempt, 1);
+    assert_eq!(run.task_id.as_deref(), Some("t-review"));
+    assert_eq!(*bridge.created.lock().unwrap(), 1);
+    assert_eq!(
+        fs::read_to_string(clone.0.join("out.txt")).unwrap(),
+        "t-review"
+    );
 }

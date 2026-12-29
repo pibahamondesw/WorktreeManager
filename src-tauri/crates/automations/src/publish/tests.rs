@@ -36,6 +36,9 @@ impl Drop for TempDir {
 struct FakeForge {
     head: String,
     remote_head: Option<String>,
+    /// What reading `origin` fails with, once it has answered `remote_answers` times.
+    remote_error: Option<GithubError>,
+    remote_answers: usize,
     push_error: Option<GithubError>,
     /// What every call about a PR fails with.
     pr_error: Option<GithubError>,
@@ -93,8 +96,13 @@ impl Forge for FakeForge {
     }
 
     fn remote_head(&self, _: &Path, branch: &str) -> Result<Option<String>, GithubError> {
-        self.call(format!("remote_head {branch}"));
-        Ok(self.remote_head.clone())
+        let call = format!("remote_head {branch}");
+        self.call(call.clone());
+        let asked = self.calls().iter().filter(|made| **made == call).count();
+        match &self.remote_error {
+            Some(error) if asked > self.remote_answers => Err(error.clone()),
+            _ => Ok(self.remote_head.clone()),
+        }
     }
 
     fn push(
