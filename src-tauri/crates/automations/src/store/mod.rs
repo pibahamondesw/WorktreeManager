@@ -373,6 +373,10 @@ impl RunStore {
         Ok(self.automation_dir(name)?.join("runs").join(run_id))
     }
 
+    pub(crate) fn events_path(&self, name: &str, run_id: &str) -> Result<PathBuf, String> {
+        Ok(self.run_dir(name, run_id)?.join(EVENTS_FILE))
+    }
+
     pub fn run_ids(&self, name: &str) -> Result<Vec<String>, String> {
         run_ids(&self.automation_dir(name)?.join("runs"))
     }
@@ -388,7 +392,7 @@ impl RunStore {
     /// The run's log as recorded, oldest first.
     pub fn events(&self, name: &str, run_id: &str) -> Result<Vec<LoggedEvent>, String> {
         self.run(name, run_id)?;
-        let path = self.run_dir(name, run_id)?.join(EVENTS_FILE);
+        let path = self.events_path(name, run_id)?;
         parse_log(&fs::read_to_string(path).map_err(|e| e.to_string())?)
     }
 

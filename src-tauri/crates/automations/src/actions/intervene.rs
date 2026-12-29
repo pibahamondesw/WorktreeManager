@@ -347,7 +347,7 @@ fn pick<'a>(run: &'a RunState, item: Option<&str>) -> Result<&'a ItemState, Stri
     }
 }
 
-fn taken_over(item: &ItemState) -> bool {
+pub(crate) fn taken_over(item: &ItemState) -> bool {
     item.status == ItemStatus::Paused && item.cause.as_deref() == Some(HUMAN_TAKEOVER)
 }
 
@@ -496,7 +496,7 @@ fn exhausted_counter(item: &ItemState) -> Option<String> {
     (item.status == ItemStatus::Blocked && item.counters.contains_key(cause)).then(|| cause.clone())
 }
 
-fn blocked_by(item: &ItemState, cause: &str) -> bool {
+pub(crate) fn blocked_by(item: &ItemState, cause: &str) -> bool {
     item.status == ItemStatus::Blocked && item.cause.as_deref() == Some(cause)
 }
 

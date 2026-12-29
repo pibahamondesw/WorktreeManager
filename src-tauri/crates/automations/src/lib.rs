@@ -5,6 +5,7 @@ pub mod command;
 pub mod concurrency;
 pub mod decisions;
 pub mod definition;
+pub mod inbox;
 pub mod instants;
 mod limits;
 pub mod operator;
