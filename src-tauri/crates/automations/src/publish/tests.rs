@@ -300,7 +300,7 @@ struct Run {
     pushed: Vec<String>,
     published: Vec<(&'static str, String)>,
     chats: Vec<String>,
-    done: Vec<RunEvent>,
+    done: usize,
     variables: Vec<(String, String)>,
     missing_task: Option<String>,
     /// A step without a task, which works in a scratch directory.
@@ -323,7 +323,7 @@ impl Run {
             pushed: Vec::new(),
             published: Vec::new(),
             chats: Vec::new(),
-            done: Vec::new(),
+            done: 0,
             variables: Vec::new(),
             missing_task: None,
             taskless: false,
@@ -394,9 +394,13 @@ impl Run {
             pushed: &self.pushed,
             published: &self.published,
             chats: &self.chats,
-            done: &self.done,
+            done: self.done,
         };
-        let report = publisher.publish(&request, &effects, &scope);
+        let mut recorded = Vec::new();
+        let report = publisher.publish(&request, &effects, &scope, &mut |events| {
+            recorded.extend(events);
+            Ok(())
+        });
         let mut events = vec![
             RunEvent::ItemCreated {
                 item: ITEM.into(),
@@ -418,7 +422,6 @@ impl Run {
                 head: None,
             },
         ];
-        let recorded = publisher.drain_events();
         *self.recorded.borrow_mut() = recorded.clone();
         events.extend(recorded);
         let run = reduce(
@@ -1914,7 +1917,7 @@ fn an_effect_github_refuses_while_out_of_service_holds_the_step_back() {
 }
 
 #[test]
-fn effects_done_before_waiting_are_recorded_again_without_running() {
+fn effects_already_done_in_the_attempt_do_not_run_again() {
     let bridge = Arc::new(FakeBridge::answering(|_, _| {
         ok(json!({ "identifier": "ENG-1", "changed": true }))
     }));
@@ -1925,29 +1928,67 @@ fn effects_done_before_waiting_are_recorded_again_without_running() {
         Effect::PrReady { repo: "r1".into() },
     ];
     let mut run = Run::all();
-    let out = Arc::new(FakeForge {
-        pr_error: Some(github_error(GithubFailure::RateLimited)),
-        ..FakeForge::at("abc")
-    });
-    let (held, _) = run.try_publish(&mut publisher(&out, &bridge), 1, effects.clone());
-    assert_eq!(held.unwrap_err().kind, BlockKind::UsageLimit);
-    run.done = run
-        .recorded
-        .borrow()
-        .iter()
-        .map(already_published)
-        .collect();
+    run.done = 1;
 
-    let back = Arc::new(FakeForge::with_pr(true));
-    let (report, recorded) = run.publish(&mut publisher(&back, &bridge), 1, effects);
+    let forge = Arc::new(FakeForge::with_pr(true));
+    let (report, recorded) = run.publish(&mut publisher(&forge, &bridge), 1, effects);
 
     assert_eq!(report.outcome, StepOutcome::Success);
-    assert_eq!(
-        statuses(&recorded),
-        [EffectStatus::Reconciled, EffectStatus::Executed]
-    );
-    assert_eq!(recorded[0].reference.as_deref(), Some("ENG-1"));
-    assert_eq!(bridge.calls().len(), 1);
+    assert_eq!(statuses(&recorded), [EffectStatus::Executed]);
+    assert_eq!(recorded[0].effect, "github.pr_ready");
+    assert!(bridge.calls().is_empty());
+}
+
+fn effect_of_attempt(attempt: u32, effect: &str, status: EffectStatus) -> RunEvent {
+    RunEvent::EffectRecorded {
+        item: ITEM.into(),
+        step: "publish".into(),
+        attempt,
+        effect: effect.into(),
+        status,
+        detail: None,
+        reference: None,
+        warnings: Vec::new(),
+        output: None,
+    }
+}
+
+fn done_in_second_attempt(history: &[RunEvent], effects: &[Effect]) -> Vec<RunEvent> {
+    let step = step(effects.to_vec());
+    let request = StepRequest {
+        item: ITEM,
+        step: &step,
+        attempt: 2,
+        stage: None,
+        active_time_left: Duration::from_secs(60),
+    };
+    done_effects(history, &request, effects)
+}
+
+#[test]
+fn an_attempt_goes_on_from_its_first_effect_that_did_not_go_through() {
+    let pushed = effect_of_attempt(2, "git.push", EffectStatus::Reconciled);
+    let history = [
+        effect_of_attempt(1, "git.push", EffectStatus::Executed),
+        effect_of_attempt(1, "github.pr_ready", EffectStatus::Executed),
+        pushed.clone(),
+        effect_of_attempt(2, "github.pr_ready", EffectStatus::Failed),
+    ];
+    let effects = [push(), Effect::PrReady { repo: "r1".into() }];
+
+    assert_eq!(done_in_second_attempt(&history, &effects), [pushed]);
+}
+
+#[test]
+fn an_effect_an_older_version_recorded_again_counts_as_done_once() {
+    let pushed = effect_of_attempt(2, "git.push", EffectStatus::Executed);
+    let history = [
+        pushed.clone(),
+        effect_of_attempt(2, "git.push", EffectStatus::Reconciled),
+    ];
+    let effects = [push(), push()];
+
+    assert_eq!(done_in_second_attempt(&history, &effects), [pushed]);
 }
 
 #[test]

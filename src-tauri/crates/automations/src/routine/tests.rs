@@ -1566,6 +1566,7 @@ mod missing_task;
 mod operator;
 mod outages;
 mod outputs;
+mod publish_quit;
 mod resume;
 mod selector_agent;
 mod spending;

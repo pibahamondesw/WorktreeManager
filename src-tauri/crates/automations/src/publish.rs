@@ -24,7 +24,9 @@ use super::definition::{
 use super::outages::github_block;
 use super::pipeline::{StepReport, StepRequest};
 use super::routine::{render, OperationsBridge, ResolvedTask};
-use super::store::events::{EffectStatus, LoggedEvent, ProcessEnd, RunEvent, StepOutcome, Verdict};
+use super::store::events::{
+    EffectStatus, LoggedEvent, ProcessEnd, RunEvent, StepOutcome, Verdict, ROUTINE_ITEM,
+};
 use wtm_base::agent_session::AgentBlock;
 use wtm_base::github::{GithubError, GithubFailure};
 
@@ -137,8 +139,9 @@ pub struct PublishScope<'a> {
     pub published: &'a [(&'static str, String)],
     /// The `agent:conversation` of the chats this step's `wtm.chat_open` effects opened so far.
     pub chats: &'a [String],
-    /// What the attempt's first effects recorded before it waited for GitHub: they do not run again.
-    pub done: &'a [RunEvent],
+    /// How many of the attempt's first effects went through before it waited for GitHub or the app
+    /// quit: they do not run again.
+    pub done: usize,
 }
 
 enum Stop {
@@ -222,7 +225,6 @@ pub struct Publisher {
     /// The task a `wtm.task_create` effect resolved, and whether it created it; the effects after
     /// it, and the item's next steps, work in it.
     task: Option<(ResolvedTask, bool)>,
-    events: Vec<RunEvent>,
 }
 
 impl Publisher {
@@ -235,7 +237,6 @@ impl Publisher {
             values: BTreeMap::new(),
             marker: None,
             task: None,
-            events: Vec::new(),
         }
     }
 
@@ -249,16 +250,17 @@ impl Publisher {
         Self { counts, ..self }
     }
 
-    /// Runs the effects in order; the first that does not go through ends the attempt, or holds
-    /// it back, unrecorded, when what failed is GitHub.
+    /// Runs the effects in order, handing `record` the events of each as soon as it ends; an effect
+    /// it cannot record is the last. The first that does not go through ends the attempt, or holds it
+    /// back, unrecorded, when what failed is GitHub.
     pub fn publish(
         &mut self,
         request: &StepRequest,
         effects: &[Effect],
         scope: &PublishScope,
+        record: &mut dyn FnMut(Vec<RunEvent>) -> Result<(), String>,
     ) -> Result<StepReport, AgentBlock> {
-        self.events.extend(scope.done.iter().cloned());
-        for effect in effects.iter().skip(scope.done.len()) {
+        for effect in effects.iter().skip(scope.done) {
             let resolved = self.task.as_ref().map(|(task, _)| task.clone());
             let scope = &PublishScope {
                 task: resolved.as_ref().unwrap_or(scope.task),
@@ -269,7 +271,11 @@ impl Publisher {
             if let Some(Stop::Hold(block)) = outcome.stop {
                 return Err(block);
             }
-            self.record(request, effect, &outcome);
+            let switched = self.switched_task(request, scope.task);
+            let recorded = effect_recorded(request, effect, &outcome);
+            if let Err(cause) = record(switched.into_iter().chain([recorded]).collect()) {
+                return Ok(report(StepOutcome::Failure, None, Some(cause)));
+            }
             let (verdict, cause) = match outcome.stop {
                 Some(Stop::Fail(cause)) => (None, cause),
                 Some(Stop::Block(cause)) => (Some(Verdict::Blocked), cause),
@@ -302,28 +308,20 @@ impl Publisher {
         }
     }
 
-    pub fn drain_events(&mut self) -> Vec<RunEvent> {
-        std::mem::take(&mut self.events)
-    }
-
     /// The task a `wtm.task_create` effect resolved since the last call, and whether it created
     /// it.
     pub fn take_task(&mut self) -> Option<(ResolvedTask, bool)> {
         self.task.take()
     }
 
-    fn record(&mut self, request: &StepRequest, effect: &Effect, outcome: &Outcome) {
-        self.events.push(RunEvent::EffectRecorded {
-            item: request.item.to_string(),
-            step: request.step.id.clone(),
-            attempt: request.attempt,
-            effect: effect.name().to_string(),
-            status: outcome.status,
-            detail: outcome.detail.clone(),
-            reference: outcome.reference.clone(),
-            warnings: outcome.warnings.clone(),
-            output: outcome.output.clone(),
-        });
+    /// The event that moves the item to the task an effect resolved, unless it is `current`.
+    fn switched_task(&self, request: &StepRequest, current: &ResolvedTask) -> Option<RunEvent> {
+        let (task, created) = self.task.as_ref()?;
+        (task.id != current.id).then(|| RunEvent::TaskResolved {
+            task_id: task.id.clone(),
+            created: *created,
+            item: (request.item != ROUTINE_ITEM).then(|| request.item.to_string()),
+        })
     }
 
     fn effect(&mut self, request: &StepRequest, effect: &Effect, scope: &PublishScope) -> Outcome {
@@ -937,6 +935,20 @@ impl Publisher {
     }
 }
 
+fn effect_recorded(request: &StepRequest, effect: &Effect, outcome: &Outcome) -> RunEvent {
+    RunEvent::EffectRecorded {
+        item: request.item.to_string(),
+        step: request.step.id.clone(),
+        attempt: request.attempt,
+        effect: effect.name().to_string(),
+        status: outcome.status,
+        detail: outcome.detail.clone(),
+        reference: outcome.reference.clone(),
+        warnings: outcome.warnings.clone(),
+        output: outcome.output.clone(),
+    }
+}
+
 /// What an effect on the item's task does once the task is deleted: a deletion is already done,
 /// and the others are skipped. Linear effects and `wtm.task_create` do not need it.
 fn without_task(effect: &Effect, missing_task: Option<&str>) -> Option<Outcome> {
@@ -1187,46 +1199,56 @@ pub fn opened_chats<'a>(
     opened.collect()
 }
 
-/// What the effects of `request`'s attempt that went through recorded before it last began to wait
-/// for GitHub, as already published.
-pub fn done_before_waiting<'a>(
+/// What the first `effects` of `request`'s attempt recorded, up to the one it has to go on from.
+pub fn done_effects<'a>(
     events: impl IntoIterator<Item = &'a RunEvent>,
     request: &StepRequest,
+    effects: &[Effect],
 ) -> Vec<RunEvent> {
-    let of_attempt = |item: &str, step: &str, attempt: u32| {
-        item == request.item && step == request.step.id && attempt == request.attempt
-    };
-    let (mut done, mut recorded) = (Vec::new(), Vec::new());
+    let mut done = Vec::new();
     for event in events {
-        match event {
-            RunEvent::WaitArmed {
-                item,
-                step,
-                attempt,
-                ..
-            } if of_attempt(item, step, *attempt) => done = std::mem::take(&mut recorded),
-            RunEvent::EffectRecorded {
-                item,
-                step,
-                attempt,
-                ..
-            } if of_attempt(item, step, *attempt) => recorded.push(already_published(event)),
-            _ => {}
+        let RunEvent::EffectRecorded {
+            item,
+            step,
+            attempt,
+            effect,
+            ..
+        } = event
+        else {
+            continue;
+        };
+        let of_attempt = item == request.item
+            && *step == request.step.id
+            && *attempt == request.attempt
+            && went_through(event);
+        let next = effects.get(done.len()).map(Effect::name);
+        let copied = done.iter().any(|earlier| copies(event, earlier));
+        if of_attempt && !copied && next == Some(effect.as_str()) {
+            done.push(event.clone());
         }
     }
     done
 }
 
-fn already_published(event: &RunEvent) -> RunEvent {
-    let mut event = event.clone();
-    if let RunEvent::EffectRecorded {
-        status: status @ EffectStatus::Executed,
-        ..
-    } = &mut event
-    {
+/// Whether `event` is `earlier` recorded again as reconciled, as earlier versions did when an
+/// attempt that waited for GitHub went on.
+fn copies(event: &RunEvent, earlier: &RunEvent) -> bool {
+    let mut copy = earlier.clone();
+    if let RunEvent::EffectRecorded { status, .. } = &mut copy {
         *status = EffectStatus::Reconciled;
     }
-    event
+    *event == copy
+}
+
+/// Whether `event` does not record an effect that ended its attempt.
+pub fn went_through(event: &RunEvent) -> bool {
+    !matches!(
+        event,
+        RunEvent::EffectRecorded {
+            status: EffectStatus::Denied | EffectStatus::Capped | EffectStatus::Failed,
+            ..
+        }
+    )
 }
 
 /// The commits `item`'s `git.push` effects pushed or found on `origin`, oldest first.

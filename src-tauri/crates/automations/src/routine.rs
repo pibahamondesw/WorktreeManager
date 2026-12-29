@@ -47,8 +47,8 @@ use super::pipeline::{
     drive, Execution, ItemMachine, Pipeline, RunLog, StepExecutor, StepReport, StepRequest,
 };
 use super::publish::{
-    done_before_waiting, effect_counts, opened_chats, published_values, pushed_commits,
-    upserted_marker, Forge, PublishScope, Publisher,
+    done_effects, effect_counts, opened_chats, published_values, pushed_commits, upserted_marker,
+    went_through, Forge, PublishScope, Publisher,
 };
 use super::scheduler::{is_active, record_failure, Executor, RunRequest};
 use super::selector::github::GithubPullRequests;
@@ -79,6 +79,7 @@ use wtm_base::agents::permission::{Grant, UnattendedMode};
 /// Why a campaign's item fails on the step that would choose a routine's item in its place.
 const ITEM_ALREADY_DEFINED: &str = "item_already_defined";
 const NOOP_REPLY: &str = "NOOP";
+const APP_QUIT: &str = "app_quit";
 /// Longest reply kept in the run log as a step's output.
 const MAX_RECORDED_REPLY: usize = 64 * 1024;
 const SESSION_NAME_CHARS: usize = 60;
@@ -669,6 +670,7 @@ impl RoutineExecutor {
             settled: Vec::new(),
             prior: Vec::new(),
             evidence: Vec::new(),
+            logged_evidence: 0,
             quitting: &self.quitting,
             shared_conversation: None,
             interrupted_conversation: None,
@@ -860,6 +862,8 @@ struct ItemSteps<'a> {
     prior: Vec<PriorStep>,
     /// Evidence of the current attempt, recorded before its result.
     evidence: Vec<RunEvent>,
+    /// How many of the first events of `evidence` the run log already has.
+    logged_evidence: usize,
     quitting: &'a AtomicBool,
     /// A resumed item's shared conversation, by agent, for its next shared session.
     shared_conversation: Option<(String, String)>,
@@ -899,7 +903,8 @@ impl StepExecutor for ItemSteps<'_> {
     }
 
     fn drain_events(&mut self) -> Vec<RunEvent> {
-        std::mem::take(&mut self.evidence)
+        let logged = std::mem::take(&mut self.logged_evidence);
+        std::mem::take(&mut self.evidence).split_off(logged)
     }
 
     fn halted(&self) -> bool {
@@ -1151,7 +1156,7 @@ impl<'a> ItemSteps<'a> {
         let published = published_values(&history, request.item);
         let events = history.iter().map(|logged| &logged.event);
         let chats = opened_chats(events, request.item, &request.step.id);
-        let done = done_before_waiting(history.iter().map(|logged| &logged.event), request);
+        let done = done_effects(history.iter().map(|logged| &logged.event), request, effects);
         let definition = self.definition;
         let repo_names: BTreeMap<_, _> = definition
             .target
@@ -1177,12 +1182,30 @@ impl<'a> ItemSteps<'a> {
             pushed: &pushed,
             published: &published,
             chats: &chats,
-            done: &done,
+            done: done.len(),
         };
-        let published = self.publisher.publish(request, effects, &scope);
-        self.evidence.extend(self.publisher.drain_events());
-        if let Some((task, created)) = self.publisher.take_task() {
-            self.switch_task(request, task, created);
+        self.logged_evidence = done.len();
+        self.evidence.extend(done);
+        let mut record = |events: Vec<RunEvent>| {
+            let quitting = self.quitting.load(Ordering::SeqCst);
+            if quitting && !events.iter().all(went_through) {
+                return Err(APP_QUIT.to_string());
+            }
+            self.evidence.extend(events.iter().cloned());
+            for event in events {
+                self.log.append(event)?;
+                self.logged_evidence += 1;
+            }
+            if quitting {
+                return Err(APP_QUIT.to_string());
+            }
+            Ok(())
+        };
+        let published = self
+            .publisher
+            .publish(request, effects, &scope, &mut record);
+        if let Some((task, _)) = self.publisher.take_task() {
+            self.switch_task(task);
         }
         published.map_or_else(
             |block| {
@@ -1196,15 +1219,10 @@ impl<'a> ItemSteps<'a> {
 
     /// The item's next steps work in `task`. Its conversations stay in the task they ran in, so
     /// the next agent step starts a new one.
-    fn switch_task(&mut self, request: &StepRequest, task: ResolvedTask, created: bool) {
+    fn switch_task(&mut self, task: ResolvedTask) {
         if task.id == self.task.id {
             return;
         }
-        self.evidence.push(RunEvent::TaskResolved {
-            task_id: task.id.clone(),
-            created,
-            item: (request.item != ROUTINE_ITEM).then(|| request.item.to_string()),
-        });
         self.commands.context_mut().switch_task(&task);
         self.task = task;
         self.missing_task = None;
