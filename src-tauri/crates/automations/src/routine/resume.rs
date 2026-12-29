@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use std::thread;
 
 use super::super::definition::{AgentStep, AutomationDefinition, StepKind, TaskMode};
+use super::super::outputs::recorded_by;
 use super::super::pipeline::RunLog;
 use super::super::scheduler::RunRequest;
 use super::super::store::events::{ItemStatus, LoggedEvent, RunEvent, RunStatus, StepStatus};
@@ -250,6 +251,8 @@ impl ItemSteps<'_> {
                 } if *item == self.item.id && finished(*status) => {
                     cost_stopped = (cause.as_deref() == Some(COST_BUDGET)).then(|| step.clone());
                     taken_over = None;
+                    self.evidence
+                        .retain(|event| recorded_by(event, step, *attempt));
                     self.keep_prior(PriorStep {
                         step: step.clone(),
                         attempt: *attempt,

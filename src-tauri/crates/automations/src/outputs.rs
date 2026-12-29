@@ -93,10 +93,12 @@ impl StepOutputs {
                 RunEvent::StepStatus {
                     item: of,
                     step,
+                    attempt,
                     status,
                     outcome: Some(outcome),
                     ..
                 } if of == item && finished(*status) => {
+                    evidence.retain(|event| recorded_by(event, step, *attempt));
                     outputs.record(step, *outcome, attempt_result(evidence.drain(..)).as_ref());
                 }
                 _ => {}
@@ -144,6 +146,18 @@ impl StepOutputs {
     pub fn to_json(&self) -> Vec<u8> {
         Value::Object(self.0.clone()).to_string().into_bytes()
     }
+}
+
+/// Whether `event` is evidence that `step`'s `attempt` recorded. An attempt a crash cut short
+/// leaves evidence in the run log without ever finishing.
+pub fn recorded_by(event: &RunEvent, step: &str, attempt: u32) -> bool {
+    matches!(
+        event,
+        RunEvent::StepOutput { step: of, attempt: number, .. }
+        | RunEvent::StepReceipt { step: of, attempt: number, .. }
+        | RunEvent::EffectRecorded { step: of, attempt: number, .. }
+            if of == step && *number == attempt
+    )
 }
 
 /// What a finished attempt produced: its recorded result, or else the effects it recorded.

@@ -1,5 +1,6 @@
 use super::campaign::wait_until;
 use super::*;
+use crate::actions::intervene::RetryDefinition;
 
 const HAND_OVER: &str = "authorization: { allow: [chat_open, task_log], caps: { chat_open: 1 } }
 steps:
@@ -7,6 +8,18 @@ steps:
     publish:
       - wtm.chat_open: { agent: claude, message: Review }
       - wtm.task_log: { entry: Handed over }
+";
+const HAND_OVER_AFTER_CHECK: &str =
+    "authorization: { allow: [chat_open, task_log], caps: { chat_open: 2 } }
+steps:
+  - id: check
+    command: [/usr/bin/true]
+  - id: hand
+    publish:
+      - wtm.chat_open: { agent: claude, message: Review }
+      - wtm.task_log: { entry: Handed over }
+  - id: report
+    agent: { prompt: \"Report {steps.check.result}.\" }
 ";
 const HAND_OVER_AGAIN: &str = "  - id: again
     publish:
@@ -91,8 +104,13 @@ struct HeldRun {
 impl HeldRun {
     /// Starts a routine and stops it in its first call to `held`.
     fn at(steps: &str, held: &'static str) -> Self {
+        Self::in_tasks(steps, held, FakeTasks::default())
+    }
+
+    fn in_tasks(steps: &str, held: &'static str, tasks: FakeTasks) -> Self {
         let (answer, bridge) = HeldBridge::holding(held);
-        let mut harness = Harness::routine(steps, FakeSessions::default());
+        let frontmatter = format!("{TARGET}{steps}");
+        let mut harness = Harness::new(&frontmatter, tasks, FakeSessions::default());
         harness.executor = executor_with_bridge(&harness, &bridge);
         let request = harness.claim(false, now());
         harness.executor.execute(request.clone(), None);
@@ -115,6 +133,28 @@ impl HeldRun {
         self.harness.executor.quit();
         self.end_call(answer);
         self.harness.state_of(&self.request)
+    }
+
+    /// Leaves the run log as it was during the call, as if the app had crashed in it.
+    fn crash(&mut self) {
+        let run_dir = self
+            .harness
+            .scratch
+            .store()
+            .run_dir("demo", &self.request.run_id);
+        let log = run_dir.unwrap().join("events.jsonl");
+        let during_call = fs::read(&log).unwrap();
+        self.quit(app_closed());
+        fs::write(&log, during_call).unwrap();
+        self.harness.executor = executor_with_bridge(&self.harness, &self.bridge);
+    }
+
+    fn retry_from(&self, step: &str) -> RunState {
+        let run_id = &self.request.run_id;
+        self.harness
+            .retry_from(run_id, RetryDefinition::Current, Some(step))
+            .unwrap();
+        self.harness.settled(run_id)
     }
 
     fn restart(&self) -> RunState {
@@ -200,6 +240,27 @@ steps:
     assert_eq!(created.count(), 1);
     let places = held.harness.sessions.places.lock().unwrap();
     assert_eq!(places[0].id, "t-review");
+}
+
+#[test]
+fn a_step_retried_after_a_crash_does_not_take_the_effects_the_crash_left_as_its_result() {
+    let worktree = Scratch::new();
+    let tasks = FakeTasks {
+        worktree: Some(worktree.0.clone()),
+        ..FakeTasks::default()
+    };
+    let mut held = HeldRun::in_tasks(HAND_OVER_AFTER_CHECK, "task.log-append", tasks);
+    held.crash();
+    let run = held.restart();
+    assert_eq!(run.failure_reason, Some(FailureReason::Interrupted));
+    assert_eq!(effects(&run, "hand"), [EffectStatus::Executed]);
+    let no_value = Some("{steps.check.result} has no value for this run");
+
+    let run = held.retry_from("check");
+    assert_eq!(run.items[0].cause.as_deref(), no_value);
+
+    let run = held.retry_from("report");
+    assert_eq!(run.items[0].cause.as_deref(), no_value);
 }
 
 #[test]
