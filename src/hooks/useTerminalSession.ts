@@ -87,6 +87,7 @@ function useXterm(
 ) {
   const [status, setStatus] = useState<SessionStatus>({ kind: "connecting" });
   const [error, setError] = useState<string | null>(null);
+  const [inputError, setInputError] = useState<string | null>(null);
   const [selection, setSelection] = useState("");
   const termRef = useRef<Terminal | null>(null);
   const attachRef = useRef<() => Promise<void>>(async () => undefined);
@@ -140,6 +141,7 @@ function useXterm(
         pending.forEach((chunk) => term.write(chunk));
         pending.length = 0;
         attached = true;
+        setInputError(null);
         setStatus(result.status);
         term.focus();
       } catch (e) {
@@ -151,7 +153,15 @@ function useXterm(
     attachRef.current = attach;
     void attach();
 
-    const input = term.onData((data) => void terminalWrite(taskId, session, data));
+    const send = async (data: string) => {
+      try {
+        await terminalWrite(taskId, session, data);
+        if (!disposed) setInputError(null);
+      } catch (e) {
+        if (!disposed) setInputError(String(e));
+      }
+    };
+    const input = term.onData((data) => void send(data));
     const selecting = term.onSelectionChange(() => setSelection(term.getSelection()));
     const followTheme = () => {
       term.options.theme = xtermThemeFromCss();
@@ -196,5 +206,14 @@ function useXterm(
 
   const clearSelection = useCallback(() => termRef.current?.clearSelection(), []);
 
-  return { status, error, restart, focus, paste, selection, clearSelection };
+  return {
+    status,
+    error,
+    inputError: status.kind === "running" ? inputError : null,
+    restart,
+    focus,
+    paste,
+    selection,
+    clearSelection,
+  };
 }
