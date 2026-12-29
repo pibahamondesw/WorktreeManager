@@ -15,7 +15,7 @@ If the current directory already belongs to a task for this issue (see `wtm` →
 
 Gather the following, propose it in one short message, and wait for agreement:
 
-- **Issue** — fetch it with the user's Linear tooling: `id` (UUID), `identifier`, `title`, `branchName`. Without an issue, ask whether to create one; free-form tasks work but lose the Linear link.
+- **Issue** — fetch it with the user's Linear tooling: `id` (UUID), `identifier`, `title`, `branchName`. Without an issue, ask whether to create one, with `wtm linear issue-create` if there is no other Linear tooling; free-form tasks work but lose the Linear link.
 - **Workspace** — `wtm workspace list`; choose the one whose repositories the change touches. Ask if more than one fits.
 - **Repositories** — only the ones the change needs. A cross-repository change that merges together is one task with several members; changes that ship as separate PRs need separate issues (see `wtm-split-work`).
 
@@ -24,9 +24,12 @@ Gather the following, propose it in one short message, and wait for agreement:
 ```bash
 wtm task create --input - <<'JSON'
 {"workspaceId":"<id>","branchName":"<Linear branchName>","repoIds":["<id>"],
- "linearIssue":{"id":"<uuid>","identifier":"<ISSUE-1>","title":"<title>"}}
+ "linearIssue":{"id":"<uuid>","identifier":"<ISSUE-1>","title":"<title>"},
+ "startIssue":true}
 JSON
 ```
+
+`startIssue` moves the issue to In Progress; leave it out if the user's workflow does not expect it. It does nothing when the team has no state with that name.
 
 Creation waits for setup scripts. Report every `warnings` entry; setup warnings usually mean the repository needs `wtm-repo-setup`. After a connection error, check `wtm task list` before trying again.
 
@@ -35,6 +38,5 @@ Creation waits for setup scripts. Report every `warnings` entry; setup warnings 
 - Work only inside the returned `members[].path`; never edit the main checkout.
 - The app writes the task log; resolve it with the `task-log` skill and fill `## Context` if it is empty.
 - If the issue belongs to a larger effort, link or create a vault project (`wtm-vault-project`).
-- Move the issue to its in-progress state if the user's workflow expects it.
 
 Tell the user the branch, the worktree paths and the next step you propose.

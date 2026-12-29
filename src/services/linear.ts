@@ -1,4 +1,5 @@
 import { LinearClient, LinearGraphQLClient } from "@linear/sdk";
+import { validate as isUuid } from "uuid";
 import {
   CLOSED_LINEAR_STATE_TYPES,
   IssueLinearInfo,
@@ -105,6 +106,15 @@ interface IssuesBatchResponse {
       attachments: { nodes: GqlAttachmentNode[] };
     }>;
   };
+}
+
+export interface NewIssueInput {
+  /** UUID the issue takes; repeating it returns the issue already created with it. */
+  id: string;
+  /** Team key, id or name. */
+  team: string;
+  title: string;
+  description?: string;
 }
 
 /** A Linear issue an automation keeps through the marker in its description. */
@@ -273,6 +283,16 @@ const ISSUE_QUERY = `
   }
 `;
 
+const CREATED_ISSUE_QUERY = `
+  query CreatedIssue($id: String!) {
+    issue(id: $id) {
+      id identifier title branchName description priority updatedAt trashed
+      state { name type }
+      project { id name }
+    }
+  }
+`;
+
 const STARTABLE_ISSUE_QUERY = `
   query StartableIssue($id: String!) {
     issue(id: $id) {
@@ -333,6 +353,10 @@ function mapIssueNode(node: GqlIssueNode): LinearIssue {
     priority: node.priority,
     updatedAt: node.updatedAt,
   };
+}
+
+function matchesTeam(team: LinearTeam, wanted: string): boolean {
+  return [team.id, team.key.toLowerCase(), team.name.toLowerCase()].includes(wanted.toLowerCase());
 }
 
 function parseMetadata(metadata: string | Record<string, unknown>): unknown {
@@ -438,6 +462,11 @@ export class LinearService {
     this.viewerId = request;
     request.catch(() => (this.viewerId = undefined));
     return request;
+  }
+
+  /** Makes the next suggestions show what changed in Linear since the last ones. */
+  forgetSuggestions(): void {
+    this.suggestions.clear();
   }
 
   /** The viewer's open issues, or the ones matching `query`. Repeating a recent request reuses it. */
@@ -563,16 +592,49 @@ export class LinearService {
   }
 
   async listTeams(): Promise<LinearTeam[]> {
-    const teams = await this.client.teams();
+    const teams = await this.client.teams({ first: 250 });
     return teams.nodes.map((team) => ({ id: team.id, key: team.key, name: team.name }));
   }
 
-  async createIssue(input: {
-    teamId: string;
-    title: string;
-    description?: string;
-  }): Promise<LinearIssue> {
-    const assigneeId = await this.fetchViewerId();
+  /** Creates an issue assigned to the viewer, or returns the one an earlier attempt created. */
+  async createIssue(input: NewIssueInput): Promise<LinearIssue> {
+    const [assigneeId, teamId] = await Promise.all([this.fetchViewerId(), this.teamId(input.team)]);
+    const { id, title, description } = input;
+    try {
+      return await this.requestIssue({
+        id,
+        teamId,
+        title,
+        description: description || undefined,
+        assigneeId,
+      });
+    } catch (error) {
+      const created = await this.createdIssue(id).catch(() => null);
+      if (!created) throw error;
+      if (created.trashed)
+        throw new Error(`${created.identifier} was already created with this id and deleted`, {
+          cause: error,
+        });
+      return mapIssueNode(created);
+    }
+  }
+
+  private async teamId(wanted: string): Promise<string> {
+    if (isUuid(wanted)) return wanted;
+    const team = (await this.listTeams()).find((candidate) => matchesTeam(candidate, wanted));
+    if (!team) throw new Error(`Linear team ${wanted} not found`);
+    return team.id;
+  }
+
+  private async createdIssue(id: string): Promise<(GqlIssueNode & { trashed?: boolean }) | null> {
+    const res = await this.gql.rawRequest<
+      { issue: (GqlIssueNode & { trashed?: boolean }) | null },
+      Record<string, unknown>
+    >(CREATED_ISSUE_QUERY, { id });
+    return res.data!.issue;
+  }
+
+  private async requestIssue(input: Record<string, unknown>): Promise<LinearIssue> {
     const result = await this.gql.rawRequest<
       { issueCreate: { success: boolean; issue: GqlIssueNode | null } },
       Record<string, unknown>
@@ -589,18 +651,10 @@ export class LinearService {
         }
       }
     `,
-      {
-        input: {
-          teamId: input.teamId,
-          title: input.title,
-          description: input.description || undefined,
-          assigneeId,
-        },
-      }
+      { input }
     );
     const payload = result.data?.issueCreate;
     if (!payload?.success || !payload.issue) throw new Error("Linear rejected the issue creation");
-    this.suggestions.clear();
     return mapIssueNode(payload.issue);
   }
 
@@ -671,10 +725,7 @@ export class LinearService {
     const existing = await this.markedIssue(input.marker);
     if (existing) return this.reconcileMarkedIssue(existing, input, labels, warnings);
     const { viewer, teams, issueLabels } = await this.upsertContext(labels);
-    const wanted = input.team.toLowerCase();
-    const team = teams.nodes.find((candidate) =>
-      [candidate.id, candidate.key.toLowerCase(), candidate.name.toLowerCase()].includes(wanted)
-    );
+    const team = teams.nodes.find((candidate) => matchesTeam(candidate, input.team));
     if (!team) throw new Error(`Linear team ${input.team} not found`);
     const labelIds = labelIdsInTeam(labels, issueLabels.nodes, team, warnings);
     const [project, assigneeId] = await Promise.all([
@@ -777,15 +828,17 @@ export class LinearService {
     if (!result.success) throw new Error("Linear rejected the title update");
   }
 
-  async startIssue(issueId: string): Promise<void> {
+  /** Moves an issue not started yet to In Progress; false when there was nothing to move. */
+  async startIssue(issueId: string): Promise<boolean> {
     const res = await this.gql.rawRequest<StartableIssueResponse, Record<string, unknown>>(
       STARTABLE_ISSUE_QUERY,
       { id: issueId }
     );
     const { state, team } = res.data!.issue;
     const inProgress = team.states.nodes[0];
-    if (!["triage", "backlog", "unstarted"].includes(state.type) || !inProgress) return;
+    if (!["triage", "backlog", "unstarted"].includes(state.type) || !inProgress) return false;
     await this.updateIssue(issueId, { stateId: inProgress.id });
+    return true;
   }
 
   async getIssueStatus(issueId: string): Promise<{ name: string; type: string } | null> {

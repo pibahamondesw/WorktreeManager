@@ -9,7 +9,7 @@ import {
   setPrReadyPending,
 } from "./github";
 import { invoke } from "@tauri-apps/api/core";
-import { v4 as uuid } from "uuid";
+import { v4 as uuid, validate as isUuid } from "uuid";
 import {
   AgentId,
   PullRequestInfo,
@@ -24,7 +24,7 @@ import {
 } from "../types";
 import { isAbsolutePath, joinPath } from "../platform";
 import { compareTaskPins, linearIssueUrl } from "../utils";
-import { LinearService, MarkedIssueInput } from "./linear";
+import { LinearService, MarkedIssueInput, NewIssueInput } from "./linear";
 import { taskLinearStore } from "./taskLinear";
 import { canAutoShelve } from "./taskShelf";
 import { emitAppEvent, taskAppEvent } from "./automationEvents";
@@ -157,6 +157,8 @@ export interface CreateTaskInput {
     projectId?: string;
     projectName?: string;
   };
+  /** Moves the linked issue to In Progress once the task exists. */
+  startIssue?: boolean;
   /** The automation that creates the task. */
   automationId?: string;
   /** Ref each repository's new branch starts from, by repository id. */
@@ -837,6 +839,8 @@ export class Operations {
     progress: (message: string) => void = () => {},
     onReady?: TaskReady
   ): Promise<OperationResult<Task>> {
+    if (input.startIssue && !input.linearIssue)
+      throw new OperationError("invalid_params", "startIssue needs a linearIssue.");
     const reserved = await this.reserveWorktrees(input);
     const { task, workspace, editor, warnings, vault, defaultCheckouts } =
       await this.createReservedTask(input, reserved, progress).finally(() =>
@@ -848,6 +852,7 @@ export class Operations {
     }));
     const resolutions = new Map<string, RepoScriptsResolution>();
     const detectedPlans = new Map<string, DetectedSetupPlan | null>();
+    const issueStarted = input.startIssue ? this.startTaskIssue(task, warnings) : undefined;
     try {
       progress("Copying local configuration…");
       await Promise.all([
@@ -907,6 +912,7 @@ export class Operations {
           ).then((outcome) => this.saveSetupWaiting(task.id, member.repoId, outcome, warnings))
         )
       );
+      await issueStarted;
       warnings.sort(
         (a, b) =>
           task.members.findIndex((m) => m.repoId === a.repoId) -
@@ -917,6 +923,17 @@ export class Operations {
     } finally {
       endSetupRun(task.id, warnings);
       emitAppEvent(taskAppEvent("task.created", task));
+    }
+  }
+
+  private async startTaskIssue(task: Task, warnings: OperationWarning[]) {
+    try {
+      await this.startIssue(task.workspaceId, task.linearIssueId!);
+    } catch (error) {
+      warnings.push({
+        stage: "linear",
+        message: `Could not move ${task.linearIssueIdentifier} to In Progress: ${failureCause(error)}`,
+      });
     }
   }
 
@@ -1561,6 +1578,17 @@ export class Operations {
 
   private linear(workspaceId: string) {
     return new LinearService(this.linearKey(workspaceId));
+  }
+
+  /** Creates an issue; repeating the call with the same `id` returns the one it created. */
+  async createIssue(workspaceId: string, input: NewIssueInput) {
+    if (!isUuid(input.id))
+      throw new OperationError("invalid_params", "The issue id must be a UUID.");
+    return linearFailure(this.linear(workspaceId).createIssue(input));
+  }
+
+  async startIssue(workspaceId: string, issue: string) {
+    return { issue, started: await linearFailure(this.linear(workspaceId).startIssue(issue)) };
   }
 
   /** Automation effects: the issue marked in its description, created or retitled. */

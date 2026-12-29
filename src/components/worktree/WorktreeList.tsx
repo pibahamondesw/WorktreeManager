@@ -49,6 +49,7 @@ import { LinkIssueModal } from "./LinkIssueModal";
 import { SnoozeTaskModal } from "./SnoozeTaskModal";
 import { NewWorktreeModal } from "./NewWorktreeModal";
 import {
+  LinearIssue,
   PullRequestInfo,
   Task,
   TaskSurface,
@@ -57,6 +58,7 @@ import {
   EditorApp,
   GitStatus,
 } from "../../types";
+import { NewIssueInput } from "../../services/linear";
 import { TaskView } from "../task/TaskView";
 import { TaskEditorContext } from "../chat/markdownPreviewContext";
 import type { SetupControls } from "../task/TaskSetupProgress";
@@ -84,6 +86,7 @@ export interface TaskActions {
   setAutoShelve: (id: string, enabled: boolean) => Promise<void>;
   shelveTasks: (ids: string[]) => Promise<void>;
   reorderPinned: (id: string, targetId: string) => Promise<void>;
+  createIssue: (workspaceId: string, input: NewIssueInput) => Promise<LinearIssue>;
   linkIssue: (taskId: string, issue: string) => Promise<Task>;
   rename: (taskId: string, title: string) => Promise<Task>;
   markPrReady?: (taskId: string, pr: PullRequestInfo) => Promise<void>;
@@ -913,6 +916,7 @@ export function WorktreeList({
           onClose={() => setShowNew(false)}
           workspace={workspace}
           onCreated={onTaskCreated}
+          onCreateIssue={taskActions.createIssue}
           onOpenTask={onOpenTask}
           editorApp={editorApp}
           onOpenHint={showToast}
