@@ -55,6 +55,12 @@ fn last_page(nodes: Vec<Value>) -> Value {
         "pageInfo": { "hasNextPage": false, "endCursor": null } })
 }
 
+fn last_checks(nodes: Vec<Value>, runs: Value) -> Value {
+    let mut page = last_page(nodes);
+    page["checkRunCountsByState"] = runs;
+    page
+}
+
 fn pr_with_checks(contexts: Value) -> Value {
     let mut pr = open_pr(HEAD, Vec::new());
     pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"] = contexts;
@@ -78,7 +84,10 @@ fn a_failed_check_beyond_the_first_pages_fails_the_ci() {
     let forge = Paged::answering(vec![
         pr_with_checks(page_before("c1", vec![passed("a")])),
         pr_with_checks(page_before("c2", vec![passed("b")])),
-        pr_with_checks(last_page(vec![failed])),
+        pr_with_checks(last_checks(
+            vec![failed],
+            json!([{ "state": "SUCCESS", "count": 2 }, { "state": "FAILURE", "count": 1 }]),
+        )),
     ]);
 
     let evidence = json!({ "verdict": "ci_failed", "pr": PR_URL, "head": HEAD, "failed_checks": [
@@ -112,16 +121,38 @@ fn an_unresolved_thread_beyond_the_first_page_is_a_finding() {
 
 #[test]
 fn checks_are_green_once_every_page_passed() {
+    let mut last = last_checks(
+        vec![passed("b"), status("deploy", "SUCCESS")],
+        json!([{ "state": "SUCCESS", "count": 2 }, { "state": "FAILURE", "count": 0 }]),
+    );
+    last["statusContextCountsByState"] = json!([{ "state": "SUCCESS", "count": 1 }]);
     let forge = Paged::answering(vec![
         pr_with_checks(page_before("c1", vec![passed("a")])),
-        pr_with_checks(last_page(vec![passed("b")])),
+        pr_with_checks(last),
     ]);
     assert_eq!(verdict(&forge), green());
 }
 
 #[test]
+fn a_check_that_finishes_between_pages_does_not_hide_a_failed_one() {
+    let running = check_run("moved", "IN_PROGRESS", None);
+    let forge = Paged::answering(vec![
+        pr_with_checks(page_before("c1", vec![passed("a"), running])),
+        pr_with_checks(last_checks(
+            vec![passed("moved")],
+            json!([{ "state": "SUCCESS", "count": 2 }, { "state": "FAILURE", "count": 1 }]),
+        )),
+    ]);
+    assert_eq!(verdict(&forge), WatchVerdict::Pending);
+    assert_eq!(forge.queries().len(), 2);
+}
+
+#[test]
 fn a_head_that_moves_between_pages_decides_nothing() {
-    let mut moved = pr_with_checks(last_page(vec![passed("b")]));
+    let mut moved = pr_with_checks(last_checks(
+        vec![passed("b")],
+        json!([{ "state": "SUCCESS", "count": 2 }]),
+    ));
     moved["headRefOid"] = json!(NEW_HEAD);
     let forge = Paged::answering(vec![
         pr_with_checks(page_before("c1", vec![passed("a")])),
@@ -151,7 +182,10 @@ fn a_page_without_its_list_decides_nothing() {
 
 #[test]
 fn a_list_that_changes_size_between_pages_decides_nothing() {
-    let mut shrunk = last_page(vec![passed("b")]);
+    let mut shrunk = last_checks(
+        vec![passed("b")],
+        json!([{ "state": "SUCCESS", "count": 2 }]),
+    );
     shrunk["totalCount"] = json!(TOTAL - 1);
     let forge = Paged::answering(vec![
         pr_with_checks(page_before("c1", vec![passed("a")])),
