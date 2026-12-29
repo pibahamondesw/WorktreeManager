@@ -458,6 +458,37 @@ describe("agents out of service", () => {
   });
 });
 
+describe("missed GitHub activity", () => {
+  const githubMissed = {
+    "acme/api": { at: "2026-11-10T12:00:00.000Z", since: "2026-11-10T09:00:00.000Z" },
+  };
+
+  it("has one entry per repository, keyed by when it was noticed", () => {
+    const [missed] = inboxEntries([{ entry: entry(), runs: [run("1")], githubMissed }]);
+    expect(missed).toMatchObject({
+      key: "missed_activity:babysitter:acme/api:2026-11-10T12:00:00.000Z",
+      automation: "babysitter",
+      kind: "missed_activity",
+      title: "May have missed GitHub activity",
+      at: Date.parse("2026-11-10T12:00:00.000Z"),
+      target: null,
+      notify: true,
+    });
+    expect(missed.detail).toContain(
+      `Check older pull requests and failed runs of acme/api since ${new Date("2026-11-10T09:00:00.000Z").toLocaleString()}`
+    );
+  });
+
+  it("follows the automation's report policy", () => {
+    const reported = (inbox: ReportPolicy["inbox"], notify = true) =>
+      inboxEntries([
+        { entry: entry("a", { inbox, archiveNoop: true, notify }), runs: [], githubMissed },
+      ]);
+    expect(reported("never")).toEqual([]);
+    expect(reported("on_failure", false)[0].notify).toBe(false);
+  });
+});
+
 describe("freshEntries", () => {
   const item = (key: string, overrides: Partial<InboxItem> = {}): InboxItem => ({
     ...inboxEntries([{ entry: entry(), runs: [run("1")] }])[0],

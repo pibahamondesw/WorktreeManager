@@ -223,6 +223,14 @@ export interface AutomationState {
   variables?: Record<string, Override<VariableValue>>;
   /** Oldest first. */
   decisions?: Decision[];
+  /** By `owner/name` repository. */
+  github_missed?: Record<string, MissedActivity>;
+}
+
+/** Activity after `since` that GitHub triggers left unread at `at`. */
+export interface MissedActivity {
+  at: string;
+  since: string;
 }
 
 export type StepStatus =

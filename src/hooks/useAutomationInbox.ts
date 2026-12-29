@@ -114,7 +114,11 @@ export function useAutomationInbox(
   const items = useMemo(() => {
     const loaded = automations
       .filter(({ entry }) => entry.name in runs.byName)
-      .map(({ entry }) => ({ entry, runs: runs.byName[entry.name] }));
+      .map(({ entry, state }) => ({
+        entry,
+        runs: runs.byName[entry.name],
+        githubMissed: state?.github_missed,
+      }));
     return withMarks(inboxEntries(loaded, runs.outages), marks ?? EMPTY_INBOX_MARKS);
   }, [automations, runs, marks]);
 
