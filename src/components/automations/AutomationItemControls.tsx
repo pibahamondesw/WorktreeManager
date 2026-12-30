@@ -90,7 +90,7 @@ export function AutomationItemControls({
         {actions.includes("take_over") && (
           <Button
             variant="secondary"
-            className="h-6 px-2 text-xs"
+            size="xs"
             loading={busy === "take_over"}
             disabled={busy !== null}
             title="Stop the engine on this step and continue its conversation yourself"
@@ -112,7 +112,7 @@ export function AutomationItemControls({
             />
             <Button
               variant="secondary"
-              className="h-6 px-2 text-xs"
+              size="xs"
               loading={busy === "hand_back"}
               disabled={busy !== null}
               title="The pipeline goes on from this step"
@@ -136,7 +136,7 @@ export function AutomationItemControls({
             </select>
             <Button
               variant="secondary"
-              className="h-6 px-2 text-xs"
+              size="xs"
               loading={busy === "retry"}
               disabled={busy !== null}
               title="Run again from the step it stopped at; publish effects already done are not repeated"

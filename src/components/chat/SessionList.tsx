@@ -139,7 +139,7 @@ export function SessionList({
           {session.canRename && (
             <Button
               variant="ghost"
-              className="h-7 px-2 text-xs"
+              size="sm"
               disabled={busy}
               onClick={() =>
                 setRenaming({ agent: session.agent, id: session.id, title: session.title })
@@ -151,7 +151,7 @@ export function SessionList({
           {session.canArchive && !session.current && (
             <Button
               variant="ghost"
-              className="h-7 px-2 text-xs"
+              size="sm"
               disabled={busy}
               onClick={() =>
                 void act(() => chatSessionArchive(taskId, session.agent, folders, session.id))
@@ -168,7 +168,7 @@ export function SessionList({
   return (
     <Modal open={open} onClose={onClose} title="Conversations">
       <div className="px-6 py-3 border-b border-border">
-        <Button variant="secondary" className="h-8 text-xs" onClick={onNew}>
+        <Button variant="secondary" size="md" onClick={onNew}>
           <PlusIcon />
           New {describeAgent(agent, catalog).label} conversation
         </Button>

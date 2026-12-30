@@ -61,7 +61,7 @@ export function AutomationApproval({ title, request, onAnswer }: AutomationAppro
       />
       <div className="flex items-center gap-2">
         <Button
-          className="h-7 px-3 text-xs"
+          size="sm"
           loading={sending === "approve"}
           disabled={sending !== null}
           onClick={() => answer("approve")}
@@ -70,7 +70,7 @@ export function AutomationApproval({ title, request, onAnswer }: AutomationAppro
         </Button>
         <Button
           variant="secondary"
-          className="h-7 px-3 text-xs"
+          size="sm"
           loading={sending === "reject"}
           disabled={sending !== null}
           onClick={() => answer("reject")}

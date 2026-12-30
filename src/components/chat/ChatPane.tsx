@@ -511,11 +511,7 @@ export function ChatPane({
   const paneControls = (
     <>
       {conversationFiles.length > 0 && (
-        <Button
-          variant="ghost"
-          onClick={() => setChangesScope("conversation")}
-          className="h-7 px-2 text-xs"
-        >
+        <Button variant="ghost" onClick={() => setChangesScope("conversation")} size="sm">
           Changes <LineCounts {...totals(conversationFiles)} />
         </Button>
       )}
@@ -526,7 +522,7 @@ export function ChatPane({
           disabled={!latestReply || busy || aside.bringBackBlocked}
           title="Add the latest reply to the main chat's draft"
           onClick={() => latestReply && aside.onBringBack(latestReply.text)}
-          className="h-7 px-2 text-xs"
+          size="sm"
         >
           Add reply to main chat
         </Button>
@@ -696,7 +692,7 @@ export function ChatPane({
                   <Button
                     variant={controls.signIn ? "secondary" : undefined}
                     onClick={() => void restart()}
-                    className="h-8 text-xs"
+                    size="md"
                   >
                     Restart chat
                   </Button>

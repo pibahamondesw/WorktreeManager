@@ -148,7 +148,7 @@ export function ChatTabBar({
         <PlusIcon />
       </button>
       <div ref={toolbarRef} className="ml-auto flex items-center gap-2 shrink-0" />
-      <Button variant="ghost" onClick={onConversations} className="h-7 px-2 text-xs shrink-0">
+      <Button variant="ghost" onClick={onConversations} size="sm" className="shrink-0">
         Conversations
       </Button>
     </div>

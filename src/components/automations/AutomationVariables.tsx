@@ -154,7 +154,7 @@ function VariableField({ variable, busy, disabled, onSet }: VariableFieldProps) 
         {edited && (
           <Button
             variant="secondary"
-            className="h-6 px-2 text-xs"
+            size="xs"
             loading={busy}
             disabled={disabled}
             onClick={() => void apply()}
@@ -165,7 +165,7 @@ function VariableField({ variable, busy, disabled, onSet }: VariableFieldProps) 
         {changed && !edited && (
           <Button
             variant="ghost"
-            className="h-6 px-2 text-xs"
+            size="xs"
             loading={busy}
             disabled={disabled}
             title="Go back to the definition's value"

@@ -425,15 +425,11 @@ export function ChangesPanel({
           ))}
         </div>
         {commentCount > 0 && (
-          <Button
-            onClick={() => void sendComments()}
-            loading={sending}
-            className="h-7 px-2 text-xs"
-          >
+          <Button onClick={() => void sendComments()} loading={sending} size="sm">
             Send {commentCount === 1 ? "1 comment" : `${commentCount} comments`}
           </Button>
         )}
-        <Button variant="ghost" onClick={onClose} aria-label="Close changes" className="h-7 px-1.5">
+        <Button variant="ghost" onClick={onClose} aria-label="Close changes" size="icon">
           <CloseIcon size={14} />
         </Button>
       </header>
@@ -505,7 +501,8 @@ export function ChangesPanel({
                   <Button
                     variant="ghost"
                     onClick={() => onOpenFile(joinPath(selected.folder, selected.path))}
-                    className="shrink-0 h-6 px-1.5 text-xs"
+                    size="xs"
+                    className="shrink-0"
                   >
                     Open file
                   </Button>

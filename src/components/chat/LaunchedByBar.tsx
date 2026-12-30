@@ -20,11 +20,7 @@ export function LaunchedByBar({ parent }: { parent: TabConversation }) {
         />
         <span className="text-text-secondary">{task}</span>
       </span>
-      <Button
-        variant="ghost"
-        className="h-6 px-2 text-xs"
-        onClick={() => conversations.open(parent)}
-      >
+      <Button variant="ghost" size="xs" onClick={() => conversations.open(parent)}>
         Open parent conversation
       </Button>
     </div>

@@ -26,7 +26,7 @@ export function TokenUsageDialog({ scopes, onClose }: TokenUsageDialogProps) {
               <Button
                 key={candidate.label}
                 variant={candidate === scope ? "secondary" : "ghost"}
-                className="h-7 px-3 text-xs"
+                size="sm"
                 aria-pressed={candidate === scope}
                 onClick={() => setLabel(candidate.label)}
               >

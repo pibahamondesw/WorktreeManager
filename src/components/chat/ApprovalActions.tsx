@@ -39,7 +39,8 @@ export function ApprovalActions({
           <Button
             key={decision.id}
             variant={index === 0 ? "primary" : "secondary"}
-            className="min-h-7 max-w-full px-3 py-1 text-xs text-left"
+            size="sm"
+            className="max-w-full text-left"
             disabled={sending || (decision.id === "allow" && emptyPlan)}
             onClick={() => void onRespond(approvalResponse(request, draft, decision.id))}
           >
@@ -56,7 +57,7 @@ export function ApprovalActions({
         {request.editablePlan && onNewConversation && (
           <Button
             variant="secondary"
-            className="min-h-7 px-3 py-1 text-xs"
+            size="sm"
             disabled={sending || emptyPlan}
             onClick={() => void onNewConversation()}
           >

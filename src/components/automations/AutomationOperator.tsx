@@ -76,7 +76,7 @@ export function AutomationOperator({ summary, onChanged }: AutomationOperatorPro
         <div className="ml-auto flex gap-2">
           <Button
             variant="secondary"
-            className="h-7 px-3 text-xs"
+            size="sm"
             loading={busy === "next"}
             disabled={busy !== null}
             title="Pending items keep going; one more item is taken"
@@ -86,7 +86,7 @@ export function AutomationOperator({ summary, onChanged }: AutomationOperatorPro
           </Button>
           <Button
             variant="secondary"
-            className="h-7 px-3 text-xs"
+            size="sm"
             loading={busy === "continuous"}
             disabled={busy !== null || pace.mode === "continuous"}
             title="Take new items as capacity allows"
@@ -158,20 +158,14 @@ function LimitField({ limit, busy, disabled, onSet }: LimitFieldProps) {
           className="w-16 rounded-md border border-border bg-bg-tertiary px-2 py-1 text-text-primary outline-none focus:border-accent"
         />
         {valid && (
-          <Button
-            variant="secondary"
-            className="h-6 px-2 text-xs"
-            loading={busy}
-            disabled={disabled}
-            onClick={apply}
-          >
+          <Button variant="secondary" size="xs" loading={busy} disabled={disabled} onClick={apply}>
             Set
           </Button>
         )}
         {limit.override && !valid && (
           <Button
             variant="ghost"
-            className="h-6 px-2 text-xs"
+            size="xs"
             loading={busy}
             disabled={disabled}
             title="Go back to the definition's value"

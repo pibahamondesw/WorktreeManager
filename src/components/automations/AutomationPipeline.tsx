@@ -175,15 +175,11 @@ function PipelineRuns({ name, steps, initialRunId, repos, costLimit, onEdit }: P
         )}
         <div className="ml-auto flex gap-2">
           {run && (
-            <Button
-              variant="secondary"
-              className="h-7 px-3 text-xs"
-              onClick={() => setShowingUsage(true)}
-            >
+            <Button variant="secondary" size="sm" onClick={() => setShowingUsage(true)}>
               Token usage
             </Button>
           )}
-          <Button variant="secondary" className="h-7 px-3 text-xs" onClick={onEdit}>
+          <Button variant="secondary" size="sm" onClick={onEdit}>
             Edit steps
           </Button>
         </div>

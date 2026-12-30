@@ -70,7 +70,7 @@ export function AutomationDecisions({ summary, onChanged }: AutomationDecisionsP
               </div>
               <Button
                 variant="ghost"
-                className="h-6 px-2 text-xs"
+                size="xs"
                 loading={busy === decision.id}
                 disabled={busy !== null}
                 title="Later agent steps no longer follow it"
@@ -100,7 +100,7 @@ export function AutomationDecisions({ summary, onChanged }: AutomationDecisionsP
       />
       <div className="flex items-center gap-2">
         <Button
-          className="h-7 px-3 text-xs"
+          size="sm"
           loading={busy === "add"}
           disabled={!text || busy !== null}
           title="Cmd+Enter"

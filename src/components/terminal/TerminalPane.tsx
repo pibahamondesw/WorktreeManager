@@ -55,7 +55,7 @@ export function TerminalPane({
           <span className="text-sm text-text-secondary">
             {error ?? `Session ended${status.code !== null ? ` (exit ${status.code})` : ""}`}
           </span>
-          <Button onClick={() => void restart()} className="h-8 text-xs" autoFocus>
+          <Button onClick={() => void restart()} size="md" autoFocus>
             Restart session
             <kbd className="ml-1 text-[0.625rem] opacity-50 font-mono">⏎</kbd>
           </Button>

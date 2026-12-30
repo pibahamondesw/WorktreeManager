@@ -161,7 +161,7 @@ export function WorktreeListHeader({
           >
             <RefreshIcon className={refreshing ? "motion-spin-steps" : ""} />
           </button>
-          <Button onClick={onNewTask} className="h-8 text-xs">
+          <Button onClick={onNewTask} size="md">
             <PlusIcon />
             New task
             <kbd className="ml-1 text-[0.625rem] opacity-50 font-mono">

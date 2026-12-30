@@ -44,7 +44,7 @@ export function AutomationArchive({ name, disabled, onArchived }: AutomationArch
       <>
         <Button
           variant="secondary"
-          className="h-7 px-3 text-xs"
+          size="sm"
           loading={busy}
           disabled={disabled}
           title="Pause it and hide it from the list; its files and runs stay"
@@ -77,20 +77,10 @@ export function AutomationArchive({ name, disabled, onArchived }: AutomationArch
           ))}
         </ul>
       )}
-      <Button
-        variant="ghost"
-        className="h-7 px-3 text-xs"
-        disabled={busy}
-        onClick={() => setReferences(null)}
-      >
+      <Button variant="ghost" size="sm" disabled={busy} onClick={() => setReferences(null)}>
         Keep
       </Button>
-      <Button
-        variant="primary"
-        className="h-7 px-3 text-xs"
-        loading={busy}
-        onClick={() => void archive()}
-      >
+      <Button variant="primary" size="sm" loading={busy} onClick={() => void archive()}>
         Archive
       </Button>
       {error && (

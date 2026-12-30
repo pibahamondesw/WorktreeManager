@@ -38,11 +38,11 @@ export function AutomationDefinition({ entry, editorApp, onChanged }: Automation
       <p className="text-xs font-mono text-text-secondary break-all select-text">{entry.path}</p>
       <div className="flex gap-2">
         {editor && (
-          <Button className="h-8 text-xs" onClick={openInEditor}>
+          <Button size="md" onClick={openInEditor}>
             Open in {editor.label}
           </Button>
         )}
-        <Button variant="secondary" className="h-8 text-xs" onClick={reveal}>
+        <Button variant="secondary" size="md" onClick={reveal}>
           Reveal in Finder
         </Button>
       </div>

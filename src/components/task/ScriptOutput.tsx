@@ -53,7 +53,8 @@ export function ScriptOutput({
       {onQuote && quotable && (
         <Button
           variant="secondary"
-          className="absolute top-2 right-2 h-7 px-2 text-xs shadow-lg"
+          size="sm"
+          className="absolute top-2 right-2 shadow-lg"
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
             onQuote(quotable);

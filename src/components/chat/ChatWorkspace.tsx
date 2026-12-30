@@ -578,11 +578,7 @@ export function ChatWorkspace({
         loaded && (
           <div className="flex-1 flex flex-col items-center justify-center gap-3">
             <p className="text-sm text-text-muted">No conversations are open.</p>
-            <Button
-              variant="secondary"
-              className="h-8 text-xs"
-              onClick={() => void run(() => openTab(agent))}
-            >
+            <Button variant="secondary" size="md" onClick={() => void run(() => openTab(agent))}>
               <PlusIcon />
               {newLabel}
             </Button>

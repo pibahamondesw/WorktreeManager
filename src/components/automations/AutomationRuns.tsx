@@ -54,7 +54,7 @@ export function AutomationRuns({ name }: { name: string }) {
         </div>
       </div>
       {loadMore && (
-        <Button variant="secondary" className="h-8 text-xs" loading={loading} onClick={loadMore}>
+        <Button variant="secondary" size="md" loading={loading} onClick={loadMore}>
           Load older runs
         </Button>
       )}

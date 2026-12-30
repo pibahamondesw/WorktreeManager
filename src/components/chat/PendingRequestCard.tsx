@@ -137,12 +137,7 @@ export function PendingRequestCard({
       )}
       {request.kind === "unsupported" && (
         <div>
-          <Button
-            variant="secondary"
-            className="h-7 px-3 text-xs"
-            disabled={sending}
-            onClick={() => void respond({})}
-          >
+          <Button variant="secondary" size="sm" disabled={sending} onClick={() => void respond({})}>
             Reject
           </Button>
         </div>
@@ -233,7 +228,7 @@ function QuestionForm({
         </fieldset>
       ))}
       <div>
-        <Button type="submit" className="h-7 px-3 text-xs" disabled={!complete || sending}>
+        <Button type="submit" size="sm" disabled={!complete || sending}>
           Answer
         </Button>
       </div>

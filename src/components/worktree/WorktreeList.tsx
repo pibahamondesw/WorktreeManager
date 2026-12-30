@@ -823,17 +823,13 @@ export function WorktreeList({
                   title={noTasksTitle(allTasks, project)}
                   action={
                     project ? (
-                      <Button
-                        variant="secondary"
-                        className="text-xs"
-                        onClick={() => changeProject("")}
-                      >
+                      <Button variant="secondary" size="md" onClick={() => changeProject("")}>
                         Show all projects
                       </Button>
                     ) : (
                       <Button
                         variant="secondary"
-                        className="text-xs"
+                        size="md"
                         onClick={() => changeShowAutomationTasks(true)}
                       >
                         Show automation tasks

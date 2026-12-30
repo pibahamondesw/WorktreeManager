@@ -39,7 +39,8 @@ export function ThemeGenerator({ colors, onGenerate }: ThemeGeneratorProps) {
       <ColorField label="Accent color" value={accent} onChange={setAccent} />
       <Button
         variant="secondary"
-        className="ml-auto px-3 py-1 text-xs"
+        size="sm"
+        className="ml-auto"
         onClick={() => onGenerate(generateThemeColors(background, accent))}
       >
         Generate theme

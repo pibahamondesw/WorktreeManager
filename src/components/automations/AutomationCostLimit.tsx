@@ -31,15 +31,10 @@ export function AutomationCostLimit({
   return (
     <div role="group" aria-label={`Answer ${title}`} className="px-3 pb-3 pl-7 space-y-2">
       <div className="flex items-center gap-2">
-        <Button className="h-7 px-3 text-xs" loading={continuing} onClick={goOn}>
+        <Button size="sm" loading={continuing} onClick={goOn}>
           {stop.limit ? `Continue with another ${formatCost(stop.limit)}` : "Continue"}
         </Button>
-        <Button
-          variant="secondary"
-          className="h-7 px-3 text-xs"
-          disabled={continuing}
-          onClick={onLeaveStopped}
-        >
+        <Button variant="secondary" size="sm" disabled={continuing} onClick={onLeaveStopped}>
           Leave stopped
         </Button>
       </div>
