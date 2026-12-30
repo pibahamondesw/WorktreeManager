@@ -370,7 +370,7 @@ mod tests {
         ChatItem, DetailFormat, PendingKind, PendingRequest, PermissionDenial, Question,
         UnansweredRequest,
     };
-    use super::super::test_support::{insert_live_session, set_turn};
+    use super::super::test_support::{insert_live_session, set_status, set_turn};
     use super::super::Shared;
     use super::*;
     use serde_json::json;
@@ -401,20 +401,20 @@ mod tests {
             registry.wait_for(session, soon(), ChatSession::conversation),
             Err("The agent did not start the conversation in time".into())
         );
-        let set_status = |status: ChatStatus| {
+        let end_with = |status: ChatStatus| {
             registry
                 .with_session_id(session, |session| {
-                    session.shared.lock().unwrap().snapshot.status = status;
+                    set_status(session, status);
                     Ok(())
                 })
                 .unwrap()
         };
-        set_status(ChatStatus::Exited { code: Some(1) });
+        end_with(ChatStatus::Exited { code: Some(1) });
         assert_eq!(
             registry.wait_for(session, soon(), ChatSession::conversation),
             Err("The agent exited before starting the conversation".into())
         );
-        set_status(ChatStatus::Failed {
+        end_with(ChatStatus::Failed {
             message: "boom".into(),
         });
         assert_eq!(
@@ -437,9 +437,8 @@ mod tests {
         let registry = live_registry();
         registry
             .with_session_id(SESSION, |session| {
-                session.shared.lock().unwrap().snapshot.status = ChatStatus::Failed {
-                    message: "no such model".into(),
-                };
+                let message = "no such model".into();
+                set_status(session, ChatStatus::Failed { message });
                 Ok(())
             })
             .unwrap();

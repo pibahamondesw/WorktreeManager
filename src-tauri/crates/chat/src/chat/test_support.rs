@@ -66,8 +66,14 @@ pub fn set_turn(registry: &ChatRegistry, task_id: &str, agent: &str, in_progress
     };
     registry
         .with_session(task_id, agent, |session| {
-            session.shared.lock().unwrap().snapshot.status = status;
+            set_status(session, status);
             Ok(())
         })
         .unwrap();
+}
+
+pub(crate) fn set_status(session: &ChatSession, status: ChatStatus) {
+    let mut state = session.shared.lock().unwrap();
+    state.snapshot.status = status;
+    session.publish(&state);
 }

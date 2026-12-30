@@ -1011,6 +1011,10 @@ impl ChatSession {
         published.clone()
     }
 
+    fn publish(&self, state: &Shared) {
+        *self.published.lock().unwrap() = state.activity();
+    }
+
     fn conversation(&self) -> Option<String> {
         self.shared
             .lock()
@@ -1057,6 +1061,7 @@ impl ChatSession {
             ) {
                 snapshot.apply(&event);
             }
+            self.publish(&state);
             std::mem::take(&mut state.shells)
         };
         drop(shells);
@@ -2839,6 +2844,15 @@ pub(crate) mod tests {
         assert_eq!(snapshot.status, ChatStatus::Exited { code: None });
         thread::sleep(Duration::from_millis(100));
         assert_eq!(*statuses.lock().unwrap(), [ChatStatus::Idle]);
+    }
+
+    #[test]
+    fn a_terminated_session_reads_as_exited_while_another_thread_holds_it() {
+        let session = spawn("sleep 60", Arc::default(), Arc::default());
+        assert!(session.status().is_live());
+        session.terminate();
+        let _held = session.shared.lock().unwrap();
+        assert_eq!(session.status(), ChatStatus::Exited { code: None });
     }
 
     #[test]

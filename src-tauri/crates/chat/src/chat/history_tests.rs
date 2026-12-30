@@ -2625,7 +2625,7 @@ fn codex_hand_overs_stay_unnamed_and_a_busy_chat_or_a_running_one_with_a_schema_
     );
     registry
         .with_session("task", &slot, |session| {
-            session.shared.lock().unwrap().snapshot.status = ChatStatus::Exited { code: None };
+            super::test_support::set_status(session, ChatStatus::Exited { code: None });
             Ok(())
         })
         .unwrap();
