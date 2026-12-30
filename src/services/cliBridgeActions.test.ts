@@ -235,6 +235,26 @@ describe("task setup", () => {
     expect(rerun).toHaveBeenCalledTimes(2);
   });
 
+  it("starts, reports and stops a repository's start script without approving it", async () => {
+    const start = vi
+      .spyOn(operations, "startRepo")
+      .mockResolvedValue({ repoId: "r1", repoName: "r1", status: "waiting", run: 0 });
+    const stop = vi.spyOn(operations, "stopRepoStart").mockResolvedValue(undefined);
+    const listed = [{ repoId: "r1", repoName: "r1", status: null }];
+    vi.spyOn(operations, "listRepoStarts").mockResolvedValue(listed);
+    expect(await call("task.start", { id: "t1", variant: "Web" })).toMatchObject({
+      ok: true,
+      data: { taskId: "t1", repoId: "r1", status: "waiting" },
+    });
+    expect(start).toHaveBeenCalledExactlyOnceWith("t1", "r1", { variant: "Web" });
+    expect(await call("task.start-status", { id: "t1" })).toMatchObject({ data: listed });
+    expect(await call("task.start-stop", { id: "t2", repo: "r2" })).toMatchObject({
+      data: { taskId: "t2", repoId: "r2", stopping: true },
+    });
+    expect(stop).toHaveBeenCalledExactlyOnceWith("t2", "r2");
+    expect(await call("task.start", { id: "t2" })).toMatchObject(failure("invalid_params"));
+  });
+
   it("stops only a running setup script", async () => {
     expect(await call("task.setup-stop", { id: "t1" })).toMatchObject(failure("setup_inactive"));
     beginSetupRun(state.tasks[0]);

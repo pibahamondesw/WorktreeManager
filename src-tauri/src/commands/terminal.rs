@@ -330,6 +330,7 @@ pub async fn run_task_script<R: Runtime>(
     cwd: String,
     env: Vec<(String, String)>,
     timeout_secs: Option<u64>,
+    on_started: Channel<()>,
 ) -> Result<Option<i32>, String> {
     if !is_script_session(&session) {
         return Err(format!("Not a script session: {session}"));
@@ -361,6 +362,7 @@ pub async fn run_task_script<R: Runtime>(
         }
         sessions.insert(key.clone(), started)
     };
+    let _ = on_started.send(());
     if let Some(mut previous) = previous {
         tauri::async_runtime::spawn_blocking(move || previous.terminate());
     }
@@ -686,6 +688,7 @@ mod tests {
             .unwrap();
         assert!(app.path().app_data_dir().unwrap().starts_with(&dir));
         let dir = dir.to_string_lossy().to_string();
+        let (registered, started) = std::sync::mpsc::channel();
         let code = tauri::async_runtime::block_on(run_task_script(
             app.handle().clone(),
             app.state(),
@@ -698,8 +701,13 @@ mod tests {
                 ("TASK_VALUE".into(), "a b".into()),
             ],
             None,
+            Channel::new(move |_| {
+                registered.send(()).unwrap();
+                Ok(())
+            }),
         ))
         .unwrap();
+        started.try_recv().unwrap();
         assert_eq!(code, Some(4));
         let _ = std::fs::remove_dir_all(app.path().app_data_dir().unwrap());
         let registry = app.state::<TerminalRegistry>();

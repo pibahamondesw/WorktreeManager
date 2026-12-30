@@ -57,6 +57,7 @@ pub struct ResolvedScripts {
     teardown: Option<String>,
     teardown_hash: Option<String>,
     starts: Vec<StartScript>,
+    start_error: Option<String>,
 }
 
 fn non_empty(value: Option<&str>) -> Option<String> {
@@ -220,7 +221,10 @@ fn resolve(root: &Path) -> Result<ResolvedScripts, String> {
     if !root.is_dir() {
         return Ok(ResolvedScripts::default());
     }
-    let starts = read_starts(root)?;
+    let (starts, start_error) = match read_starts(root) {
+        Ok(starts) => (starts, None),
+        Err(error) => (vec![], Some(error)),
+    };
     for (source, read) in SOURCES {
         let Some(scripts) = read(root)?.filter(Scripts::declares_any) else {
             continue;
@@ -233,11 +237,13 @@ fn resolve(root: &Path) -> Result<ResolvedScripts, String> {
             setup: scripts.setup,
             teardown: scripts.teardown,
             starts,
+            start_error,
         });
     }
     Ok(ResolvedScripts {
         present: true,
         starts,
+        start_error,
         ..Default::default()
     })
 }
@@ -585,16 +591,28 @@ mod tests {
         assert_eq!(starts[0].name.as_deref(), Some("Web"));
         assert_eq!(starts[1].script, "make api");
         assert_ne!(starts[0].hash, starts[1].hash);
+    }
+
+    #[test]
+    fn invalid_variants_leave_setup_and_teardown_available() {
+        let repo = TempRepo::new();
         repo.write(
             CONFIG_FILE,
-            "[scripts.start]\ndefault='Missing'\nWeb='make web'",
+            "[scripts]\nsetup='install'\nteardown='clean'\n[scripts.start]\ndefault='Missing'\nWeb='make web'",
         );
-        assert!(resolve(&repo.0)
-            .unwrap_err()
+        let resolved = resolve(&repo.0).unwrap();
+        assert_eq!(resolved.setup.as_deref(), Some("install"));
+        assert_eq!(resolved.teardown.as_deref(), Some("clean"));
+        assert!(resolved.starts.is_empty());
+        assert!(resolved
+            .start_error
+            .unwrap()
             .contains("scripts.start.default"));
         repo.write(CONFIG_FILE, "[scripts.start]\ndefault='Web'\nWeb=' '");
         assert!(resolve(&repo.0)
-            .unwrap_err()
+            .unwrap()
+            .start_error
+            .unwrap()
             .contains("Invalid start variant"));
     }
 

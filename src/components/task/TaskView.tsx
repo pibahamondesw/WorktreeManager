@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import { SetupControls, TaskSetupProgress } from "./TaskSetupProgress";
+import { RepoStartButtons, RepoStartProgress, StartControls } from "./RepoStart";
 import { TaskHeader } from "./TaskHeader";
 import { TerminalPane } from "../terminal/TerminalPane";
 import { ChatWorkspace } from "../chat/ChatWorkspace";
@@ -31,6 +32,7 @@ interface TaskViewProps {
   onSnooze?: (until: string) => Promise<void>;
   setupControls?: SetupControls;
   onReviewSetup?: () => void;
+  startControls?: StartControls;
   usageReader?: TokenUsageReader;
 }
 
@@ -51,12 +53,14 @@ export function TaskView({
   onSnooze,
   setupControls,
   onReviewSetup,
+  startControls,
   usageReader,
 }: TaskViewProps) {
   const setupReviewable = useSetupReviewable(task);
   const [switching, setSwitching] = useState(false);
   const [sessionStatus, setSessionStatus] = useState<SessionStatus>({ kind: "connecting" });
   const [closeError, setCloseError] = useState<string | null>(null);
+  const [startError, setStartError] = useState<string | null>(null);
   const [closing, setClosing] = useState(false);
   const [quoteTarget, setQuoteTarget] = useState<QuoteTarget | null>(null);
   const offerQuoteTarget = useCallback(
@@ -91,6 +95,7 @@ export function TaskView({
     setCloseError(null);
     try {
       await stopSurface();
+      await startControls?.stopAll(task.id);
       onBack();
     } catch (error) {
       setCloseError(String(error));
@@ -125,6 +130,16 @@ export function TaskView({
         onRenameError={onRenameError}
         usageReader={usageReader}
         onReviewSetup={setupReviewable ? onReviewSetup : undefined}
+        startButtons={
+          startControls && (
+            <RepoStartButtons
+              taskId={task.id}
+              repoCount={task.members.length}
+              controls={startControls}
+              onError={setStartError}
+            />
+          )
+        }
         surfaceSwitcher={
           <AgentSurfaceSwitcher
             surface={surface}
@@ -138,6 +153,18 @@ export function TaskView({
         controls={setupControls}
         onQuote={quoteTarget ?? undefined}
       />
+      {startControls && (
+        <RepoStartProgress
+          taskId={task.id}
+          controls={startControls}
+          onQuote={quoteTarget ?? undefined}
+        />
+      )}
+      {startError && (
+        <p role="alert" className="px-4 py-2 text-sm text-danger select-text">
+          {startError}
+        </p>
+      )}
       {closeError && (
         <p role="alert" className="px-4 py-2 text-sm text-danger">
           {closeError}

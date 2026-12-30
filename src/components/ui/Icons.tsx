@@ -50,12 +50,14 @@ import {
   PanelLeft,
   Pencil,
   Pin,
+  Play,
   Plus,
   Redo2,
   RefreshCw,
   Scan,
   Search,
   Settings,
+  Square,
   SquareCode,
   SquareTerminal,
   Sun,
@@ -91,6 +93,8 @@ export const SteerIcon = libraryIcon(Redo2, 12);
 export const CheckIcon = libraryIcon(Check, 12);
 export const PendingStepIcon = libraryIcon(Circle, 12);
 export const CurrentStepIcon = libraryIcon(CircleDot, 12);
+export const PlayIcon = libraryIcon(Play, 12);
+export const StopIcon = libraryIcon(Square, 12);
 export const PlusIcon = libraryIcon(Plus, 12);
 export const CloseIcon = libraryIcon(X, 16);
 export const SearchIcon = libraryIcon(Search, 16);

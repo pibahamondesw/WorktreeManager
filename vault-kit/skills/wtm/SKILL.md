@@ -41,6 +41,7 @@ wtm task pr-ready <id> --pr <url>        # mark a draft PR of its Linear issue r
 wtm task note <id>                       # path of the task note, created if missing
 wtm task setup <id>                      # setup steps per repository and those waiting for review in the app
 wtm task setup-retry <id> [--repo <id>] [--detected]   # wtm task setup-stop <id> stops a running script
+wtm task start <id> [--repo <id>] [--variant <name>]        # run the repository's start script (dev server); start-status <id> lists them, start-stop <id> stops one
 wtm task conversations <id>              # its agents' conversations: id, agent, title, open tab
 wtm task conversation-rename <id> <conversation> --title <text>
 wtm task conversation-archive <id> <conversation>        # only one that is not open

@@ -62,6 +62,13 @@ task setup-retry <id> [--repo <id>] [--detected]
                                      script. --repo may be omitted with one repository.
                                      Setup needing approval still waits for the app.
 task setup-stop <id> [--repo <id>]   Stops a running setup script.
+task start <id> [--repo <id>] [--variant <name>]
+                                     Runs a repository's start script and leaves it
+                                     running; prints waiting when the script still
+                                     needs approval in the app.
+task start-status <id>               The task's repositories with a start script, each
+                                     with its status, or null before it is started.
+task start-stop <id> [--repo <id>]   Stops the start script and its processes.
 task chat <id> --agent <id> --message <text|@file> [--model <m>] [--effort <e>]
           [--name <name>] [--tab <tab>] [--with-template] [--schema <file> --wait] [--wait]
           [--subagent]
@@ -258,6 +265,8 @@ open editors, or modify Linear without startIssue. Warnings indicate setup steps
 Repositories declare setup and teardown scripts in .worktreemanager.toml (or
 Conductor, Superset or Cursor config); without one the app detects Doppler, Node
 and Python and installs without lifecycle scripts once its commands are approved.
+A start script in .worktreemanager.toml, such as the development server, runs only
+when asked, from the task or with task start.
 Approvals happen in the app, once per repository and again when the commands
 change; setup on a checkout not started from the default branch always waits.
 Issue input: {"workspaceId":"...","id":"uuid","team":"WOR","title":"Local CLI"}
@@ -325,7 +334,7 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
                 );
             }
             "--model" | "--effort" | "--name" | "--title" | "--until" | "--to" | "--repo"
-            | "--pr" | "--confirm"
+            | "--variant" | "--pr" | "--confirm"
                 if !params.contains_key(&arg[2..]) =>
             {
                 let value = args.next().ok_or(format!("{arg} requires a value"))?;
@@ -505,7 +514,9 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
             ],
         ),
         "workspace.select" | "task.open" | "task.pin" | "task.unpin" | "task.unsnooze"
-        | "task.note" | "task.setup" | "task.tabs" | "task.conversations" => (&["id"], false, &[]),
+        | "task.note" | "task.setup" | "task.start-status" | "task.tabs" | "task.conversations" => {
+            (&["id"], false, &[])
+        }
         "workspace.reorder" | "task.reorder" => (&["id"], false, &["to"]),
         "task.snooze" => (&["id"], false, &["until"]),
         "task.move" => (&["id", "section"], false, &[]),
@@ -513,7 +524,8 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
         "task.rename" => (&["id"], false, &["title"]),
         "task.pr-ready" => (&["id"], false, &["pr"]),
         "task.setup-retry" => (&["id"], false, &["repo", "detected"]),
-        "task.setup-stop" => (&["id"], false, &["repo"]),
+        "task.start" => (&["id"], false, &["repo", "variant"]),
+        "task.setup-stop" | "task.start-stop" => (&["id"], false, &["repo"]),
         "task.attention" => (&[], false, &["direction"]),
         "task.tab-close" => (&["id", "tab"], false, &[]),
         "task.conversation" => (&["id", "conversation"], false, &["agent"]),
@@ -2199,6 +2211,21 @@ mod tests {
             (
                 "task setup-stop t1",
                 "task.setup-stop",
+                json!({ "id": "t1" }),
+            ),
+            (
+                "task start t1 --repo r1 --variant Web",
+                "task.start",
+                json!({ "id": "t1", "repo": "r1", "variant": "Web" }),
+            ),
+            (
+                "task start-status t1",
+                "task.start-status",
+                json!({ "id": "t1" }),
+            ),
+            (
+                "task start-stop t1",
+                "task.start-stop",
                 json!({ "id": "t1" }),
             ),
         ] {
