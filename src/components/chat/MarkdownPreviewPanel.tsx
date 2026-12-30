@@ -198,7 +198,7 @@ export function MarkdownPreviewPanel({
             onClick={() => setHistory((current) => current.slice(0, -1))}
             aria-label="Back"
             title="Back"
-            className="h-7 px-1.5"
+            size="icon"
           >
             <ChevronLeftIcon />
           </Button>
@@ -217,7 +217,7 @@ export function MarkdownPreviewPanel({
         {canEdit && (
           <Button
             variant="secondary"
-            className="h-7 px-2 text-xs"
+            size="sm"
             disabled={editable.disabled}
             onClick={() => setEditing((current) => !current)}
           >
@@ -227,20 +227,20 @@ export function MarkdownPreviewPanel({
         {editableFile && !fileEdit && (
           <Button
             variant="secondary"
-            className="h-7 px-2 text-xs"
+            size="sm"
             onClick={() => changeFileEdit({ base: editableFile.text, text: editableFile.text })}
           >
             Edit file
           </Button>
         )}
         {fileEdit && (
-          <Button variant="ghost" className="h-7 px-2 text-xs" onClick={stopEditing}>
+          <Button variant="ghost" size="sm" onClick={stopEditing}>
             Cancel
           </Button>
         )}
         {fileEdit && editableFile && (
           <Button
-            className="h-7 px-2 text-xs"
+            size="sm"
             disabled={busy || !unsaved}
             loading={saving}
             onClick={() => void saveFile(fileEdit, editableFile.path)}
@@ -254,7 +254,7 @@ export function MarkdownPreviewPanel({
             onClick={() => setRevision((current) => current + 1)}
             aria-label="Reload document"
             title="Reload document"
-            className="h-7 px-1.5"
+            size="icon"
           >
             <RefreshIcon />
           </Button>
@@ -264,7 +264,7 @@ export function MarkdownPreviewPanel({
           onClick={requestClose}
           aria-label="Close preview"
           title="Close preview (Esc)"
-          className="h-7 px-1.5"
+          size="icon"
         >
           <CloseIcon size={14} />
         </Button>
@@ -362,14 +362,10 @@ export function MarkdownPreviewPanel({
           className="flex items-center gap-2 border-t border-border px-4 py-2 text-xs"
         >
           <span className="flex-1 text-text-primary">Discard your unsaved changes?</span>
-          <Button
-            variant="ghost"
-            className="h-7 px-2 text-xs"
-            onClick={() => setConfirmingClose(false)}
-          >
+          <Button variant="ghost" size="sm" onClick={() => setConfirmingClose(false)}>
             Keep editing
           </Button>
-          <Button variant="danger" className="h-7 px-2 text-xs" onClick={onClose}>
+          <Button variant="danger" size="sm" onClick={onClose}>
             Discard
           </Button>
         </div>

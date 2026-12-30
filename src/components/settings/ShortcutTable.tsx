@@ -171,7 +171,7 @@ export function ShortcutTable({
                           {entry.editable ? (
                             <>
                               <Button
-                                className="px-2.5 py-1 text-xs"
+                                size="sm"
                                 disabled={busy}
                                 aria-expanded={selected?.id === entry.id}
                                 aria-controls={`shortcut-editor-${entry.id}`}

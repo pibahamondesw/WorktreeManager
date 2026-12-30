@@ -264,7 +264,8 @@ export function ElicitationForm({
                 <Button
                   type="button"
                   variant="secondary"
-                  className="h-7 px-3 text-xs self-start"
+                  size="sm"
+                  className="self-start"
                   onClick={editAsJson}
                 >
                   Edit as JSON
@@ -323,13 +324,13 @@ export function ElicitationForm({
           </p>
         )}
         <div className="flex flex-wrap gap-2">
-          <Button type="submit" className="h-7 px-3 text-xs">
+          <Button type="submit" size="sm">
             {request.mode === "url" ? "Confirm completed" : "Accept"}
           </Button>
           <Button
             type="button"
             variant="secondary"
-            className="h-7 px-3 text-xs"
+            size="sm"
             onClick={() => void respond("decline")}
           >
             Decline
@@ -337,7 +338,7 @@ export function ElicitationForm({
           <Button
             type="button"
             variant="secondary"
-            className="h-7 px-3 text-xs"
+            size="sm"
             onClick={() => void respond("cancel")}
           >
             Cancel

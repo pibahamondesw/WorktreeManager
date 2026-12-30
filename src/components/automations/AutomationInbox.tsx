@@ -116,7 +116,7 @@ export function AutomationInbox({
               key={option}
               variant={view === option ? "secondary" : "ghost"}
               aria-pressed={view === option}
-              className="h-7 px-2 text-xs"
+              size="sm"
               onClick={() => {
                 setView(option);
                 setFocusIndex(0);
@@ -127,7 +127,7 @@ export function AutomationInbox({
           ))}
           <Button
             variant="ghost"
-            className="h-7 px-2 text-xs"
+            size="sm"
             disabled={unread === 0}
             onClick={() =>
               onSetRead(
@@ -249,19 +249,14 @@ function InboxRow({
           </span>
         </button>
         <span className="flex items-center gap-1 px-2 py-2 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
-          <Button
-            variant="ghost"
-            tabIndex={-1}
-            className="h-6 px-2 text-[0.625rem]"
-            onClick={() => onSetRead(!item.read)}
-          >
+          <Button variant="ghost" tabIndex={-1} size="xs" onClick={() => onSetRead(!item.read)}>
             {item.read ? "Mark unread" : "Mark read"}
           </Button>
           {!item.autoArchived && (
             <Button
               variant="ghost"
               tabIndex={-1}
-              className="h-6 px-2 text-[0.625rem]"
+              size="xs"
               onClick={() => onSetArchived(!item.archived)}
             >
               {item.archived ? "Unarchive" : "Archive"}

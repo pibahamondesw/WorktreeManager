@@ -36,7 +36,7 @@ export function AutomationSessionFooter({ source, onTakeOver }: AutomationSessio
         {onTakeOver && (
           <Button
             variant="secondary"
-            className="h-6 px-2 text-xs"
+            size="xs"
             loading={taking}
             disabled={taking}
             title="Stop the engine on this step and continue its conversation yourself"

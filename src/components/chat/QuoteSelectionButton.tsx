@@ -70,7 +70,8 @@ export function QuoteSelectionButton({
     <Button
       variant="secondary"
       style={{ top: selection.top, left: selection.left }}
-      className="fixed z-50 h-7 -translate-x-1/2 px-2 text-xs shadow-lg"
+      size="sm"
+      className="fixed z-50 -translate-x-1/2 shadow-lg"
       onMouseDown={(event) => event.preventDefault()}
       onClick={() => {
         const { rowKey, text, command } = selection;

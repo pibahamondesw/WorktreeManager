@@ -26,7 +26,7 @@ export function WorktreeEmptyWorktrees({ onCreateFirst }: WorktreeEmptyWorktrees
           <CodeBranchIcon className="text-text-muted" />
         </div>
         <p className="text-sm text-text-muted mb-3">No active tasks</p>
-        <Button onClick={onCreateFirst} className="text-xs">
+        <Button onClick={onCreateFirst} size="md">
           Create your first task
         </Button>
       </div>

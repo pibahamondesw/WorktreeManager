@@ -22,10 +22,10 @@ export function DiscardStepsConfirmation({
       className="flex items-center gap-2 border-t border-border px-4 py-2 text-xs flex-shrink-0"
     >
       <span className="flex-1 text-text-primary">Discard your unsaved changes?</span>
-      <Button autoFocus variant="ghost" className="h-7 px-2 text-xs" onClick={onKeepEditing}>
+      <Button autoFocus variant="ghost" size="sm" onClick={onKeepEditing}>
         Keep editing
       </Button>
-      <Button variant="danger" className="h-7 px-2 text-xs" onClick={onDiscard}>
+      <Button variant="danger" size="sm" onClick={onDiscard}>
         Discard
       </Button>
     </div>

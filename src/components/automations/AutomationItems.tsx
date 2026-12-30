@@ -204,12 +204,7 @@ function ItemCard({
         </pre>
       )}
       {target && (
-        <Button
-          variant="secondary"
-          className="h-6 px-2 text-xs"
-          tabIndex={focusable ? 0 : -1}
-          onClick={open}
-        >
+        <Button variant="secondary" size="xs" tabIndex={focusable ? 0 : -1} onClick={open}>
           {opensConversation ? "Open conversation" : "Open task"}
         </Button>
       )}

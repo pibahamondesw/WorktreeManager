@@ -95,7 +95,7 @@ export function UsageLimitBanner({
         </p>
         <Button
           variant="secondary"
-          className="h-6 px-2 text-xs"
+          size="xs"
           loading={working === "resume"}
           disabled={working !== null}
           title={
@@ -108,7 +108,7 @@ export function UsageLimitBanner({
         {onSnooze && renewsAt !== null && (
           <Button
             variant="secondary"
-            className="h-6 px-2 text-xs"
+            size="xs"
             loading={working === "snooze"}
             disabled={working !== null}
             onClick={() =>

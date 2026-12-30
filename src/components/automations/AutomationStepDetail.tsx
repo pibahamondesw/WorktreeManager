@@ -71,7 +71,8 @@ export function AutomationStepDetail({
         {onOpenConversation && (
           <Button
             variant="secondary"
-            className="ml-auto h-7 px-2 text-xs"
+            size="sm"
+            className="ml-auto"
             onClick={() =>
               setOpenError(onOpenConversation() ? null : "The task of this run no longer exists")
             }

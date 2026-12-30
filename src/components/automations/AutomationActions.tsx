@@ -74,7 +74,7 @@ export function AutomationActions({ summary, onChanged }: AutomationActionsProps
       <div className="flex flex-col items-end gap-1">
         <Button
           variant="primary"
-          className="h-7 px-3 text-xs"
+          size="sm"
           loading={busy === "unarchive"}
           title="List it again, still paused"
           onClick={() =>
@@ -96,7 +96,7 @@ export function AutomationActions({ summary, onChanged }: AutomationActionsProps
         {entry.definition?.trigger.manual && (
           <Button
             variant="secondary"
-            className="h-7 px-3 text-xs"
+            size="sm"
             loading={busy === "run"}
             disabled={busy !== null}
             onClick={() => void start(false)}
@@ -122,7 +122,7 @@ export function AutomationActions({ summary, onChanged }: AutomationActionsProps
         )}
         <Button
           variant="secondary"
-          className="h-7 px-3 text-xs"
+          size="sm"
           loading={busy === "test"}
           disabled={!valid || busy !== null || (takesEventTask && !testTaskId)}
           title="Runs without changing the automation's state; captures the permissions it asks for"
@@ -132,7 +132,7 @@ export function AutomationActions({ summary, onChanged }: AutomationActionsProps
         </Button>
         <Button
           variant={enabled ? "secondary" : "primary"}
-          className="h-7 px-3 text-xs"
+          size="sm"
           loading={busy === "toggle"}
           disabled={(!enabled && !valid) || busy !== null}
           onClick={() => void toggle()}

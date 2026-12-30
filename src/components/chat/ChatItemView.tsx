@@ -309,11 +309,7 @@ function SubagentLaunchCard({ item, launch }: { item: ChatItem; launch: Subagent
           />
         </button>
         {conversations && task && (
-          <Button
-            variant="ghost"
-            className="h-6 px-2 text-xs"
-            onClick={() => conversations.open(launch)}
-          >
+          <Button variant="ghost" size="xs" onClick={() => conversations.open(launch)}>
             Open conversation
           </Button>
         )}
@@ -413,7 +409,7 @@ function ActivityOutput({ item, onShowFull }: { item: ChatItem; onShowFull: () =
       {item.detail !== undefined && item.detailLength !== undefined && (
         <div className="flex items-center gap-2 text-text-muted">
           <span>Showing the end of {formatSize(item.detailLength)} of output</span>
-          <Button variant="ghost" onClick={onShowFull} className="h-6 px-2 text-xs">
+          <Button variant="ghost" onClick={onShowFull} size="xs">
             Show full output
           </Button>
         </div>
@@ -478,7 +474,7 @@ function ShellRow({ item, onStop }: { item: ChatItem; onStop?: (itemId: string) 
           )}
         </button>
         {running && onStop && (
-          <Button variant="ghost" onClick={() => onStop(item.id)} className="h-6 px-2 text-xs">
+          <Button variant="ghost" onClick={() => onStop(item.id)} size="xs">
             Stop command
           </Button>
         )}

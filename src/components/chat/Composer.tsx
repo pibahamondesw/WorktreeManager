@@ -938,19 +938,14 @@ export function Composer({
               )}
               {queuedEdit ? (
                 <>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    className="h-7 px-3 text-xs"
-                    onClick={cancelEdit}
-                  >
+                  <Button type="button" variant="secondary" size="sm" onClick={cancelEdit}>
                     Cancel
                   </Button>
                   {queuedEdit.canSteer && busy && (
                     <Button
                       type="button"
                       variant="secondary"
-                      className="h-7 px-3 text-xs"
+                      size="sm"
                       title="Save it and send it now, redirecting the turn in progress"
                       disabled={!text.trim()}
                       onClick={() => saveEdit(true)}
@@ -960,7 +955,7 @@ export function Composer({
                   )}
                   <Button
                     type="button"
-                    className="h-7 px-3 text-xs"
+                    size="sm"
                     title={busy ? "Save it to run after this turn" : "Save it and send it now"}
                     disabled={!text.trim() || !ready}
                     onClick={() => saveEdit(false)}
@@ -974,7 +969,7 @@ export function Composer({
                     <Button
                       type="button"
                       variant="secondary"
-                      className="h-7 px-3 text-xs"
+                      size="sm"
                       onClick={() => void run(actions.interrupt)}
                     >
                       Stop
@@ -983,7 +978,7 @@ export function Composer({
                   {(!busy || sendable) && (
                     <Button
                       type="button"
-                      className="h-7 px-3 text-xs"
+                      size="sm"
                       disabled={!sendable || !ready || shellCommand === ""}
                       onClick={() => void submit()}
                     >

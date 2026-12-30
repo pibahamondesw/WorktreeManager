@@ -333,10 +333,10 @@ function CommentForm({
         className="w-full resize-y rounded-md border border-border bg-bg-primary px-2 py-1.5 text-xs text-text-primary outline-none focus:border-accent"
       />
       <div className="flex justify-end gap-1.5">
-        <Button variant="ghost" onClick={onCancel} className="h-7 px-2 text-xs">
+        <Button variant="ghost" onClick={onCancel} size="sm">
           Cancel
         </Button>
-        <Button onClick={submit} disabled={!text.trim()} className="h-7 px-2 text-xs">
+        <Button onClick={submit} disabled={!text.trim()} size="sm">
           {submitLabel}
         </Button>
       </div>
@@ -632,11 +632,7 @@ export function FileDiffView({
     return (
       <div className="flex items-center gap-3 p-4 text-xs text-text-muted">
         <span>{collapsed} · diff hidden</span>
-        <Button
-          variant="secondary"
-          onClick={() => setRequestedKey(key)}
-          className="h-7 px-2 text-xs"
-        >
+        <Button variant="secondary" onClick={() => setRequestedKey(key)} size="sm">
           Load diff
         </Button>
       </div>

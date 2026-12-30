@@ -46,7 +46,7 @@ export function AgentSignIn({ agent, agentLabel, folders, onSignedIn }: Props) {
 
   return (
     <div className="flex flex-col items-center gap-2 max-w-md text-center">
-      <Button onClick={() => void signIn()} disabled={signingIn} className="h-8 text-xs">
+      <Button onClick={() => void signIn()} disabled={signingIn} size="md">
         Sign in to {agentLabel}
       </Button>
       {signingIn && (
@@ -59,7 +59,7 @@ export function AgentSignIn({ agent, agentLabel, folders, onSignedIn }: Props) {
       {signingIn && page && (
         <>
           <p className="text-xs text-text-muted break-all select-text">{page}</p>
-          <Button variant="secondary" onClick={() => void openPage(page)} className="h-8 text-xs">
+          <Button variant="secondary" onClick={() => void openPage(page)} size="md">
             Open sign-in page
           </Button>
         </>

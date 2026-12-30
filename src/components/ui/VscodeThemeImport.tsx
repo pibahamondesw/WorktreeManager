@@ -83,20 +83,11 @@ export function VscodeThemeImport({ onImport }: VscodeThemeImportProps) {
               className="py-1"
             />
           </div>
-          <Button
-            type="submit"
-            variant="secondary"
-            className="px-3 py-1 text-xs"
-            loading={searching}
-          >
+          <Button type="submit" variant="secondary" size="sm" loading={searching}>
             Search
           </Button>
         </form>
-        <Button
-          variant="ghost"
-          className="px-3 py-1 text-xs"
-          onClick={() => fileInput.current?.click()}
-        >
+        <Button variant="ghost" size="sm" onClick={() => fileInput.current?.click()}>
           Import file…
         </Button>
         <input

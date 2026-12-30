@@ -216,7 +216,7 @@ export function KeyboardShortcutsSettings({
                 <div className="flex gap-2">
                   <Button
                     variant="secondary"
-                    className="px-2 py-1 text-xs"
+                    size="sm"
                     disabled={busy}
                     aria-label={`Replace ${formatShortcut(value)}`}
                     onClick={() => startRecording(selected, index)}
@@ -225,7 +225,7 @@ export function KeyboardShortcutsSettings({
                   </Button>
                   <Button
                     variant="ghost"
-                    className="px-2 py-1 text-xs"
+                    size="sm"
                     disabled={busy}
                     aria-label={`Remove ${formatShortcut(value)}`}
                     onClick={() =>
@@ -243,7 +243,7 @@ export function KeyboardShortcutsSettings({
           </div>
           <Button
             variant="secondary"
-            className="px-2.5 py-1 text-xs"
+            size="sm"
             disabled={busy}
             onClick={() => startRecording(selected)}
           >

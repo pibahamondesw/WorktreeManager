@@ -151,17 +151,12 @@ export function RepoScriptsEditor({
           </p>
         )}
         <div className="flex gap-2">
-          <Button
-            variant="secondary"
-            className="px-2 py-1 text-xs"
-            loading={busy}
-            onClick={() => void draft()}
-          >
+          <Button variant="secondary" size="sm" loading={busy} onClick={() => void draft()}>
             Draft from repository
           </Button>
           <Button
             variant="secondary"
-            className="px-2 py-1 text-xs"
+            size="sm"
             disabled={
               busy || !(scripts.setup?.trim() || scripts.teardown?.trim() || include?.trim())
             }

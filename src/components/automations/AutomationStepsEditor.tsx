@@ -121,15 +121,15 @@ export function AutomationStepsEditor({ name, onClose, onSaved }: AutomationStep
             </option>
           ))}
         </select>
-        <Button variant="secondary" className="h-7 px-3 text-xs" disabled={!source} onClick={add}>
+        <Button variant="secondary" size="sm" disabled={!source} onClick={add}>
           Add step
         </Button>
         <div className="ml-auto flex items-center gap-2">
-          <Button variant="ghost" className="h-7 px-3 text-xs" onClick={onClose}>
+          <Button variant="ghost" size="sm" onClick={onClose}>
             {dirty ? "Discard" : "Close"}
           </Button>
           <Button
-            className="h-7 px-3 text-xs"
+            size="sm"
             loading={saving}
             disabled={!dirty || steps.length === 0}
             onClick={() => void save()}
@@ -145,7 +145,7 @@ export function AutomationStepsEditor({ name, onClose, onSaved }: AutomationStep
       {error && (
         <div role="alert" className="flex items-start gap-2 text-danger">
           <p className="flex-1 break-words select-text">{error}</p>
-          <Button variant="secondary" className="h-6 px-2 text-xs" onClick={load}>
+          <Button variant="secondary" size="xs" onClick={load}>
             Reload from disk
           </Button>
         </div>
@@ -280,24 +280,14 @@ function StepForm({ step, ids, onChange, onTypeId, onRename, onMove, onRemove }:
   return (
     <section aria-label="Step settings" className="min-w-64 flex-1 max-w-md space-y-3">
       <div className="flex gap-2">
-        <Button
-          variant="secondary"
-          className="h-6 px-2 text-xs"
-          disabled={!moveUp}
-          onClick={moveUp}
-        >
+        <Button variant="secondary" size="xs" disabled={!moveUp} onClick={moveUp}>
           Move up
         </Button>
-        <Button
-          variant="secondary"
-          className="h-6 px-2 text-xs"
-          disabled={!moveDown}
-          onClick={moveDown}
-        >
+        <Button variant="secondary" size="xs" disabled={!moveDown} onClick={moveDown}>
           Move down
         </Button>
         {onRemove && (
-          <Button variant="danger" className="h-6 px-2 text-xs ml-auto" onClick={onRemove}>
+          <Button variant="danger" size="xs" className="ml-auto" onClick={onRemove}>
             Remove
           </Button>
         )}

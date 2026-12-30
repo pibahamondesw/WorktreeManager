@@ -38,13 +38,13 @@ export function HandoffDialog({ from, to, onChoose, onClose }: HandoffDialogProp
           <li>{source} stops now; its conversation stays in Conversations to resume it later.</li>
         </ul>
         <div className="flex justify-end gap-2 pt-2">
-          <Button variant="ghost" className="h-8 text-xs" onClick={onClose}>
+          <Button variant="ghost" size="md" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="secondary" className="h-8 text-xs" onClick={() => onChoose("new")}>
+          <Button variant="secondary" size="md" onClick={() => onChoose("new")}>
             New conversation
           </Button>
-          <Button autoFocus className="h-8 text-xs" onClick={() => onChoose("continue")}>
+          <Button autoFocus size="md" onClick={() => onChoose("continue")}>
             Continue in {target}
           </Button>
         </div>
