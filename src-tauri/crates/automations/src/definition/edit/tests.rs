@@ -3,10 +3,11 @@ use std::path::PathBuf;
 use serde_json::json;
 use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 use tauri::App;
+use wtm_base::app_data::AppData;
 
 use super::*;
 use crate::agent_catalog::{fixtures::missing_agents, AgentCatalog};
-use crate::definition::{StepKind, Transition, PREFERENCES_FILE};
+use crate::definition::{StepKind, Transition};
 
 const HEAD: &str = "\
 # Owned by the platform team
@@ -353,7 +354,7 @@ fn the_commands_read_and_save_the_configured_directory() {
     let data_dir = temp_dir();
     let (dir, file) = automation(&format!("{HEAD}{TWO_STEPS}"));
     fs::write(
-        data_dir.join(PREFERENCES_FILE),
+        AppData::Preferences.path(&data_dir),
         json!({
             "automationsDir": dir,
             "workspaces": [{ "id": "w1", "name": "Acme", "repos": [{ "id": "r1", "name": "app" }] }]

@@ -1347,9 +1347,14 @@ fn handoff_store<R: Runtime>(app: &AppHandle<R>) -> Result<HandoffStore, String>
         .map_err(|e| format!("app data dir: {e}"))
 }
 
-/// Forgets what chat checkpoints cache about worktrees that were removed.
-pub fn forget_removed_worktrees(app_data: &Path, paths: &[String]) {
-    checkpoints::Checkpoints::new(app_data).forget_folders(paths);
+pub use checkpoints::canonical_location;
+
+pub fn forget_checkpoints(app_data: &Path, folders: &[String]) -> Result<(), String> {
+    checkpoints::Checkpoints::new(app_data).forget_folders(folders)
+}
+
+pub fn forget_questions(app_data: &Path, task_id: &str) -> Result<(), String> {
+    questions::QuestionLog::new(app_data).forget_task(task_id)
 }
 
 fn canonical(path: &str) -> String {
@@ -1415,7 +1420,7 @@ fn session_setup<R: Runtime>(
         idle_compaction: (target.owner.origin == ChatOrigin::User && !target.owner.is_side())
             .then(|| idle_compaction::enabled_by(app)),
         pending_resolution,
-        questions: Some(questions::QuestionLog::new(&app_data)),
+        questions: Some(questions::QuestionLog::new(&app_data).for_task(&target.owner.task_id)),
     })
 }
 

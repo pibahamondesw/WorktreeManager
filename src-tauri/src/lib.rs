@@ -114,6 +114,7 @@ pub fn run() {
                 commands::github::github_pr_ready,
                 commands::vault_agents::sync_vault_agent,
                 commands::vault_agents::probe_vault_agent,
+                commands::task_data::forget_task_data,
                 commands::worktree_cleanup::cleanup_removed_worktrees,
                 commands::detected_setup::prepare_detected_setup,
                 commands::detected_setup::run_detected_setup,

@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+use wtm_base::app_data::AppData;
 use wtm_base::state_file::StateFile;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -43,7 +44,7 @@ fn key(task_id: &str, agent: &str) -> String {
 impl ConversationStore {
     pub fn new(dir: &Path) -> Self {
         Self {
-            file: StateFile::new(dir.join("chat-conversations.json"), &STORE_LOCK),
+            file: StateFile::new(AppData::ChatConversations.path(dir), &STORE_LOCK),
         }
     }
 

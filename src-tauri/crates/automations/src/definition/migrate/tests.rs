@@ -3,11 +3,12 @@ use std::fs;
 use serde_json::json;
 use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 use tauri::App;
+use wtm_base::app_data::AppData;
 
 use super::*;
 use crate::agent_catalog::{fixtures::missing_agents, AgentCatalog};
 use crate::definition::{
-    Effect, IssueKind, StepKind, StepTask, DEFINITION_FILE, DIRECTORY_PREFERENCE, PREFERENCES_FILE,
+    Effect, IssueKind, StepKind, StepTask, DEFINITION_FILE, DIRECTORY_PREFERENCE,
 };
 use crate::store::events::{RunEvent, RunOutcome, RunSource, RunTrigger};
 use crate::store::{Actor, Claim, Override};
@@ -605,7 +606,11 @@ fn the_commands_migrate_and_go_back() {
             { "id": "w1", "name": "Acme", "repos": [{ "id": "r1", "name": "app" }] }
         ],
     });
-    fs::write(data_dir.join(PREFERENCES_FILE), preferences.to_string()).unwrap();
+    fs::write(
+        AppData::Preferences.path(&data_dir),
+        preferences.to_string(),
+    )
+    .unwrap();
     let mut context = mock_context(noop_assets());
     context.config_mut().identifier = data_dir.to_string_lossy().into_owned();
     let app: App<MockRuntime> = mock_builder()

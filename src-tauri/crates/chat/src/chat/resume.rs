@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime, State};
+use wtm_base::app_data::AppData;
 use wtm_base::state_file::StateFile;
 
 use super::headless::{HeadlessRequest, START_WAIT};
@@ -50,7 +51,7 @@ static STORE_LOCK: Mutex<()> = Mutex::new(());
 impl ResumeStore {
     pub fn new(dir: &Path) -> Self {
         Self {
-            file: StateFile::new(dir.join("chat-resume.json"), &STORE_LOCK),
+            file: StateFile::new(AppData::ChatResume.path(dir), &STORE_LOCK),
         }
     }
 

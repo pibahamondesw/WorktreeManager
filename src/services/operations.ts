@@ -1896,6 +1896,7 @@ export class Operations {
     await this.recordTokenUsage(tasks, warnings);
     if (!options.deleteWorktrees) {
       await this.removeTaskWorkspaces(tasks, warnings);
+      await this.forgetTaskData(tasks, warnings);
       return;
     }
     await this.runTeardowns(tasks, teardowns);
@@ -1918,6 +1919,13 @@ export class Operations {
         stage,
         message: `${stage} did not complete; retry this setup or cleanup step manually.`,
       });
+    await this.forgetTaskData(tasks, warnings);
+  }
+
+  private forgetTaskData(tasks: Task[], warnings: OperationWarning[]) {
+    return this.optional(warnings, "forget_task_data", undefined, () =>
+      this.lifecycle.forgetTaskData(tasks)
+    );
   }
 
   /** Repositories run in parallel; the worktrees of one share Git metadata, so they take turns. */

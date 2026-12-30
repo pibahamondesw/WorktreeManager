@@ -9,6 +9,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime};
+use wtm_base::app_data::AppData;
 use wtm_base::state_file::StateFile;
 
 use super::model::SubagentLaunch;
@@ -66,7 +67,7 @@ static STORE_LOCK: Mutex<()> = Mutex::new(());
 impl SubagentStore {
     pub fn new(dir: &Path) -> Self {
         Self {
-            file: StateFile::new(dir.join("chat-subagents.json"), &STORE_LOCK),
+            file: StateFile::new(AppData::ChatSubagents.path(dir), &STORE_LOCK),
         }
     }
 

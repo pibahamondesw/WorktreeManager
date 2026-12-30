@@ -10,6 +10,7 @@ use std::sync::{Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 
 use super::UsageRecord;
+use wtm_base::app_data::AppData;
 use wtm_base::user_file::UserFile;
 
 static LOCK: Mutex<()> = Mutex::new(());
@@ -29,7 +30,7 @@ pub(crate) struct Ledgers {
 impl Ledgers {
     pub(crate) fn new(app_data: &Path) -> Self {
         Self {
-            dir: app_data.join("token-usage"),
+            dir: AppData::TokenUsage.path(app_data),
         }
     }
 

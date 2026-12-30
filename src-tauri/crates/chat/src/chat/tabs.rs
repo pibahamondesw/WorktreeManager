@@ -15,6 +15,7 @@ use super::model::SubagentLaunch;
 use super::subagents::{subagent_store, ParentChat};
 use super::{conversation_store, primary_folder, ChatRegistry};
 use wtm_base::agent_session::AutomationItem;
+use wtm_base::app_data::AppData;
 use wtm_base::state_file::StateFile;
 
 pub const MAIN_TAB: &str = "main";
@@ -92,7 +93,7 @@ fn new_tab_id() -> String {
 impl TabStore {
     pub fn new(dir: &Path) -> Self {
         Self {
-            file: StateFile::new(dir.join("chat-tabs.json"), &STORE_LOCK),
+            file: StateFile::new(AppData::ChatTabs.path(dir), &STORE_LOCK),
         }
     }
 

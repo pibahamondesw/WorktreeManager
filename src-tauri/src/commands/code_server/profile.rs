@@ -86,8 +86,42 @@ pub fn prepare(root: &Path, workspace_id: &str) -> Result<Profile, String> {
     })
 }
 
+fn session_directory(root: &Path, task_id: &str) -> PathBuf {
+    root.join("sessions").join(key(task_id))
+}
+
+/// Removes a task's workspace file and what the editor and its extensions stored for it in the
+/// server its workspace shares.
+pub fn forget_task(root: &Path, task_id: &str) -> Result<(), String> {
+    let session = format!("/sessions/{}/", key(task_id));
+    subfolders(&root.join("workspaces"))
+        .flat_map(|server| subfolders(&server.join("data/User/workspaceStorage")))
+        .filter(|storage| {
+            fs::read_to_string(storage.join("meta.json")).is_ok_and(|meta| meta.contains(&session))
+        })
+        .chain([session_directory(root, task_id)])
+        .try_for_each(|directory| remove_directory(&directory))
+}
+
+fn subfolders(directory: &Path) -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(directory)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+}
+
+pub fn remove_directory(directory: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(directory) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("Cannot remove {}: {error}", directory.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 pub fn task_workspace(root: &Path, task_id: &str, folders: &[PathBuf]) -> Result<PathBuf, String> {
-    let directory = root.join("sessions").join(key(task_id));
+    let directory = session_directory(root, task_id);
     fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
     let workspace = directory.join("task.code-workspace");
     let document =
@@ -188,6 +222,34 @@ mod tests {
             document
         );
         assert!(task_workspace(&root, "a", &["/other".into()]).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_deleted_task_leaves_no_editor_data_and_the_others_keep_theirs() {
+        let root = std::env::temp_dir().join(random_id().unwrap());
+        let storage = root.join("workspaces/shared/data/User/workspaceStorage");
+        let open = |task: &str| {
+            let workspace = task_workspace(&root, task, &["/a".into()]).unwrap();
+            let stored = storage.join(task);
+            fs::create_dir_all(&stored).unwrap();
+            let meta =
+                json!({"configuration": format!("vscode-remote://host{}", workspace.display())});
+            fs::write(stored.join("meta.json"), meta.to_string()).unwrap();
+            (workspace, stored)
+        };
+        let (deleted, kept) = (open("a"), open("b"));
+        fs::create_dir_all(storage.join("unknown")).unwrap();
+        forget_task(&root, "a").unwrap();
+        forget_task(&root, "a").unwrap();
+        assert!(!deleted.0.parent().unwrap().exists() && !deleted.1.exists());
+        assert!(kept.0.exists() && kept.1.exists() && storage.join("unknown").exists());
+
+        let session = session_directory(&root, "a");
+        fs::write(&session, "").unwrap();
+        assert!(forget_task(&root, "a")
+            .unwrap_err()
+            .contains("Cannot remove"));
         fs::remove_dir_all(root).unwrap();
     }
 

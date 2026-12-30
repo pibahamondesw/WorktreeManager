@@ -14,6 +14,7 @@ use tauri::{AppHandle, Manager, Runtime};
 use super::instants::rfc3339;
 use super::variables::Values;
 use events::{parse_log, reduce, ItemState, LoggedEvent, RunEvent, RunState, RunTrigger};
+use wtm_base::app_data::AppData;
 
 const EVENTS_FILE: &str = "events.jsonl";
 const PAYLOAD_FILE: &str = "payload.json";
@@ -295,7 +296,7 @@ fn read_state(dir: &Path) -> Result<AutomationState, String> {
 impl RunStore {
     pub fn new(app_data: &Path) -> Self {
         Self {
-            root: app_data.join("automations"),
+            root: AppData::Automations.path(app_data),
         }
     }
 

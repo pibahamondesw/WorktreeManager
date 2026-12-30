@@ -288,7 +288,10 @@ pub async fn chat_history<R: Runtime>(
                         remember: fork_remember,
                         notify: fork_notify,
                         pending_resolution: None,
-                        questions: Some(super::questions::QuestionLog::new(&app_data)),
+                        questions: Some(
+                            super::questions::QuestionLog::new(&app_data)
+                                .for_task(&fork_owner.task_id),
+                        ),
                         idle_compaction: Some(fork_idle_compaction),
                     };
                     let session = start_session(&fork_owner, launch, handoff, setup)?;

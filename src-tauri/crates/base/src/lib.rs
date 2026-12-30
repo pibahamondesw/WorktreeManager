@@ -1,5 +1,6 @@
 pub mod agent_session;
 pub mod agents;
+pub mod app_data;
 pub mod git;
 pub mod github;
 pub mod login_shell;

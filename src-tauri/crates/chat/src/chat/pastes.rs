@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use tauri::{AppHandle, Manager, Runtime};
+use wtm_base::app_data::AppData;
 
 const STALE_PASTE_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 fn pastes_root(app_data: &Path) -> PathBuf {
-    app_data.join("chat-pastes")
+    AppData::ChatPastes.path(app_data)
 }
 
 fn is_safe_task_id(task_id: &str) -> bool {

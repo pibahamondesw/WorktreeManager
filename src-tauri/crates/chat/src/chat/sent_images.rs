@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use base64::Engine;
 use sha2::{Digest, Sha256};
+use wtm_base::app_data::AppData;
 
 use super::model::ChatImage;
 
@@ -20,7 +21,7 @@ const STALE_IMAGE_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
 
 fn root_in(app_data: &Path) -> PathBuf {
-    app_data.join("chat-images")
+    AppData::ChatImages.path(app_data)
 }
 
 /// Before the app sets its data folder, as in tests, images go to one in the temp folder.
