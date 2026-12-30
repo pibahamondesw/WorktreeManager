@@ -1,9 +1,10 @@
 //! Linear issue changes fire the automations whose `event` triggers match them: issues created,
 //! labels added and state changes. Each workspace an enabled automation listens to is polled with
-//! its Linear key once a minute, backing off after failures as the GitHub watchers do. Each
-//! automation keeps the `updatedAt` up to which it has seen changes as its cursor: the first poll
-//! after it is enabled only records one, and pausing it drops it, so changes made meanwhile never
-//! fire it. Issues that carry the automation's tracker marker are its own and never fire it.
+//! its Linear key once a minute, backing off after failures as the GitHub watchers do, or as long
+//! as Linear asks. Each automation keeps the `updatedAt` up to which it has seen changes as its
+//! cursor: the first poll after it is enabled only records one, and pausing it drops it, so
+//! changes made meanwhile never fire it. Issues that carry the automation's tracker marker are its
+//! own and never fire it.
 
 mod graphql;
 #[cfg(test)]
@@ -18,7 +19,7 @@ use super::fire::{fire_trigger, Fired, FiredRun};
 use super::*;
 use crate::definition::{Effect, LinearEventKind, LinearEventTrigger, StepKind};
 use crate::instants::{parse_rfc3339, rfc3339_millis};
-use crate::watchers::backoff_ms;
+use crate::watchers::retry_ms;
 use graphql::UpdatedIssues;
 pub use graphql::{GraphqlLinear, Issue, LinearIssues, LinearSearch, SecretReader};
 
@@ -103,8 +104,8 @@ impl LinearTriggers {
                 }
                 Err(error) => {
                     poll.failures += 1;
-                    poll.due_at_ms =
-                        now_ms + backoff_ms(INTERVAL_MS, poll.failures, MAX_BACKOFF_MS) as i64;
+                    poll.due_at_ms = now_ms
+                        + retry_ms(&error, INTERVAL_MS, poll.failures, MAX_BACKOFF_MS) as i64;
                     log::warn!("Polling Linear for workspace {workspace_id} failed: {error}");
                 }
             }

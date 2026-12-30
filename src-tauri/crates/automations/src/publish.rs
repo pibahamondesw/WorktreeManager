@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 pub use forge::CliForge;
@@ -28,7 +29,7 @@ use super::store::events::{
     EffectStatus, LoggedEvent, ProcessEnd, RunEvent, StepOutcome, Verdict, ROUTINE_ITEM,
 };
 use wtm_base::agent_session::AgentBlock;
-use wtm_base::service::{ServiceError, ServiceFailure};
+use wtm_base::service::{Service, ServiceError, ServiceFailure};
 
 const DEFAULT_CAP: u64 = 20;
 const DEFAULT_ASSIGNEE: &str = "@me";
@@ -300,6 +301,9 @@ impl Publisher {
     /// some only refuse writes; for the rest GitHub is asked, so an effect that fails on its own
     /// while GitHub works never waits.
     fn outage(&self, error: &ServiceError) -> Option<AgentBlock> {
+        if error.service != Some(Service::Github) {
+            return None;
+        }
         match error.failure {
             ServiceFailure::RateLimited => github_block(error),
             ServiceFailure::Unauthenticated | ServiceFailure::Transient => {
@@ -1068,16 +1072,25 @@ fn issue_warnings(issue: &Value) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn operation(response: Value) -> Result<Value, String> {
+/// Reads an Operations response; the failure of a service keeps its class.
+pub(super) fn operation(response: Value) -> Result<Value, ServiceError> {
     if response["ok"] == true {
         return Ok(response["data"].clone());
     }
     let error = &response["error"];
-    Err(error["message"]
+    let message = error["message"]
         .as_str()
         .or(error["code"].as_str())
-        .unwrap_or("The operation failed")
-        .to_string())
+        .unwrap_or("The operation failed");
+    Err(service_error(&error["details"], message).unwrap_or_else(|| message.into()))
+}
+
+fn service_error(details: &Value, message: &str) -> Option<ServiceError> {
+    let service = Service::deserialize(&details["service"]).ok()?;
+    let failure = ServiceFailure::deserialize(&details["failure"]).ok()?;
+    let mut error = ServiceError::new(service, failure, message.into());
+    error.retry_after = details["retryAfterMs"].as_u64().map(Duration::from_millis);
+    Some(error)
 }
 
 fn text(value: &Value, key: &str) -> Result<String, String> {

@@ -715,6 +715,14 @@ impl<T: Send + Sync + 'static, J: Send + 'static> Batched<T, J> {
 }
 
 /// `interval_ms` doubled for each of `times`, at most `max_ms` and never less than `interval_ms`.
+/// How long to wait after `error`: what the service asks, or longer after each of `failures`.
+pub(super) fn retry_ms(error: &ServiceError, interval_ms: u64, failures: u32, max_ms: u64) -> u64 {
+    match error.retry_after {
+        Some(wait) => interval_ms.max(wait.as_millis() as u64),
+        None => backoff_ms(interval_ms, failures, max_ms),
+    }
+}
+
 pub(super) fn backoff_ms(interval_ms: u64, times: u32, max_ms: u64) -> u64 {
     let doubled = interval_ms.saturating_mul(1 << times.min(16));
     doubled.min(max_ms).max(interval_ms)

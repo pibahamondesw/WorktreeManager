@@ -44,7 +44,7 @@ impl LinearSearch for FakeLinear {
         workspace_id: &str,
         filter: &Map<String, Value>,
         limit: u64,
-    ) -> Result<Vec<Issue>, String> {
+    ) -> Result<Vec<Issue>, ServiceError> {
         let asked = (workspace_id.to_string(), filter.clone(), limit);
         self.asked.lock().unwrap().push(asked);
         let issues = self.issues.clone()?;

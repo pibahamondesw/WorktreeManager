@@ -13,13 +13,14 @@ mod events_off;
 mod pushed;
 
 use super::super::circleci::SecretItem;
-use super::api::{BotProfile, ReactedItem, SlackError};
+use super::api::{BotProfile, ReactedItem};
 use super::token::{slack_account, slack_token_remove, slack_token_save};
 use super::*;
 use crate::agent_catalog::{fixtures::missing_agents, AgentCatalog};
 use crate::definition::{self, AutomationEntry};
 use crate::instants::parse_rfc3339;
 use crate::store::AutomationState;
+use wtm_base::service::Service;
 
 const TOKEN: &str = "xoxp-secret-123";
 pub(super) const APP_TOKEN: &str = "xapp-secret-456";
@@ -143,7 +144,7 @@ impl Executor for FakeExecutor {
 /// Answers each method, by its `channel`, `ts` and `cursor`, with what it was given, an empty
 /// answer otherwise, and records each call with its query.
 struct FakeSlack {
-    answers: Mutex<HashMap<String, Result<Value, SlackError>>>,
+    answers: Mutex<HashMap<String, Result<Value, ServiceError>>>,
     asked: Mutex<Vec<String>>,
     token: Mutex<Option<String>>,
 }
@@ -158,25 +159,30 @@ impl Default for FakeSlack {
     }
 }
 
+fn rejected(message: &str) -> ServiceError {
+    ServiceError::new(
+        Service::Slack,
+        ServiceFailure::Unauthenticated,
+        message.into(),
+    )
+}
+
 impl FakeSlack {
     fn answer(&self, key: &str, answer: Result<Value, String>) {
         self.answers
             .lock()
             .unwrap()
-            .insert(key.into(), answer.map_err(SlackError::from));
+            .insert(key.into(), answer.map_err(ServiceError::from));
     }
 
-    fn fail(&self, key: &str, error: SlackError) {
+    fn fail(&self, key: &str, error: ServiceError) {
         self.answers.lock().unwrap().insert(key.into(), Err(error));
     }
 
     fn limit(&self, key: &str, method: &str, seconds: u64) {
         self.fail(
             key,
-            SlackError::RateLimited {
-                method: method.into(),
-                retry_after: Duration::from_secs(seconds),
-            },
+            ServiceError::rate_limited(Service::Slack, method, Some(Duration::from_secs(seconds))),
         );
     }
 
@@ -194,7 +200,7 @@ impl SlackApi for FakeSlack {
         self.token.lock().unwrap().clone()
     }
 
-    fn call(&self, method: &str, query: &[(&str, String)]) -> Result<Value, SlackError> {
+    fn call(&self, method: &str, query: &[(&str, String)]) -> Result<Value, ServiceError> {
         let pairs: Vec<String> = query.iter().map(|(k, v)| format!("{k}={v}")).collect();
         self.asked
             .lock()
@@ -1003,7 +1009,7 @@ fn another_token_is_asked_whose_it_is_and_does_not_wait_for_the_previous_one() {
 #[test]
 fn a_rejected_token_is_asked_whose_it_is_again_once() {
     let mut harness = follower_after_a_poll();
-    let revoked = || SlackError::TokenRejected("Slack answered: token_revoked".into());
+    let revoked = || rejected("Slack answered: token_revoked");
     harness.slack.fail("conversations.history C0001", revoked());
     harness.slack.fail("auth.test", revoked());
 
@@ -1313,7 +1319,7 @@ fn a_rate_limited_method_is_not_called_again_with_that_token_until_slack_allows_
         "Slack is rate limiting conversations.history for 3000 s"
     );
     let waiting = history().unwrap_err();
-    assert!(matches!(waiting, SlackError::RateLimited { .. }));
+    assert!(waiting.retry_after.is_some());
     assert_eq!(server.requests.lock().unwrap().len(), 2);
 
     slack.call("conversations.info", &[]).unwrap();
@@ -1330,7 +1336,7 @@ fn a_token_slack_rejects_is_told_apart() {
 
     assert_eq!(
         slack.call("auth.test", &[]).unwrap_err(),
-        SlackError::TokenRejected("Slack answered auth.test: token_revoked".into())
+        rejected("Slack answered auth.test: token_revoked")
     );
 }
 
@@ -1694,4 +1700,25 @@ fn mentions_catch_up_a_day_back_and_back_off_on_failures() {
     assert_eq!(harness.slack.asked(), Vec::<String>::new());
     harness.poll(180);
     assert_eq!(harness.slack.asked(), [search_call(1)]);
+}
+
+#[test]
+fn a_refused_call_tells_its_kind() {
+    let cases = [
+        ("token_revoked", ServiceFailure::Unauthenticated),
+        ("missing_scope", ServiceFailure::NoAccess),
+        ("internal_error", ServiceFailure::Transient),
+        ("invalid_arguments", ServiceFailure::Other),
+    ];
+    let answers = cases
+        .iter()
+        .map(|(error, _)| (200, json!({ "ok": false, "error": error }).to_string()))
+        .collect();
+    let server = serve(answers);
+    let slack = RestSlack::at(token(Ok(Some(TOKEN))), &server.url);
+    for (code, failure) in cases {
+        let error = slack.call("auth.test", &[]).unwrap_err();
+        assert_eq!(error.service, Some(Service::Slack));
+        assert_eq!(error.failure, failure, "{code}");
+    }
 }

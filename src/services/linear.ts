@@ -1,4 +1,4 @@
-import { LinearClient, LinearGraphQLClient } from "@linear/sdk";
+import { LinearClient } from "@linear/sdk";
 import { validate as isUuid } from "uuid";
 import {
   CLOSED_LINEAR_STATE_TYPES,
@@ -7,20 +7,31 @@ import {
   LinearTeam,
   PullRequestInfo,
 } from "../types";
+import {
+  linearFailureOf,
+  LinearFailure,
+  ReachableLinearClient,
+  UnreachableError,
+} from "./linearFailure";
 
 // ---- Standalone: does not require an initialized client ----
 
-export async function validateLinearToken(
-  apiKey: string
-): Promise<{ valid: boolean; name?: string; orgUrlKey?: string; error?: string }> {
+export async function validateLinearToken(apiKey: string): Promise<{
+  valid: boolean;
+  name?: string;
+  orgUrlKey?: string;
+  error?: string;
+  failure?: LinearFailure;
+}> {
   try {
-    const tempClient = new LinearClient({ apiKey });
+    const tempClient = timedClient(apiKey, LINEAR_REQUEST_TIMEOUT_MS);
     const [viewer, orgUrlKey] = await Promise.all([tempClient.viewer, fetchOrgUrlKey(tempClient)]);
     return { valid: true, name: viewer.name, orgUrlKey: orgUrlKey ?? undefined };
   } catch (e) {
     return {
       valid: false,
       error: e instanceof Error ? e.message : "Invalid API key",
+      failure: linearFailureOf(e)?.failure,
     };
   }
 }
@@ -424,13 +435,13 @@ function timedClient(apiKey: string, timeoutMs: number): LinearClient {
     enumerable: true,
     get: () => requestDeadline(timeoutMs),
   });
-  linear.client = new LinearGraphQLClient(linear.options.apiUrl, options);
+  linear.client = new ReachableLinearClient(linear.options.apiUrl, options);
   return linear;
 }
 
 function requestDeadline(timeoutMs: number): AbortSignal {
   const controller = new AbortController();
-  const timedOut = new Error(`Linear did not answer within ${timeoutMs / 1000}s`);
+  const timedOut = new UnreachableError(`Linear did not answer within ${timeoutMs / 1000}s`);
   setTimeout(() => controller.abort(timedOut), timeoutMs);
   return controller.signal;
 }

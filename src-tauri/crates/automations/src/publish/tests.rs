@@ -2364,3 +2364,53 @@ fn effects_render_the_pr_an_earlier_step_published_until_one_of_theirs_finds_ano
         ]
     );
 }
+
+fn linear_failure(details: Value) -> Value {
+    json!({ "ok": false, "error": {
+        "code": "linear_failed",
+        "message": "Linear said no",
+        "details": details,
+    } })
+}
+
+#[test]
+fn a_linear_failure_keeps_its_kind_across_the_app() {
+    let limited = json!({ "service": "linear", "failure": "rate_limited", "retryAfterMs": 3000 });
+    let error = operation(linear_failure(limited)).unwrap_err();
+    assert_eq!(error.service, Some(Service::Linear));
+    assert_eq!(error.failure, ServiceFailure::RateLimited);
+    assert_eq!(error.retry_after, Some(Duration::from_secs(3)));
+    assert_eq!(error.to_string(), "Linear said no");
+
+    for unknown in [
+        Value::Null,
+        json!({ "service": "other", "failure": "transient" }),
+        json!({ "service": "linear", "failure": "new" }),
+    ] {
+        let error = operation(linear_failure(unknown)).unwrap_err();
+        assert_eq!(error, ServiceError::from("Linear said no"));
+    }
+}
+
+#[test]
+fn a_linear_outage_fails_the_effect_without_asking_github() {
+    for failure in ["rate_limited", "unauthenticated", "transient"] {
+        let details = json!({ "service": "linear", "failure": failure });
+        let bridge = Arc::new(FakeBridge::answering(move |_, _| {
+            linear_failure(details.clone())
+        }));
+        let forge = Arc::new(FakeForge {
+            out: Some(github_error(ServiceFailure::Transient)),
+            ..FakeForge::at("abc")
+        });
+        let moved = Effect::LinearState {
+            state: "Done".into(),
+        };
+        let (published, recorded) =
+            Run::all().try_publish(&mut publisher(&forge, &bridge), 1, vec![moved]);
+
+        assert_eq!(published.unwrap().cause, Some("Linear said no".into()));
+        assert_eq!(statuses(&recorded), [EffectStatus::Failed]);
+        assert_eq!(forge.calls(), Vec::<String>::new());
+    }
+}
