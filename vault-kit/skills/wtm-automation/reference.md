@@ -8,7 +8,7 @@ A condensed v1 summary for authors. The contract, with every rule and default, i
 ~/.worktreemanager/automations/   # the automations directory (an app preference)
   <name>/
     AUTOMATION.md                 # YAML frontmatter + Markdown instructions
-    scripts/                      # selectors, verifiers, helpers
+    scripts/                      # queue scripts, verifiers, helpers
     schemas/                      # JSON schemas for structured agent results
 ```
 
@@ -30,8 +30,8 @@ A condensed v1 summary for authors. The contract, with every rule and default, i
 | `concurrency`   | `{max_runs: 1}`                                          | `max_runs` counts active runs per `key`; extra firings skip `already_running`, except events, which queue. Default key: the task with `task: existing`, else what an event is about (task, PR, thread), else the automation. `key` takes only `{automation}`, `{vars.*}` and, with `task: existing`, `{task.id}`. |
 | `target`        | required                                                 | `workspace`, `repos`, `base`, `task`, `existing_task`, `branch`.               |
 | `agent`         | required with agent steps                                | Default agent for agent steps.                                                 |
-| `steps`         | one agent step `main`                                    | The pipeline every item runs.                                                  |
-| `selector`      | none                                                     | Present ⇒ campaign.                                                            |
+| `steps`         | one agent step `main`                                    | The pipeline every run goes through.                                           |
+| `selector`      | none                                                     | Being retired, see [Campaigns](#campaigns-being-retired). Use a `select` step. |
 | `tracker`       | none                                                     | `linear: {team, project, assignee, labels, milestone, title, marker, states}`. |
 | `pools`         | `{active: 1, open_prs: 3}`                               | Built-in caps plus global lease pools from `~/.worktreemanager/pools.toml`.    |
 | `budgets`       | see below                                                | Per-item limits.                                                               |
@@ -46,15 +46,30 @@ A condensed v1 summary for authors. The contract, with every rule and default, i
 
 `variables: {<name>: {type: integer | string | boolean, default, description, min, max, options}}` declares what the owner may change without editing the file (`min`/`max` for integers, `options` for strings). Use it for a queue's parallelism or a text they tune often.
 
-- `{vars.<name>}` works in templated fields and in step prompts, but not in the body, `selector.agent.prompt` or a step's `model`, `effort`, `skill` and `label`.
+- `{vars.<name>}` works in templated fields and in step prompts, but not in the body, `select.agent.prompt` or a step's `model`, `effort`, `skill` and `label`.
 - `concurrency.max_runs`, `pools.active`, `pools.open_prs` and integer lease pools take exactly `"{vars.<name>}"` with an integer variable.
 - The owner changes it in the Variables tab or with `wtm automation set <name> <variable> <value>` (`--default` goes back); `wtm automation variables <name>` lists them. New runs take the change, while runs in progress keep their values. Raising a limit starts nothing by itself: the slots fill as triggers fire or with Run now.
 
-## Routine or campaign
+## One unit or a queue
 
-- **Routine**: no `selector`; each run has one implicit item. `target.task`: `per-run` (new task, branch `wtm/{automation}/{run.short_id}`) or `existing` (with `existing_task`, or the event's task; a Test run gets it from the app's task picker or `wtm automation run <name> --test --task <id>`). To keep a queue in a routine, one `command` step (or `agent` step with a `result` schema) sets `defines_item: true`: its result `{"id", "version"?, "title"?, "data"?}` becomes the item, so the later steps' `{item.*}`, `WTM_ITEM_*`, prompts, tracker and branches use it. Steps up to it cannot use `{item.*}` or write the tracker issue. When the queue is one a campaign's selector can read, prefer a `select` step: the engine takes one item per run, never one that is done or that another run holds, so runs may choose at once. Pair it with `trigger.capacity: true`, a high `concurrency.max_runs` (`pools.active` bounds the items at work and waiting ones release their slot) and, for a task per item, `target.task: none` and a `wtm.task_create` after it.
-- **Campaign**: A selector sets exactly one of `run`, `github`, `linear`, `file` or `agent`. `selector.run` is an argv run in the automation folder. It reads `{free, active, busy_files, cursor, run}` on stdin, each `active` item with its `status` (`queued`/`active` hold a slot, `waiting` on a step that released it, `paused`/`blocked`/`deferred` resting) and `phase` (its step), and prints `{"items": [{"id", "version", "title"?, "data"?}], "cursor"?}` or `{"run": false, "reason"?}`. `target.task: per-item`; with `tracker`, each item gets a Linear issue and works on its branch. Prefer a declarative source when the items are GitHub results, Linear issues or file entries, since it needs no script: `selector.github` (`search` as on github.com, `version: head | updated`, `limit` ≤ 100; id `<repo>-pr-<n>` or `<repo>-issue-<n>`, `data` with `kind`, `repo`, `number`, `url`, `labels`, and `branch`/`head_sha` for pull requests), `selector.linear` (`filter` a Linear `IssueFilter` map, `limit` ≤ 250; id the issue identifier, version its `updatedAt`, `data` with `identifier`, `url`, `branch`, `state`, `labels`) or `selector.file` (`path` to a `.json`/`.yaml` file in `repo`'s main checkout, `list` key, `id`/`version`/`title` keys; `data` is the entry, and without `version` editing an entry makes it new work). Sources keep no cursor and dedupe by `id` + `version`. Instead of a source or `run`, `selector.agent` (`id`/`model`/`effort`/`permission`, `skill`, `prompt`, `readonly`, `true` by default) chooses the items in one headless turn outside any task; its structured result is `{"items": [{"id", "version", "title", "data": "<JSON object text>"}], "cursor": "<text>" | null}` and it reads the same input in its prompt. Other selector fields: `timeout` (`5m`, `15m` with `agent`), `max_new_items`, `exclusive_on` (`item.data` keys that may not overlap between active items).
-- **From campaign to routine**: `wtm automation migrate <name>` shows the routine a campaign becomes, or what has no translation; `--apply` writes it and keeps the campaign as `AUTOMATION.campaign.md`, and `--undo` goes back to it once no run of the routine is open. Items in progress go on and those already taken are not taken again. Migrate only when the owner asks, after showing them the change. By hand, replace `selector` with a step that sets `defines_item: true`, and keep the ids and kinds of the steps items wait on. Waiting items go on with the routine and blocked ones can be retried from a step after the defining one, each in its task. Unless it is a `select` step, that step must leave out the units the campaign has in progress or finished (`wtm automation runs <name>` lists them).
+- **One unit**: each run has one implicit item. `target.task`: `per-run` (new task, branch `wtm/{automation}/{run.short_id}`) or `existing` (with `existing_task`, or the event's task; a Test run gets it from the app's task picker or `wtm automation run <name> --test --task <id>`).
+- **Queue**: a `select` step takes one item per run, never one that is done or that another run holds, so runs may choose at once. Pair it with `trigger.capacity: true`, a high `concurrency.max_runs` (`pools.active` bounds the items at work and waiting ones release their slot), a `budgets.run_deadline` above the longest wait and, for a task per item, `target.task: none` and a `wtm.task_create` after it. It sets exactly one of:
+  - `github`: `search` as on github.com, `version: head | updated`, `limit` ≤ 100. The id is `<repo>-pr-<n>` or `<repo>-issue-<n>`, and `data` has `kind`, `repo`, `number`, `url`, `labels`, and `branch`/`head_sha` for pull requests.
+  - `linear`: `filter` (a Linear `IssueFilter` map), `limit` ≤ 250. The id is the issue identifier, the version its `updatedAt`, and `data` has `identifier`, `url`, `branch`, `state`, `labels`.
+  - `file`: `path` to a `.json`/`.yaml` file in `repo`'s main checkout, `list` key, `id`/`version`/`title` keys. `data` is the entry, and without `version` editing an entry makes it new work.
+  - `run`: an argv run in the automation folder. It reads `{free, active, busy_files, cursor, run}` on stdin (`free` is always 1), each `active` item with its `status` (`queued`/`active` hold a slot, `waiting` on a step that released it, `paused`/`blocked`/`deferred` resting) and `phase` (its step). It prints `{"items": [{"id", "version", "title"?, "data"?}], "cursor"?}`, the most important first, or `{"run": false, "reason"?}`.
+  - `agent`: `id`/`model`/`effort`/`permission`, `skill`, `prompt`, `readonly` (`true` by default). It chooses in one headless turn outside any task, reads the same input as `run` in its prompt, and its structured result is `{"items": [{"id", "version", "title", "data": "<JSON object text>"}], "cursor": "<text>" | null}`.
+
+  Prefer `github`, `linear` or `file` when they can list the items, since they need no script; they keep no cursor and dedupe by `id` + `version`. `exclusive_on` lists the `item.data` keys that may not overlap between items in progress. With `run` or `agent`, `timeout` goes on the step.
+- **Queue of your own**: one `command` step (or `agent` step with a `result` schema) sets `defines_item: true`: its result `{"id", "version"?, "title"?, "data"?}` becomes the item. Unlike `select`, it has to leave out by itself what other runs hold or finished.
+
+From the step that defines the item on, `{item.*}`, `WTM_ITEM_*`, prompts, tracker and branches use it. Steps up to it cannot use `{item.*}` or write the tracker issue.
+
+### Campaigns (being retired)
+
+A definition with a top-level `selector` is a campaign: one run takes several items, each in its own task with `target.task: per-item`. Campaigns still work, with a warning in `wtm automation get`, but a later version will reject `selector`. Never write a new one.
+
+- **Migrate**: `wtm automation migrate <name>` shows the routine a campaign becomes, or what has no translation; `--apply` writes it and keeps the campaign as `AUTOMATION.campaign.md`, and `--undo` goes back to it once no run of the routine is open. Items in progress go on and those already taken are not taken again. Migrate only when the owner asks, after showing them the change. By hand, replace `selector` with a step that sets `defines_item: true`, and keep the ids and kinds of the steps items wait on. Waiting items go on with the routine and blocked ones can be retried from a step after the defining one, each in its task. Unless it is a `select` step, that step must leave out the units the campaign has in progress or finished (`wtm automation runs <name>` lists them).
 
 ## Triggers
 
@@ -94,7 +109,7 @@ Transitions (`on_fail`, `on_reject`): `fail`, `block`, `defer`, `continue` or `{
 | `approval` | `title` (template), `detail`, `params`, `default: approve \| reject` (required with the step's `timeout`), `on_reject`                                            | none            |
 | `publish`  | one effect or a list, each `name` or `{name: {params}}`                                                                                                           | `30m`           |
 | `call`     | `automation` (a routine that declares `inputs`), `inputs` (map of templates)                                                                                      | none            |
-| `select`   | routines only: exactly one of `run`, `github`, `linear`, `file` or `agent`, as in `selector`, and `exclusive_on`; defines the item, and ends `noop` (`on_noop: complete` by default) when there is nothing to take | `5m`, `15m` with `agent` |
+| `select`   | routines only: exactly one of `run`, `github`, `linear`, `file` or `agent`, as in [a queue](#one-unit-or-a-queue), and `exclusive_on`; defines the item, and ends `noop` (`on_noop: complete` by default) when there is nothing to take | `5m`, `15m` with `agent` |
 
 - Agent steps of an item share one session unless `fresh_session: true`. The task keeps the shared conversation in its main chat tab while that tab is unused, else in the tab an ended item of the same automation left while the owner has not written there, else in a new tab, so the owner finds it there after the run; a `fresh_session` conversation stays apart from the tabs. A step that continues it is sent its prompt and only what is new, so the instructions are not repeated, and a step prompt starting with `/` runs as a command. The `verdict` result is `{verdict: pass | reject | blocked | defer | noop, summary, findings}`: `reject` takes `on_reject`, `blocked`/`defer` rest the item, `noop` succeeds silently. Without `result`, a final message `NOOP` is a noop. A command is a noop when it exits 0 after writing `{"verdict": "noop"}` to `WTM_STEP_RESULT`. A noop goes to `next` unless the step sets `on_noop: complete`, which completes the item as `noop` (the run ends `noop`, archived under `report.archive_noop`, not a failure): use it on a first step that finds no work.
 - Commands get `WTM_AUTOMATION`, `WTM_RUN_ID`, `WTM_ITEM_ID`, `WTM_ITEM_VERSION`, `WTM_ITEM_DATA` (a JSON file), `WTM_STEP_OUTPUTS` (a JSON file of earlier steps' outputs), `WTM_STEP_RESULT` (where to write this step's JSON result), `WTM_TASK_ID`, `WTM_WORKTREE` and lease variables. Exit 0 succeeds.
@@ -180,9 +195,9 @@ report: { inbox: on_findings }
 Read the log of the `collect` step. Return verdict `noop` when nothing is outdated. Otherwise return `pass` with one finding per outdated dependency that has a major update or a security advisory: name, current and latest version, and why it matters. Do not change files.
 ```
 
-### Campaign: broken links
+### Routine: a queue of broken links
 
-`scripts/broken-links.sh` follows the selector contract: one item per docs page with broken links, `data.files` the page, `version` a hash of its broken links. `scripts/check-links.sh` exits non-zero while the page still has broken links.
+Each run takes one page and `trigger.capacity` starts the next, with at most two pages at work. `scripts/broken-links.sh` follows the `select.run` contract: one item per docs page with broken links, `data.files` the page, `version` a hash of its broken links. `scripts/check-links.sh` exits non-zero while the page still has broken links.
 
 ```markdown
 ---
@@ -191,20 +206,25 @@ name: docs-links
 description: Fix broken links in api's docs, one draft PR per page.
 trigger:
   manual: true
+  capacity: true
+concurrency: { max_runs: 1000 }
 target:
   workspace: Acme
   repos: [api]
-  task: per-item
+  task: none
 agent: { id: claude, effort: high }
-selector:
-  run: [scripts/broken-links.sh]
-  max_new_items: 2
-  exclusive_on: [files]
 pools: { active: 2, open_prs: 2 }
-budgets: { active_time: 30m, repair_rounds: 2 }
+budgets: { active_time: 30m, repair_rounds: 2, run_deadline: 365d }
 authorization:
-  allow: [commit, push, pr_create, task_delete]
+  allow: [task_create, commit, push, pr_create, task_delete]
 steps:
+  - id: take
+    select:
+      run: [scripts/broken-links.sh]
+      exclusive_on: [files]
+  - id: create_task
+    publish:
+      wtm.task_create: { repos: [api], branch: "docs-links/{item.branch}" }
   - id: fix
     agent: { prompt: "Fix only the links listed in the item data. Commit; do not push." }
   - id: verify

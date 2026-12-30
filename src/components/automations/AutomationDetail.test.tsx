@@ -11,6 +11,7 @@ import { EditorApp, Task } from "../../types";
 import { AutomationTasksContext } from "./automationTasks";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn() }));
 vi.mock("../../services/openEditor", () => ({ openEditorForWorktree: vi.fn() }));
 
@@ -370,6 +371,58 @@ it("records a decision no live turn took and shows when there are none", async (
   });
   fireEvent.click(screen.getByRole("button", { name: "Record decision" }));
   expect(await screen.findByText("Recorded; the next agent steps follow it")).toBeInTheDocument();
+});
+
+const campaign: AutomationSummary = {
+  ...summary,
+  entry: {
+    ...summary.entry,
+    definition: { ...summary.entry.definition!, selector: { maxNewItems: null } },
+  },
+};
+const retirementNotice = () => screen.queryByRole("note", { name: "Campaign retirement" });
+
+it("tells a campaign's owner it will be retired and shows its migration from there", async () => {
+  answer({
+    automation_items_list: [],
+    automation_migration_preview: {
+      status: "ready",
+      hash: "h1",
+      before: "selector: {}\n",
+      after: "steps: []\n",
+      notes: [],
+    },
+  });
+  renderView(campaign);
+  expect(retirementNotice()).toHaveTextContent("This one still works");
+  expect(invoke).not.toHaveBeenCalledWith("automation_migration_preview", expect.anything());
+
+  fireEvent.click(within(retirementNotice()!).getByRole("button", { name: "Migrate to routine" }));
+
+  expect(screen.getByRole("tab", { name: "Definition" })).toHaveAttribute("aria-selected", "true");
+  expect(await screen.findByText("-selector: {}")).toBeInTheDocument();
+  expect(retirementNotice()).not.toBeInTheDocument();
+  expect(invoke).not.toHaveBeenCalledWith("automation_migration_apply", expect.anything());
+
+  fireEvent.click(screen.getByRole("tab", { name: "Runs" }));
+  expect(retirementNotice()).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: "Definition" }));
+  expect(screen.getByRole("button", { name: "Migrate to routine" })).toBeEnabled();
+  expect(screen.queryByText("-selector: {}")).not.toBeInTheDocument();
+});
+
+it("shows no retirement notice on routines, migrated ones included, nor on archived campaigns", () => {
+  vi.mocked(invoke).mockResolvedValue(runsPage);
+  const archived = { by: "user" as const, at: "2026-10-30T12:00:00Z" };
+  for (const entry of [
+    summary.entry,
+    { ...summary.entry, wasCampaign: true },
+    { ...campaign.entry, archived },
+  ]) {
+    renderView({ ...summary, entry });
+    expect(retirementNotice()).not.toBeInTheDocument();
+    cleanup();
+  }
 });
 
 it("archives after naming the automations that mention it, and explains a refusal", async () => {

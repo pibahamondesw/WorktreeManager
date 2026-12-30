@@ -13,9 +13,15 @@ interface AutomationDefinitionProps {
   entry: AutomationEntry;
   editorApp: EditorApp;
   onChanged: () => void;
+  previewsMigration?: boolean;
 }
 
-export function AutomationDefinition({ entry, editorApp, onChanged }: AutomationDefinitionProps) {
+export function AutomationDefinition({
+  entry,
+  editorApp,
+  onChanged,
+  previewsMigration,
+}: AutomationDefinitionProps) {
   const [error, setError] = useState<string | null>(null);
   const editor = FILE_EDITORS.includes(editorApp)
     ? EDITOR_APPS.find((app) => app.id === editorApp)
@@ -47,7 +53,7 @@ export function AutomationDefinition({ entry, editorApp, onChanged }: Automation
         </Button>
       </div>
       {error && <p className="text-sm text-danger break-words select-text">{error}</p>}
-      <AutomationMigration entry={entry} onChanged={onChanged} />
+      <AutomationMigration entry={entry} onChanged={onChanged} previewsOnOpen={previewsMigration} />
       <IssueList title="Errors" issues={entry.errors} tone="text-danger" />
       <IssueList title="Warnings" issues={entry.warnings} tone="text-warning" />
     </div>

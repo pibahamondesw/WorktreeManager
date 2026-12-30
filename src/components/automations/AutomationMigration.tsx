@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import {
   AutomationEntry,
   MigrationPreview,
@@ -15,10 +15,15 @@ import { Button } from "../ui/Button";
 interface AutomationMigrationProps {
   entry: AutomationEntry;
   onChanged: () => void;
+  previewsOnOpen?: boolean;
 }
 
 /** Turns a campaign into a routine after showing the change, and back into the campaign it was. */
-export function AutomationMigration({ entry, onChanged }: AutomationMigrationProps) {
+export function AutomationMigration({
+  entry,
+  onChanged,
+  previewsOnOpen = false,
+}: AutomationMigrationProps) {
   const [preview, setPreview] = useState<MigrationPreview | null>(null);
   const [goingBack, setGoingBack] = useState(false);
   const [problems, setProblems] = useState<string[]>([]);
@@ -59,6 +64,11 @@ export function AutomationMigration({ entry, onChanged }: AutomationMigrationPro
       if (shown.status === "blocked") setProblems(shown.problems);
       else setPreview(shown);
     });
+
+  const showOnOpen = useEffectEvent(() => void show());
+  useEffect(() => {
+    if (previewsOnOpen) showOnOpen();
+  }, [previewsOnOpen]);
 
   const migrate = (hash: string) =>
     act(async () => finish(await applyAutomationMigration(entry.name, hash), "campaign"));

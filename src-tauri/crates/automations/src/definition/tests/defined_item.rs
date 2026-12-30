@@ -101,6 +101,16 @@ fn only_one_step_with_a_result_defines_a_routines_item() {
 }
 
 #[test]
+fn the_spec_example_of_a_lint_sweep_is_a_valid_routine() {
+    let spec = include_str!("../../../../../../docs/automations.md");
+    let section = spec.split("### Routine: lint sweep").nth(1).unwrap();
+    let example = markdown_examples(section)[0];
+    let entry = load_automation(&write_example(&temp_dir(), example), &env());
+    assert_eq!(entry.errors, Vec::new(), "{example}");
+    assert!(entry.definition.unwrap().selector.is_none());
+}
+
+#[test]
 fn the_spec_example_of_a_queue_inside_a_routine_is_valid() {
     let spec = include_str!("../../../../../../docs/automations.md");
     let section = spec

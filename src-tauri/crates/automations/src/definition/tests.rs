@@ -3077,15 +3077,11 @@ fn authoring_skill_examples_are_valid() {
     ));
     assert_eq!(examples.len(), 2);
     let dir = temp_dir();
-    let shapes: Vec<bool> = examples
-        .iter()
-        .map(|example| {
-            let entry = load_automation(&write_example(&dir, example), &env());
-            assert_eq!(entry.errors, Vec::new(), "{example}");
-            entry.definition.unwrap().selector.is_some()
-        })
-        .collect();
-    assert_eq!(shapes, [false, true]);
+    for example in examples {
+        let entry = load_automation(&write_example(&dir, example), &env());
+        assert_eq!(entry.errors, Vec::new(), "{example}");
+        assert_eq!(entry.warnings, Vec::new(), "{example}");
+    }
 }
 
 #[test]
@@ -3095,16 +3091,11 @@ fn authoring_skill_templates_are_valid() {
     ));
     assert_eq!(templates.len(), 3);
     let dir = temp_dir();
-    let campaigns: Vec<bool> = templates
-        .iter()
-        .map(|template| {
-            let entry = load_automation(&write_example(&dir, template), &env());
-            assert_eq!(entry.errors, Vec::new(), "{template}");
-            assert_eq!(entry.warnings, Vec::new(), "{template}");
-            entry.definition.unwrap().selector.is_some()
-        })
-        .collect();
-    assert_eq!(campaigns, [false, true, false]);
+    for template in templates {
+        let entry = load_automation(&write_example(&dir, template), &env());
+        assert_eq!(entry.errors, Vec::new(), "{template}");
+        assert_eq!(entry.warnings, Vec::new(), "{template}");
+    }
 }
 
 mod taskless;
