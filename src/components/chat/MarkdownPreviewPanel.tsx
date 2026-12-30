@@ -4,6 +4,7 @@ import { ChevronLeftIcon, CloseIcon, DocumentIcon, RefreshIcon, SpinnerIcon } fr
 import { MarkdownText } from "./ChatItemView";
 import { FilePreview } from "./FilePreview";
 import { usePreviewFile } from "./previewFile";
+import { useLayer } from "../../hooks/useLayer";
 import { chatWriteFile } from "../../services/chat";
 import {
   directoryOf,
@@ -121,7 +122,10 @@ export function MarkdownPreviewPanel({
     setFileEdit(edit);
     onUnsavedFileEdit?.(edit && hasUnsavedText(edit) ? { ...edit, source } : null);
   };
-  const requestClose = () => (unsaved ? setConfirmingClose(true) : onClose());
+  const askBeforeDiscarding = () => {
+    if (unsaved) setConfirmingClose(true);
+    return !unsaved;
+  };
   const stopEditing = () => {
     changeFileEdit(null);
     setSaveError(null);
@@ -153,6 +157,7 @@ export function MarkdownPreviewPanel({
   const { entries, body } = useMemo(() => splitFrontmatter(text), [text]);
   const summary = useMemo(() => documentSummary(text), [text]);
   const panelRef = useRef<HTMLElement>(null);
+  const requestClose = useLayer(panelRef, { onClose, canClose: askBeforeDiscarding });
   const scrollRef = useRef<HTMLDivElement>(null);
   const articleRef = useRef<HTMLElement>(null);
   const outline = useOutline(articleRef, editing || fileEdit ? "" : body);
@@ -173,29 +178,6 @@ export function MarkdownPreviewPanel({
     }),
     [folders, path]
   );
-
-  const requestCloseRef = useRef(requestClose);
-  useEffect(() => {
-    requestCloseRef.current = requestClose;
-  });
-
-  useEffect(() => {
-    const returnFocus = document.activeElement;
-    panelRef.current?.focus();
-    return () => {
-      if (returnFocus instanceof HTMLElement) returnFocus.focus();
-    };
-  }, []);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      e.preventDefault();
-      requestCloseRef.current();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, []);
 
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = 0;

@@ -45,6 +45,7 @@ import { useChatSession } from "../../hooks/useChatSession";
 import { useDiffThreads } from "../../hooks/useDiffThreads";
 import { useChatChanges } from "../../hooks/useChatChanges";
 import { useVirtualRows } from "../../hooks/useVirtualRows";
+import { LAYER_AREA } from "../../hooks/useLayer";
 import { SessionStatus } from "../../hooks/useTerminalSession";
 import {
   ApiRetry,
@@ -535,7 +536,7 @@ export function ChatPane({
 
   return (
     <MarkdownPreviewContext.Provider value={previewContext}>
-      <div className="relative flex-1 min-h-0 flex flex-col bg-bg-primary">
+      <div {...LAYER_AREA} className="relative flex-1 min-h-0 flex flex-col bg-bg-primary">
         {toolbar ? (
           createPortal(paneControls, toolbar)
         ) : (
@@ -791,7 +792,6 @@ export function ChatPane({
               onOpenFile={(path, line) =>
                 previewContext.open({ source: { kind: "code", path, line } })
               }
-              covered={preview !== null}
               onClose={() => setChangesScope(null)}
             />
           </SidePanel>

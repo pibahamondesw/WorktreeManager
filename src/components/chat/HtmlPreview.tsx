@@ -1,13 +1,7 @@
-import {
-  KeyboardEvent as ReactKeyboardEvent,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { KeyboardEvent as ReactKeyboardEvent, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CloseIcon, ExpandIcon } from "../ui/Icons";
-import { useEditorOcclusion } from "../../hooks/useEditorOcclusion";
+import { useLayer } from "../../hooks/useLayer";
 import { useThemeRevision } from "../../hooks/useThemeRevision";
 import {
   HTML_PREVIEW_ESCAPE_MESSAGE,
@@ -85,24 +79,15 @@ export function HtmlPreview({ source }: { source: string }) {
 }
 
 function HtmlPreviewViewer({ page, onClose }: { page: string; onClose: () => void }) {
-  useEditorOcclusion(true);
   const dialogRef = useRef<HTMLDivElement>(null);
+  useLayer(dialogRef, { onClose, modal: true });
   const [zoom, setZoom] = useState(1);
   const zoomBy = (delta: number) =>
     setZoom((current) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, current + delta)));
 
-  useEffect(() => {
-    const returnFocus = document.activeElement;
-    dialogRef.current?.focus();
-    return () => {
-      if (returnFocus instanceof HTMLElement) returnFocus.focus();
-    };
-  }, []);
-
   const onKeyDown = (event: ReactKeyboardEvent) => {
     if (event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing) return;
     const actions: Record<string, () => void> = {
-      Escape: onClose,
       "+": () => zoomBy(ZOOM_STEP),
       "=": () => zoomBy(ZOOM_STEP),
       "-": () => zoomBy(-ZOOM_STEP),

@@ -271,6 +271,34 @@ describe("ChatPane session", () => {
     expect(await screen.findByRole("dialog", { name: "Claude Code MCP servers" })).toBeVisible();
   });
 
+  it.each([
+    ["/mcp", "Claude Code MCP servers"],
+    ["/hooks", "Claude Code hooks"],
+    ["/status", "Plan usage"],
+  ])("closes %s with Escape without interrupting the agent", async (command, name) => {
+    mocks.invoke.mockImplementation((called: string) =>
+      Promise.resolve(called === "chat_open" ? snapshot({ status: { kind: "busy" } }) : undefined)
+    );
+    render(<ChatPane taskId="busy-task" agent="claude" folders={["/wt/a"]} />);
+    await screen.findByText("Fix the bug");
+    const box = screen.getByRole("textbox", { name: "Message Claude Code" });
+    box.focus();
+    typeInto(box, command);
+    fireEvent.keyDown(box, { key: "Enter" });
+    const dialog = await screen.findByRole("dialog", { name });
+    expect(dialog).toHaveFocus();
+
+    fireEvent.keyDown(box, { key: "Escape" });
+
+    expect(dialog).not.toBeInTheDocument();
+    expect(box).toHaveFocus();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("chat_interrupt", expect.anything());
+    fireEvent.keyDown(box, { key: "Escape" });
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("chat_interrupt", expect.anything())
+    );
+  });
+
   it("runs a command typed after ! in the chat folder instead of sending it", async () => {
     render(<ChatPane taskId="shell-task" agent="claude" folders={["/wt/api", "/wt/web"]} />);
     await screen.findByText("Fix the bug");
