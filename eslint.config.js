@@ -9,6 +9,10 @@ import tseslint from "typescript-eslint";
 import { defineConfig, globalIgnores } from "eslint/config";
 
 const CONTINUOUS_ANIMATION_CLASS = "/(^|[\\s:!])animate-(pulse|spin|ping|bounce)(?![\\w-])/";
+const BUTTON_SIZE_OR_COLOR_CLASS =
+  "/(^|[\\s:!])(p[xytrblse]?-|h-|min-h-|max-h-|size-|bg-|text-(?!(left|center|right|start|end|wrap|nowrap|balance|pretty|ellipsis|clip)(?![\\w-])))/";
+const BUTTON_CLASS_NAME =
+  "JSXOpeningElement[name.name='Button'] > JSXAttribute[name.name='className']";
 
 export default defineConfig([
   globalIgnores(["dist"]),
@@ -93,6 +97,14 @@ export default defineConfig([
           selector,
           message:
             "Continuous animations repaint every frame. Use motion-pulse-steps or motion-spin-steps from src/index.css.",
+        })),
+        ...[
+          `${BUTTON_CLASS_NAME} Literal[value=${BUTTON_SIZE_OR_COLOR_CLASS}]`,
+          `${BUTTON_CLASS_NAME} TemplateElement[value.raw=${BUTTON_SIZE_OR_COLOR_CLASS}]`,
+        ].map((selector) => ({
+          selector,
+          message:
+            "Button's own classes can win over these. Use its size and variant props for padding, height, text size and colors.",
         })),
       ],
     },
