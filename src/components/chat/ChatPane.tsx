@@ -689,13 +689,24 @@ export function ChatPane({
                   />
                 )}
                 {!readOnly && !aside && (
-                  <Button
-                    variant={controls.signIn ? "secondary" : undefined}
-                    onClick={() => void restart()}
-                    size="md"
-                  >
-                    Restart chat
-                  </Button>
+                  <div className="flex gap-2">
+                    <Button
+                      variant={controls.signIn ? "secondary" : undefined}
+                      onClick={() => void restart()}
+                      size="md"
+                    >
+                      Restart chat
+                    </Button>
+                    {status.kind === "failed" && (
+                      <Button
+                        variant="secondary"
+                        onClick={() => void session.startFresh()}
+                        size="md"
+                      >
+                        New conversation
+                      </Button>
+                    )}
+                  </div>
                 )}
               </div>
             )}

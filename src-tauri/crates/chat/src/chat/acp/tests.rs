@@ -978,7 +978,7 @@ fn a_failed_resume_starts_a_new_session_unless_the_conversation_was_picked() {
     assert_eq!(
         snapshot.status,
         ChatStatus::Failed {
-            message: "Session not found".into()
+            message: "Could not resume that conversation (Session not found)".into()
         }
     );
 }

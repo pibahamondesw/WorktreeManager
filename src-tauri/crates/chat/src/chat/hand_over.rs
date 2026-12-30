@@ -440,6 +440,7 @@ mod tests {
             conversation_id: "c1".into(),
             cwd: primary_folder(&request().folders).unwrap(),
             fork: None,
+            written: false,
         };
         conversation_store(app.handle())
             .unwrap()

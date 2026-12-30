@@ -243,7 +243,7 @@ impl AcpProvider {
         }
     }
 
-    /// A conversation the user picked fails instead of starting a new one when it can't resume.
+    /// A conversation picked by the user or with messages fails instead of starting a new one when it can't resume.
     pub fn pinned(mut self) -> Self {
         self.pinned = true;
         self
@@ -381,7 +381,15 @@ impl AcpProvider {
             self.call(out, Call::OpenSession, "session/new", params);
             return;
         }
-        fail(out, message);
+        let explained = !resumed || out.blocked.is_some();
+        fail(
+            out,
+            if explained {
+                message
+            } else {
+                resume_failure(&message)
+            },
+        );
     }
 
     /// Applies the model and effort the session starts with, each once the agent adopted the
@@ -1002,6 +1010,12 @@ impl ChatProvider for AcpProvider {
             change.params,
         );
         Ok(())
+    }
+
+    fn configuring(&self) -> bool {
+        self.calls
+            .values()
+            .any(|call| matches!(call, Call::Configure(_)))
     }
 
     /// The agent's compact command runs as a turn of its own; the summary it streams only shows

@@ -14,8 +14,13 @@ use wtm_base::state_file::StateFile;
 pub struct Conversation {
     pub conversation_id: String,
     pub cwd: String,
+    /// The fork it comes from, until someone writes in it and the agent keeps it on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork: Option<ConversationFork>,
+    /// It holds messages, so failing to resume it loses something. Agents keep nothing of a
+    /// conversation nobody wrote in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub written: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -65,9 +70,11 @@ impl ConversationStore {
             if let Some(previous) = map.get(&key) {
                 if previous.conversation_id == conversation.conversation_id
                     && previous.cwd == conversation.cwd
-                    && conversation.fork.is_none()
                 {
-                    conversation.fork = previous.fork.clone();
+                    if !conversation.written && conversation.fork.is_none() {
+                        conversation.fork = previous.fork.clone();
+                    }
+                    conversation.written |= previous.written;
                 }
             }
             map.insert(key, conversation);
@@ -120,6 +127,7 @@ mod tests {
             conversation_id: id.into(),
             cwd: cwd.into(),
             fork: None,
+            written: false,
         }
     }
 
@@ -143,6 +151,26 @@ mod tests {
         store.forget_task("t1").unwrap();
         assert_eq!(store.get("t1", "codex", "/wt"), None);
         assert_eq!(store.get("t2", "codex", "/other").as_deref(), Some("c3"));
+    }
+
+    #[test]
+    fn a_written_conversation_stays_written_until_another_replaces_it() {
+        let store = store("written");
+        let written = || store.entry("t1", "codex", "/wt").unwrap().written;
+        let unwritten = conversation("c1", "/wt");
+        store.remember("t1", "codex", unwritten.clone()).unwrap();
+        assert!(!written());
+        let sent = Conversation {
+            written: true,
+            ..unwritten.clone()
+        };
+        store.remember("t1", "codex", sent).unwrap();
+        store.remember("t1", "codex", unwritten).unwrap();
+        assert!(written());
+        store
+            .remember("t1", "codex", conversation("c2", "/wt"))
+            .unwrap();
+        assert!(!written());
     }
 
     #[test]
@@ -174,7 +202,13 @@ mod tests {
         reloaded
             .remember("t1", "claude", conversation("new-session", "/wt"))
             .unwrap();
-        assert_eq!(reloaded.entry("t1", "claude", "/wt"), Some(fork));
+        assert_eq!(reloaded.entry("t1", "claude", "/wt"), Some(fork.clone()));
+        let sent = Conversation {
+            written: true,
+            ..conversation("new-session", "/wt")
+        };
+        reloaded.remember("t1", "claude", sent.clone()).unwrap();
+        assert_eq!(reloaded.entry("t1", "claude", "/wt"), Some(sent));
         assert_eq!(
             reloaded.get("t1", "codex", "/wt").as_deref(),
             Some("codex-thread")

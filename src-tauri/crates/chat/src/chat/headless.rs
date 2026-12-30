@@ -168,11 +168,13 @@ impl ChatRegistry {
         };
         if let Some(model) = model {
             configure(ChatSetting::Model(model.into()))?;
-            self.wait_for(session_id, deadline, |session| {
+            self.with_session_id(session_id, |session| {
+                let refused = || format!("The agent did not switch to the model {model}");
+                session.wait_configured(deadline).map_err(|_| refused())?;
                 let shared = session.shared.lock().unwrap();
-                (shared.snapshot.controls.model.as_deref() == Some(model)).then_some(())
-            })
-            .map_err(|_| format!("The agent did not switch to the model {model}"))?;
+                let switched = shared.snapshot.controls.model.as_deref() == Some(model);
+                switched.then_some(()).ok_or_else(refused)
+            })?;
         }
         effort.map_or(Ok(()), |effort| {
             configure(ChatSetting::Effort(effort.into()))
@@ -590,12 +592,15 @@ mod tests {
     #[test]
     fn sessions_are_configured_and_closed_by_id() {
         let registry = live_registry();
-        registry
-            .configure_agent(SESSION, Some("opus"), Some("high"), Instant::now())
-            .unwrap();
-        registry
-            .configure_agent(SESSION, None, None, Instant::now())
-            .unwrap();
+        assert_eq!(
+            registry.configure_agent(SESSION, Some("opus"), None, Instant::now()),
+            Err("The agent did not switch to the model opus".into())
+        );
+        for effort in [Some("high"), None] {
+            registry
+                .configure_agent(SESSION, None, effort, Instant::now())
+                .unwrap();
+        }
         assert!(registry
             .configure_agent("missing", Some("opus"), None, Instant::now())
             .is_err());

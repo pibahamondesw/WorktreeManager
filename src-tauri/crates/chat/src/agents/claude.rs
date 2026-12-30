@@ -29,7 +29,8 @@ use crate::chat::claude::{
     FORWARD_SUBAGENT_TEXT_ENV, HEADLESS_ARGS,
 };
 use crate::chat::{
-    exchange, truncate, ChatItem, ItemKind, Launch, SessionList, SessionSummary, LIST_LIMIT,
+    exchange, resume_failure, truncate, ChatItem, ItemKind, Launch, SessionList, SessionSummary,
+    LIST_LIMIT,
 };
 use crate::claude_usage::ClaudeUsage;
 use crate::token_usage::{claude::ClaudeTokenUsage, TokenUsageSource};
@@ -389,7 +390,9 @@ fn resume_target(
     exists: impl Fn(&str) -> bool,
 ) -> Result<Option<String>, String> {
     match resume {
-        Some(id) if !exists(&id) && pinned => Err("That conversation no longer exists".into()),
+        Some(id) if !exists(&id) && pinned => {
+            Err(resume_failure("its transcript no longer exists"))
+        }
         resume => Ok(resume.filter(|id| exists(id))),
     }
 }

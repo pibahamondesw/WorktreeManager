@@ -65,7 +65,10 @@ conformance! {
         a_refused_turn_tells_why_and_the_next_one_runs,
         resumes_a_conversation_with_its_history,
         a_picked_conversation_that_cannot_resume_fails,
-        a_remembered_conversation_that_cannot_resume_leaves_a_working_chat,
+        a_conversation_with_messages_that_cannot_resume_says_so_and_can_be_retried,
+        a_conversation_nobody_wrote_in_starts_over_when_it_cannot_resume,
+        a_conversation_rewound_to_its_start_reopens_though_the_agent_kept_nothing,
+        a_refused_model_shows_and_the_chat_keeps_the_one_it_had,
         lines_that_are_not_messages_are_skipped,
         a_crash_tells_why_and_the_conversation_reopens,
     ],
@@ -293,14 +296,72 @@ impl Chat {
     }
 
     fn configure(&self, setting: ChatSetting) -> Result<(), String> {
-        chat_configure(
+        block_on(chat_configure(
             self.handle(),
-            self.registry(),
             TASK.into(),
             self.agent(),
             setting,
             None,
-        )
+        ))
+    }
+
+    fn session_id(&self) -> String {
+        let registry = self.registry();
+        let sessions = registry.sessions.lock().unwrap();
+        sessions.primary(TASK, self.agent).unwrap().0.clone()
+    }
+
+    fn model(&self) -> Option<String> {
+        self.snapshot().controls.model
+    }
+
+    /// The model the next chat of this agent starts with.
+    fn preferred_model(&self) -> Option<String> {
+        let preferred = preferences::load(self.app.handle(), self.agent).unwrap();
+        preferred.and_then(|selection| selection.model)
+    }
+
+    fn fork_before(&self, message: &str) -> Result<(), String> {
+        let snapshot = self.snapshot();
+        let item = snapshot.items.iter().find(|item| item.text == message);
+        block_on(chat_history(
+            self.handle(),
+            self.registry(),
+            TASK.into(),
+            self.agent(),
+            snapshot.generation,
+            item.unwrap().id.clone(),
+            HistoryAction::Conversation,
+            None,
+            None,
+        ))
+        .map(drop)
+    }
+
+    /// Deletes what the agent keeps of `conversation`.
+    fn lose(&self, conversation: &str) {
+        for kept in [
+            format!("conversations/{conversation}.json"),
+            format!(".claude/projects/fake/{conversation}.jsonl"),
+        ] {
+            let _ = fs::remove_file(self.dir.join(kept));
+        }
+    }
+
+    /// Hides what the agent keeps of its conversations until `find_conversations`.
+    fn lose_conversations(&self) {
+        self.move_conversations("", ".lost");
+    }
+
+    fn find_conversations(&self) {
+        self.move_conversations(".lost", "");
+    }
+
+    fn move_conversations(&self, from: &str, to: &str) {
+        for kept in ["conversations", ".claude/projects"] {
+            let kept = self.dir.join(kept).to_string_lossy().into_owned();
+            let _ = fs::rename(format!("{kept}{from}"), format!("{kept}{to}"));
+        }
     }
 
     fn user_messages(&self) -> Vec<String> {
@@ -482,11 +543,33 @@ fn a_picked_conversation_that_cannot_resume_fails(chat: Chat) {
     assert!(!live && why.contains("conversation"), "{why}");
 }
 
-fn a_remembered_conversation_that_cannot_resume_leaves_a_working_chat(chat: Chat) {
+fn a_conversation_with_messages_that_cannot_resume_says_so_and_can_be_retried(chat: Chat) {
+    chat.open();
+    chat.turn("first");
+    let conversation = chat.conversation();
+    chat.lose_conversations();
+    for _ in 0..2 {
+        let why = format!("{:?}", chat.try_open(OpenMode::Restart, None));
+        assert!(why.contains("Could not resume that conversation"), "{why}");
+    }
+    chat.find_conversations();
+    assert_eq!(chat.try_open(OpenMode::Restart, None), Ok(ChatStatus::Idle));
+    chat.turn("second");
+    assert_eq!(chat.conversation(), conversation);
+    assert_eq!(chat.user_messages(), ["first", "second"]);
+
+    chat.lose_conversations();
+    assert_eq!(chat.try_open(OpenMode::Fresh, None), Ok(ChatStatus::Idle));
+    chat.turn("third");
+    assert_ne!(chat.conversation(), conversation);
+}
+
+fn a_conversation_nobody_wrote_in_starts_over_when_it_cannot_resume(chat: Chat) {
     let gone = Conversation {
         conversation_id: "gone".into(),
         cwd: chat.folders().remove(0),
         fork: None,
+        written: false,
     };
     conversation_store(chat.app.handle())
         .unwrap()
@@ -495,6 +578,48 @@ fn a_remembered_conversation_that_cannot_resume_leaves_a_working_chat(chat: Chat
     chat.open();
     chat.turn("hello");
     assert_ne!(chat.conversation(), "gone");
+}
+
+fn a_conversation_rewound_to_its_start_reopens_though_the_agent_kept_nothing(chat: Chat) {
+    chat.open();
+    chat.turn("first");
+    chat.fork_before("first").unwrap();
+    chat.wait_until("the rewind is ready", |chat| {
+        chat.status == ChatStatus::Idle
+    });
+    assert!(chat.user_messages().is_empty());
+    chat.lose(&chat.conversation());
+    assert_eq!(chat.try_open(OpenMode::Restart, None), Ok(ChatStatus::Idle));
+    chat.turn("again");
+    assert_eq!(chat.user_messages(), ["again"]);
+}
+
+fn a_refused_model_shows_and_the_chat_keeps_the_one_it_had(chat: Chat) {
+    chat.open();
+    chat.turn("before");
+    chat.configure(ChatSetting::Model("smart".into())).unwrap();
+    chat.configure(ChatSetting::Model("locked".into())).unwrap();
+    if chat.agent == "codex" {
+        // Codex takes the model with each turn, so its refusal comes with the next one.
+        chat.send("refused");
+    }
+    chat.wait_until("the refusal shows", |chat| {
+        chat.status == ChatStatus::Idle
+            && text_of(chat, ItemKind::Error) == Some("the model is locked")
+    });
+    if chat.agent == "codex" {
+        chat.configure(ChatSetting::Model("smart".into())).unwrap();
+    } else {
+        let deadline = Instant::now() + PATIENCE;
+        let handed_over =
+            chat.registry()
+                .configure_agent(&chat.session_id(), Some("locked"), None, deadline);
+        let refused = Err("The agent did not switch to the model locked".into());
+        assert_eq!(handed_over, refused);
+    }
+    assert_eq!(chat.model(), Some("smart".into()));
+    assert_eq!(chat.preferred_model(), Some("smart".into()));
+    assert_eq!(model_and_effort_of_a_turn(&chat).0, "smart");
 }
 
 fn lines_that_are_not_messages_are_skipped(chat: Chat) {
@@ -526,19 +651,7 @@ fn forks_before_a_message(chat: Chat) {
     chat.turn("first");
     chat.turn("second");
     let source = chat.conversation();
-    let snapshot = chat.snapshot();
-    let second = snapshot.items.iter().find(|item| item.text == "second");
-    let forked = block_on(chat_history(
-        chat.handle(),
-        chat.registry(),
-        TASK.into(),
-        chat.agent(),
-        snapshot.generation,
-        second.unwrap().id.clone(),
-        HistoryAction::Conversation,
-        None,
-        None,
-    ));
+    let forked = chat.fork_before("second");
     if chat
         .took(chat.capabilities().fork.is_some(), forked)
         .is_some()
@@ -549,6 +662,9 @@ fn forks_before_a_message(chat: Chat) {
         assert_ne!(chat.conversation(), source);
         assert_eq!(kept_texts(&chat, &chat.conversation()), ["first", "third"]);
         assert_eq!(kept_texts(&chat, &source), ["first", "second"]);
+        chat.lose(&chat.conversation());
+        let why = format!("{:?}", chat.try_open(OpenMode::Restart, None));
+        assert!(why.contains("Could not resume that conversation"), "{why}");
     }
 }
 
@@ -621,6 +737,8 @@ fn archives_a_past_conversation(chat: Chat) {
 fn changes_the_model(chat: Chat) {
     let changed = change_setting(&chat, ChatSetting::Model("smart".into()));
     let changed = chat.took(chat.capabilities().models, changed).is_some();
+    assert_eq!(chat.model() == Some("smart".into()), changed);
+    assert_eq!(chat.preferred_model() == Some("smart".into()), changed);
     assert_eq!(model_and_effort_of_a_turn(&chat).0 == "smart", changed);
 }
 
