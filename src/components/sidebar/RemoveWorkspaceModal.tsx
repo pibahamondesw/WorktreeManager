@@ -93,10 +93,10 @@ export function RemoveWorkspaceModal({
           <div className="flex flex-col gap-2 pt-2">
             {tasks.length > 0 && (
               <Button
-                variant="ghost"
+                variant="danger-ghost"
                 onClick={() => void handleRemove({ deleteWorktrees: true })}
                 loading={removing}
-                className="w-full justify-center text-danger hover:bg-danger/10"
+                className="w-full justify-center"
               >
                 Remove workspace and delete worktrees from disk
               </Button>
@@ -115,7 +115,7 @@ export function RemoveWorkspaceModal({
               variant="ghost"
               onClick={onClose}
               disabled={removing}
-              className="w-full justify-center text-text-muted"
+              className="w-full justify-center"
             >
               Cancel
             </Button>
