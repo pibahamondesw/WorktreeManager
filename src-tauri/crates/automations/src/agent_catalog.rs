@@ -54,14 +54,30 @@ pub mod fixtures {
         ..CLAUDE
     };
 
+    const OPENCODE: AgentCapabilities = AgentCapabilities {
+        archive: true,
+        classifier_approval: false,
+        ..CLAUDE
+    };
+
+    const GROK: AgentCapabilities = AgentCapabilities {
+        compact: false,
+        ..CLAUDE
+    };
+
     pub fn missing_agents() -> Vec<AgentDescriptor> {
-        [("claude", "Claude Code", CLAUDE), ("codex", "Codex", CODEX)]
-            .map(|(id, label, capabilities)| AgentDescriptor {
-                id,
-                label,
-                installed: false,
-                capabilities,
-            })
-            .into()
+        [
+            ("claude", "Claude Code", CLAUDE),
+            ("codex", "Codex", CODEX),
+            ("opencode", "OpenCode", OPENCODE),
+            ("grok", "Grok Build", GROK),
+        ]
+        .map(|(id, label, capabilities)| AgentDescriptor {
+            id,
+            label,
+            installed: false,
+            capabilities,
+        })
+        .into()
     }
 }
