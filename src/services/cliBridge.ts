@@ -571,6 +571,9 @@ export async function dispatchCliBridge(
       "task.setup": ["id"],
       "task.setup-retry": ["id", "repo", "detected"],
       "task.setup-stop": ["id", "repo"],
+      "task.start": ["id", "repo", "variant"],
+      "task.start-status": ["id"],
+      "task.start-stop": ["id", "repo"],
       "task.chat": [
         "id",
         "agent",
@@ -800,7 +803,7 @@ export async function dispatchCliBridge(
         if (params.detected !== undefined && typeof params.detected !== "boolean")
           throw new OperationError("invalid_params", "detected must be a boolean.");
         const id = text(params.id);
-        const repoId = operations.setupRepoId(id, optionalText(params.repo));
+        const repoId = operations.memberRepoId(id, optionalText(params.repo));
         return {
           ok: true,
           ...(await operations.rerunRepoSetup(id, repoId, params.detected ? "detected" : "retry")),
@@ -808,8 +811,27 @@ export async function dispatchCliBridge(
       }
       case "task.setup-stop": {
         const id = text(params.id);
-        const repoId = operations.setupRepoId(id, optionalText(params.repo));
+        const repoId = operations.memberRepoId(id, optionalText(params.repo));
         await operations.stopRepoSetup(id, repoId);
+        result = { taskId: id, repoId, stopping: true };
+        break;
+      }
+      case "task.start": {
+        const id = text(params.id);
+        const repoId = operations.memberRepoId(id, optionalText(params.repo));
+        const { status, variant } = await operations.startRepo(id, repoId, {
+          variant: optionalText(params.variant),
+        });
+        result = { taskId: id, repoId, status, variant };
+        break;
+      }
+      case "task.start-status":
+        result = await operations.listRepoStarts(text(params.id));
+        break;
+      case "task.start-stop": {
+        const id = text(params.id);
+        const repoId = operations.memberRepoId(id, optionalText(params.repo));
+        await operations.stopRepoStart(id, repoId);
         result = { taskId: id, repoId, stopping: true };
         break;
       }

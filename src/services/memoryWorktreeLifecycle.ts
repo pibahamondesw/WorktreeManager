@@ -14,6 +14,7 @@ const NO_SCRIPTS: ResolvedScripts = {
   setupHash: null,
   teardown: null,
   teardownHash: null,
+  starts: [],
 };
 
 const anyTarget: Target = () => true;
@@ -155,7 +156,8 @@ export class MemoryWorktreeLifecycle implements WorktreeLifecycle {
     return steps;
   }
 
-  async runScript(run: TaskScriptRun) {
+  async runScript(run: TaskScriptRun, onStarted?: () => void) {
+    onStarted?.();
     await this.enter("runScript", run.cwd);
     this.scriptRuns.push(run);
     return this.exitCode(run);

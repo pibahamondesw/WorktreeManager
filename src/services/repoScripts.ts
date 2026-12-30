@@ -2,7 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { Task, TaskMember, Workspace, WorkspaceRepo } from "../types";
 import { loadScriptApprovals, persist } from "./store";
 
-export type ScriptPhase = "setup" | "teardown";
+type OverridablePhase = "setup" | "teardown";
+export type ScriptPhase = OverridablePhase | "start";
 type RepoScriptSource = "worktreemanager" | "conductor" | "superset" | "cursor";
 export type ScriptSource = "local" | RepoScriptSource;
 
@@ -22,6 +23,9 @@ export interface ResolvedScripts {
   setupHash: string | null;
   teardown: string | null;
   teardownHash: string | null;
+  /** Read only from `.worktreemanager.toml`, whatever `source` declares the other phases. */
+  startError?: string | null;
+  starts: { name: string | null; script: string; hash: string }[];
 }
 
 export interface PhaseScript {
@@ -36,7 +40,7 @@ export const scriptSession = (phase: ScriptPhase, repoId: string) => `${phase}:$
 export function phaseScript(
   repo: WorkspaceRepo | undefined,
   resolved: ResolvedScripts,
-  phase: ScriptPhase
+  phase: OverridablePhase
 ): PhaseScript | null {
   const override = repo?.scripts?.[phase]?.trim();
   if (override) return { source: "local", script: override };

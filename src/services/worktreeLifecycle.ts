@@ -42,7 +42,7 @@ export interface WorktreeLifecycle {
     onStep: (step: DetectedStep) => void
   ): Promise<DetectedStep[]>;
   /** Exit code of a repository script; null when it was stopped. */
-  runScript(run: TaskScriptRun): Promise<number | null>;
+  runScript(run: TaskScriptRun, onStarted?: () => void): Promise<number | null>;
   removeWorktree(member: TaskMember, force: boolean): Promise<void>;
   recordTokenUsage(task: Task): Promise<unknown>;
   removeTaskWorkspace(task: Task): Promise<void>;

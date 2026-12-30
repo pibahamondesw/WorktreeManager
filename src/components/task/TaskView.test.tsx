@@ -206,6 +206,33 @@ describe("TaskView", () => {
     expect(onSnooze).toHaveBeenCalledExactlyOnceWith(new Date(resetsAt * 1000).toISOString());
   });
 
+  it("shows why a start failed and stops the task's start scripts on close", async () => {
+    mocks.invoke.mockResolvedValue({ created: true, status: { kind: "running" }, replay: "" });
+    const onBack = vi.fn();
+    const startControls = {
+      list: vi.fn().mockResolvedValue([{ repoId: "a", repoName: "a", status: null }]),
+      start: vi.fn().mockRejectedValue(new Error("Invalid config")),
+      stop: vi.fn(),
+      stopAll: vi.fn().mockResolvedValue(undefined),
+    };
+    render(
+      <TaskView
+        task={task}
+        surface={{ kind: "terminal", agent: "claude" }}
+        sidebarCollapsed={false}
+        onExpandSidebar={vi.fn()}
+        onBack={onBack}
+        onSwitchSurface={vi.fn()}
+        startControls={startControls}
+      />
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Start a" }));
+    expect(await screen.findByText("Invalid config")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Close editor" }));
+    await waitFor(() => expect(onBack).toHaveBeenCalledOnce());
+    expect(startControls.stopAll).toHaveBeenCalledExactlyOnceWith("t1");
+  });
+
   it("switches agents without closing either session and detaches the previous agent", async () => {
     mocks.invoke.mockResolvedValue({ created: true, status: { kind: "running" }, replay: "" });
     const props = {

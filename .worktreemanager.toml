@@ -1,2 +1,7 @@
 [scripts]
 setup = "pnpm install --frozen-lockfile"
+
+[scripts.start]
+default = "Local"
+Local = "pnpm run tauri:dev:local"
+Snapshot = "pnpm run tauri:dev:snapshot"

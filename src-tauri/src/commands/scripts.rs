@@ -1,9 +1,10 @@
-//! Repository-declared setup and teardown scripts.
+//! Repository-declared setup, teardown and start scripts.
 //!
 //! A repository can declare how a fresh worktree is prepared and torn down in
 //! `.worktreemanager.toml`. Configs written for other worktree tools (Conductor, Superset,
 //! Cursor) are read as fallbacks, so a repository already set up for them works unchanged. When
-//! nothing is declared the app keeps its own detection (Doppler, Node, Python).
+//! nothing is declared the app keeps its own detection (Doppler, Node, Python). `start`, which the
+//! user runs on demand, is read only from the app's own config.
 //!
 //! `.worktreeinclude` follows the cross-tool convention: gitignore patterns naming ignored files
 //! copied from the main checkout into each new worktree.
@@ -55,6 +56,8 @@ pub struct ResolvedScripts {
     setup_hash: Option<String>,
     teardown: Option<String>,
     teardown_hash: Option<String>,
+    starts: Vec<StartScript>,
+    start_error: Option<String>,
 }
 
 fn non_empty(value: Option<&str>) -> Option<String> {
@@ -97,14 +100,60 @@ fn toml_scripts(table: &toml::Table, teardown_key: &str) -> Scripts {
 
 /// The app's own config is the one place a parse error is reported: the repository explicitly
 /// opted in, so silently falling back to detection would hide the mistake.
+fn own_config_table(root: &Path) -> Result<Option<toml::Table>, String> {
+    read_file(root, CONFIG_FILE)
+        .map(|text| text.parse())
+        .transpose()
+        .map_err(|e| format!("Invalid {CONFIG_FILE}: {e}"))
+}
+
 fn read_own_config(root: &Path) -> Result<Option<Scripts>, String> {
-    let Some(text) = read_file(root, CONFIG_FILE) else {
-        return Ok(None);
+    Ok(own_config_table(root)?.map(|table| toml_scripts(&table, "teardown")))
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct StartScript {
+    name: Option<String>,
+    script: String,
+    hash: String,
+}
+
+fn read_starts(root: &Path) -> Result<Vec<StartScript>, String> {
+    let config = own_config_table(root)?;
+    let Some(start) = config
+        .as_ref()
+        .and_then(|table| table.get("scripts")?.get("start"))
+    else {
+        return Ok(vec![]);
     };
-    let table: toml::Table = text
-        .parse()
-        .map_err(|e| format!("Invalid {CONFIG_FILE}: {e}"))?;
-    Ok(Some(toml_scripts(&table, "teardown")))
+    let entry = |name: Option<String>, script: String| StartScript {
+        hash: script_fingerprint("worktreemanager", "start", &script),
+        name,
+        script,
+    };
+    let Some(variants) = start.as_table() else {
+        return Ok(non_empty(start.as_str())
+            .map(|script| entry(None, script))
+            .into_iter()
+            .collect());
+    };
+    let default = variants.get("default").and_then(toml::Value::as_str);
+    let mut starts = Vec::new();
+    for (name, value) in variants {
+        if name == "default" {
+            continue;
+        }
+        let script = non_empty(value.as_str())
+            .filter(|_| !name.trim().is_empty())
+            .ok_or_else(|| format!("Invalid start variant '{name}' in {CONFIG_FILE}"))?;
+        starts.push(entry(Some(name.clone()), script));
+    }
+    let index = starts
+        .iter()
+        .position(|item| item.name.as_deref() == default)
+        .ok_or_else(|| format!("Set scripts.start.default to a variant name in {CONFIG_FILE}"))?;
+    starts[..=index].rotate_right(1);
+    Ok(starts)
 }
 
 fn read_conductor_settings(root: &Path) -> Result<Option<Scripts>, String> {
@@ -156,19 +205,26 @@ fn read_cursor_worktrees(root: &Path) -> Result<Option<Scripts>, String> {
 /// Identifies an exact script from an exact source, so an approval stops applying when either
 /// changes.
 pub(crate) fn fingerprint(source: &str, phase: &str, script: &Option<String>) -> Option<String> {
-    let script = script.as_ref()?;
+    Some(script_fingerprint(source, phase, script.as_ref()?))
+}
+
+fn script_fingerprint(source: &str, phase: &str, script: &str) -> String {
     let mut hash = Sha256::new();
     for part in [source, phase, script] {
         hash.update(part.as_bytes());
         hash.update([0]);
     }
-    Some(format!("{:x}", hash.finalize()))
+    format!("{:x}", hash.finalize())
 }
 
 fn resolve(root: &Path) -> Result<ResolvedScripts, String> {
     if !root.is_dir() {
         return Ok(ResolvedScripts::default());
     }
+    let (starts, start_error) = match read_starts(root) {
+        Ok(starts) => (starts, None),
+        Err(error) => (vec![], Some(error)),
+    };
     for (source, read) in SOURCES {
         let Some(scripts) = read(root)?.filter(Scripts::declares_any) else {
             continue;
@@ -180,10 +236,14 @@ fn resolve(root: &Path) -> Result<ResolvedScripts, String> {
             teardown_hash: fingerprint(source, "teardown", &scripts.teardown),
             setup: scripts.setup,
             teardown: scripts.teardown,
+            starts,
+            start_error,
         });
     }
     Ok(ResolvedScripts {
         present: true,
+        starts,
+        start_error,
         ..Default::default()
     })
 }
@@ -518,6 +578,66 @@ mod tests {
         assert_eq!(resolved.source, Some("worktreemanager"));
         assert_eq!(resolved.setup.as_deref(), Some("pnpm install"));
         assert_eq!(resolved.teardown.as_deref(), Some("make stop"));
+    }
+
+    #[test]
+    fn orders_start_variants_by_declared_default() {
+        let repo = TempRepo::new();
+        repo.write(
+            CONFIG_FILE,
+            "[scripts.start]\ndefault='Web'\nApi='make api'\nWeb='make web'",
+        );
+        let starts = resolve(&repo.0).unwrap().starts;
+        assert_eq!(starts[0].name.as_deref(), Some("Web"));
+        assert_eq!(starts[1].script, "make api");
+        assert_ne!(starts[0].hash, starts[1].hash);
+    }
+
+    #[test]
+    fn invalid_variants_leave_setup_and_teardown_available() {
+        let repo = TempRepo::new();
+        repo.write(
+            CONFIG_FILE,
+            "[scripts]\nsetup='install'\nteardown='clean'\n[scripts.start]\ndefault='Missing'\nWeb='make web'",
+        );
+        let resolved = resolve(&repo.0).unwrap();
+        assert_eq!(resolved.setup.as_deref(), Some("install"));
+        assert_eq!(resolved.teardown.as_deref(), Some("clean"));
+        assert!(resolved.starts.is_empty());
+        assert!(resolved
+            .start_error
+            .unwrap()
+            .contains("scripts.start.default"));
+        repo.write(CONFIG_FILE, "[scripts.start]\ndefault='Web'\nWeb=' '");
+        assert!(resolve(&repo.0)
+            .unwrap()
+            .start_error
+            .unwrap()
+            .contains("Invalid start variant"));
+    }
+
+    #[test]
+    fn a_start_script_leaves_the_setup_of_other_tools_in_place() {
+        let repo = TempRepo::new();
+        repo.write(CONFIG_FILE, "[scripts]\nstart = \" pnpm dev \"\n");
+        repo.write("conductor.json", r#"{"scripts": {"setup": "npm ci"}}"#);
+        let resolved = resolve(&repo.0).unwrap();
+        assert_eq!(resolved.starts[0].script, "pnpm dev");
+        assert_eq!(
+            resolved.starts[0].hash,
+            script_fingerprint("worktreemanager", "start", "pnpm dev")
+        );
+        assert_eq!(resolved.source, Some("conductor"));
+        assert_eq!(resolved.setup.as_deref(), Some("npm ci"));
+    }
+
+    #[test]
+    fn a_start_script_alone_keeps_the_detected_setup() {
+        let repo = TempRepo::new();
+        repo.write(CONFIG_FILE, "[scripts]\nstart = \"pnpm dev\"\n");
+        let resolved = resolve(&repo.0).unwrap();
+        assert_eq!(resolved.source, None);
+        assert_eq!(resolved.starts[0].script, "pnpm dev");
     }
 
     #[test]

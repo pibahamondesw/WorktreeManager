@@ -389,6 +389,17 @@ impl TerminalSession {
             .map_err(|e| format!("pty resize: {e}"))
     }
 
+    /// Like [`Self::terminate`] for a script, whose servers may ignore the hangup: signals its whole
+    /// process group first, by force after a grace period.
+    pub fn terminate_tree(&mut self) {
+        self.interrupt_after(Duration::ZERO);
+        let deadline = Instant::now() + KILL_GRACE * 5;
+        while self.status() == TermStatus::Running && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(25));
+        }
+        self.terminate();
+    }
+
     /// Close the controlling tty (SIGHUP), give the child a moment to flush, then kill it.
     pub fn terminate(&mut self) {
         self.detach();
@@ -622,6 +633,38 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(matches!(session.status(), TermStatus::Exited { .. }));
         session.terminate();
+    }
+
+    #[test]
+    fn terminating_a_script_tree_stops_children_that_ignore_polite_signals() {
+        let spec = LaunchSpec {
+            program: "/bin/sh".to_string(),
+            args: vec![
+                "-c".to_string(),
+                "trap '' TERM HUP; sleep 60 & echo ready; wait".to_string(),
+            ],
+            env: vec![],
+            env_remove: vec![],
+            cwd: "/tmp".to_string(),
+        };
+        let mut session = TerminalSession::spawn(&spec, "start:api", 80, 24, |_| {}).unwrap();
+        let wait_until = |done: &dyn Fn() -> bool, message: &str| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !done() {
+                assert!(Instant::now() < deadline, "{message}");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait_until(
+            &|| session.replay().contains("ready"),
+            "script did not start",
+        );
+        let pid = session.pid.unwrap();
+        session.terminate_tree();
+        wait_until(
+            &|| !crate::platform::tree_alive(pid),
+            "script left processes running",
+        );
     }
 
     #[test]

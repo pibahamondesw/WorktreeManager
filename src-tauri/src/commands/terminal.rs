@@ -71,8 +71,16 @@ impl TerminalRegistry {
         let sessions: Vec<TerminalSession> =
             self.0.lock().unwrap().drain().map(|(_, s)| s).collect();
         for mut session in sessions {
-            session.terminate();
+            end_session(&mut session);
         }
+    }
+}
+
+fn end_session(session: &mut TerminalSession) {
+    if is_script_session(&session.agent) {
+        session.terminate_tree();
+    } else {
+        session.terminate();
     }
 }
 
@@ -270,7 +278,7 @@ pub async fn terminal_close<R: Runtime>(
     let removed = registry.remove_task(&task_id);
     tauri::async_runtime::spawn_blocking(move || {
         for mut session in removed {
-            session.terminate();
+            end_session(&mut session);
             let ctx = LaunchContext {
                 canonical_dir: &session.canonical_dir,
                 extra_dirs: &[],
@@ -300,10 +308,12 @@ pub fn terminal_list(registry: State<'_, TerminalRegistry>) -> Vec<TerminalInfo>
         .collect()
 }
 
-/// Setup and teardown scripts share the agent terminal registry under `setup:<repoId>` and
-/// `teardown:<repoId>`, so they can be attached, typed into and closed with the task.
+/// Repository scripts share the agent terminal registry under `setup:<repoId>`,
+/// `teardown:<repoId>` and `start:<repoId>`, so they can be attached, typed into and closed with the task.
 fn is_script_session(name: &str) -> bool {
-    name.starts_with("setup:") || name.starts_with("teardown:")
+    ["setup:", "teardown:", "start:"]
+        .iter()
+        .any(|phase| name.starts_with(phase))
 }
 
 /// Run a repository script in a PTY and return its exit code (`None` when killed by a signal or
@@ -320,6 +330,7 @@ pub async fn run_task_script<R: Runtime>(
     cwd: String,
     env: Vec<(String, String)>,
     timeout_secs: Option<u64>,
+    on_started: Channel<()>,
 ) -> Result<Option<i32>, String> {
     if !is_script_session(&session) {
         return Err(format!("Not a script session: {session}"));
@@ -351,6 +362,7 @@ pub async fn run_task_script<R: Runtime>(
         }
         sessions.insert(key.clone(), started)
     };
+    let _ = on_started.send(());
     if let Some(mut previous) = previous {
         tauri::async_runtime::spawn_blocking(move || previous.terminate());
     }
@@ -657,6 +669,7 @@ mod tests {
     fn script_sessions_are_recognized_by_prefix() {
         assert!(is_script_session("setup:api"));
         assert!(is_script_session("teardown:api"));
+        assert!(is_script_session("start:api"));
         assert!(!is_script_session("claude"));
     }
 
@@ -675,6 +688,7 @@ mod tests {
             .unwrap();
         assert!(app.path().app_data_dir().unwrap().starts_with(&dir));
         let dir = dir.to_string_lossy().to_string();
+        let (registered, started) = std::sync::mpsc::channel();
         let code = tauri::async_runtime::block_on(run_task_script(
             app.handle().clone(),
             app.state(),
@@ -687,18 +701,17 @@ mod tests {
                 ("TASK_VALUE".into(), "a b".into()),
             ],
             None,
+            Channel::new(move |_| {
+                registered.send(()).unwrap();
+                Ok(())
+            }),
         ))
         .unwrap();
+        started.try_recv().unwrap();
         assert_eq!(code, Some(4));
         let _ = std::fs::remove_dir_all(app.path().app_data_dir().unwrap());
-        for session in app
-            .state::<TerminalRegistry>()
-            .0
-            .lock()
-            .unwrap()
-            .values_mut()
-        {
-            session.terminate();
-        }
+        let registry = app.state::<TerminalRegistry>();
+        registry.shutdown_all();
+        assert!(registry.0.lock().unwrap().is_empty());
     }
 }

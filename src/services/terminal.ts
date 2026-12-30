@@ -83,8 +83,11 @@ export type TaskScriptRun = {
 };
 
 /** Exit code of a repository script run in a PTY session; null when it was stopped. */
-export const runTaskScript = (args: TaskScriptRun) =>
-  invoke<number | null>("run_task_script", args);
+export function runTaskScript(args: TaskScriptRun, onStarted?: () => void) {
+  const channel = new Channel<void>();
+  if (onStarted) channel.onmessage = onStarted;
+  return invoke<number | null>("run_task_script", { ...args, onStarted: channel });
+}
 
 export const scriptCancel = (taskId: string, session: string) =>
   invoke<void>("script_cancel", { taskId, session });

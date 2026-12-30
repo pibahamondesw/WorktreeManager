@@ -33,6 +33,25 @@ Task setup copies configured editor/environment files from the source repository
 
 Python setup runs `uv sync --locked` when the repository root contains both `pyproject.toml` and `uv.lock`. Otherwise, a standalone `requirements.txt` uses `python3 -m venv .venv` and installs into that environment with pip. Setup preserves existing `.venv` paths and skips other Python managers or ambiguous configurations. It requires uv or Python 3 to be installed; failures produce a warning without removing the task. This applies to newly created tasks; existing worktrees need their repository's setup run manually.
 
+A repository can declare a `start` script, such as its development server, under `[scripts]` in `.worktreemanager.toml`. An open task then shows a Start button for that repository, and `wtm task start` does the same. The script runs in the task's worktree after you approve its content once, and stops when you stop it, close or delete the task, or quit the app.
+
+If the task started from an existing branch or its origin is unknown, approval applies only to that checkout for the current app session.
+
+For several launch options, replace the single `start` string with a table. The arrow selects a variant and Start runs it. Only one variant per repository can run in a task at a time. The CLI uses the default unless you pass `--variant Snapshot`. Use `wtm task start-status <id>` to list variants, default first.
+
+```toml
+[scripts.start]
+default = "Local"
+Local = "pnpm run tauri:dev:local"
+Snapshot = "pnpm run tauri:dev:snapshot"
+```
+
+```toml
+[scripts]
+setup = "pnpm install"
+start = "pnpm dev"
+```
+
 ## Editors and notes
 
 For embedded Codex, install Codex CLI (`brew install --cask codex`), select **Codex**, and open a task. Sign in from the terminal if needed. It resumes the latest conversation in that worktree, or starts a new one when none exists. Claude and Codex keep separate sessions when you switch agents.

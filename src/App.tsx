@@ -129,6 +129,17 @@ function App() {
     [operations]
   );
 
+  const startControls = useMemo(
+    () => ({
+      list: (taskId: string) => operations.listRepoStarts(taskId),
+      start: (taskId: string, repoId: string, options?: { reviewed?: string; variant?: string }) =>
+        operations.startRepo(taskId, repoId, options),
+      stop: (taskId: string, repoId: string) => operations.stopRepoStart(taskId, repoId),
+      stopAll: (taskId: string) => operations.stopTaskStarts(taskId),
+    }),
+    [operations]
+  );
+
   const [showAddWorkspace, setShowAddWorkspace] = useState(false);
   const [search, setSearch] = useState<{ open: boolean; query: string }>({
     open: false,
@@ -798,6 +809,7 @@ function App() {
                   taskActions={taskActions}
                   navigation={listNavigation}
                   setupControls={setupControls}
+                  startControls={startControls}
                   usageReader={operations}
                   editorApp={editorApp}
                   onEditorChange={changeEditorApp}

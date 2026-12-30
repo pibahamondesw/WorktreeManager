@@ -19,6 +19,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
 import {
+  runTaskScript,
   terminalClose,
   terminalOpen,
   terminalWrite,
@@ -29,6 +30,19 @@ import {
 beforeEach(() => {
   invoke.mockReset();
   channels.length = 0;
+});
+
+it("reports registration separately from script completion", async () => {
+  const run = { taskId: "t1", session: "start:api", script: "make start", cwd: "/repo", env: [] };
+  const started = vi.fn();
+  invoke.mockResolvedValue(0);
+  const exit = runTaskScript(run, started);
+  expect(invoke).toHaveBeenCalledWith("run_task_script", { ...run, onStarted: channels[0] });
+  channels[0].onmessage?.(null);
+  expect(started).toHaveBeenCalledOnce();
+  expect(await exit).toBe(0);
+  await runTaskScript(run);
+  expect(invoke).toHaveBeenLastCalledWith("run_task_script", { ...run, onStarted: channels[1] });
 });
 
 describe("terminalOpen", () => {

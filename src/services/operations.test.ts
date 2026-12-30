@@ -11,8 +11,17 @@ import { UnreachableError } from "./linearFailure";
 import { restorePinnedPlace, restoreTaskPin } from "./taskPins";
 import { compareTaskPins, normalizeTasks } from "../utils";
 import { taskNoteFileName } from "./notes";
+import { clearRepoStarts, getRepoStart, getRepoStarts } from "./repoStart";
 import { closeTaskSessions } from "./taskSessions";
-import { clearTaskSetup, DetectedStep, dismissTaskSetup, getTaskSetup } from "./taskSetup";
+import {
+  beginSetupRun,
+  initializeTaskSetup,
+  endSetupRun,
+  clearTaskSetup,
+  DetectedStep,
+  dismissTaskSetup,
+  getTaskSetup,
+} from "./taskSetup";
 import { ResolvedScripts, resetScriptApprovalsCache } from "./repoScripts";
 import { loadScriptApprovals, persist } from "./store";
 import { MemoryWorktreeLifecycle } from "./memoryWorktreeLifecycle";
@@ -101,6 +110,7 @@ const noScripts: ResolvedScripts = {
   setupHash: null,
   teardown: null,
   teardownHash: null,
+  starts: [],
 };
 
 beforeEach(() => {
@@ -1374,6 +1384,221 @@ describe("repository scripts", () => {
     await operations.deleteTask("t1", { deleteWorktrees: true });
     expect(lifecycle.scriptRuns).toEqual([]);
     expect(operations.getState().tasks).toEqual([]);
+  });
+});
+
+describe("start scripts", () => {
+  const startable: ResolvedScripts = {
+    ...noScripts,
+    starts: [{ name: null, script: "pnpm dev", hash: "start-hash" }],
+  };
+  const approved = { "/repos/api": ["start-hash"] };
+
+  function startFixture(scripts: ResolvedScripts | string = startable) {
+    const result = fixture([task]);
+    result.lifecycle.scripts.set("/repos/api", scripts);
+    return result;
+  }
+  const settled = (status: string) =>
+    vi.waitFor(() => expect(getRepoStart("t1", "api")?.status).toBe(status));
+
+  beforeEach(() => {
+    clearRepoStarts("t1");
+    clearTaskSetup("t1");
+    initializeTaskSetup(task, [], new Set(["api"]));
+    endSetupRun(task.id);
+  });
+
+  it("defaults to the first variant and approves only the selected script", async () => {
+    const { operations, lifecycle } = startFixture({
+      ...noScripts,
+      starts: [
+        { name: "Local", script: "make local", hash: "local" },
+        { name: "Snapshot", script: "make snapshot", hash: "snapshot" },
+      ],
+    });
+    expect(await operations.listRepoStarts("t1")).toMatchObject([
+      { variants: ["Local", "Snapshot"] },
+    ]);
+    expect(await operations.startRepo("t1", "api")).toMatchObject({
+      variant: "Local",
+      status: "waiting",
+    });
+    await expect(operations.startRepo("t1", "api", { variant: "missing" })).rejects.toMatchObject({
+      code: "not_found",
+    });
+    expect(
+      await operations.startRepo("t1", "api", { variant: "Snapshot", reviewed: "local" })
+    ).toMatchObject({ script: "make snapshot", status: "waiting" });
+    await operations.startRepo("t1", "api", { variant: "Snapshot", reviewed: "snapshot" });
+    await settled("finished");
+    expect(lifecycle.scriptRuns).toMatchObject([{ script: "make snapshot" }]);
+  });
+
+  it("runs only the script the user reviewed, asking again when it changes", async () => {
+    const { operations, lifecycle } = startFixture();
+    expect(await operations.startRepo("t1", "api")).toMatchObject({
+      status: "waiting",
+      script: "pnpm dev",
+      reviewed: "start-hash",
+    });
+    lifecycle.scripts.set("/repos/api", {
+      ...startable,
+      starts: [{ name: null, script: "other", hash: "other-hash" }],
+    });
+    expect(await operations.startRepo("t1", "api", { reviewed: "start-hash" })).toMatchObject({
+      status: "waiting",
+      script: "other",
+    });
+    expect(lifecycle.scriptRuns).toEqual([]);
+
+    const release = lifecycle.hold("runScript");
+    expect(await operations.startRepo("t1", "api", { reviewed: "other-hash" })).toMatchObject({
+      status: "running",
+      run: 1,
+    });
+    release();
+    await settled("finished");
+    expect(lifecycle.scriptRuns).toMatchObject([
+      { session: "start:api", script: "other", cwd: "/wt/api/feature" },
+    ]);
+  });
+
+  it("reports an invalid variant only for start", async () => {
+    const { operations } = startFixture({ ...noScripts, startError: "Missing default" });
+    expect(await operations.listRepoStarts("t1")).toMatchObject([
+      { status: "error", message: "Missing default" },
+    ]);
+    await expect(operations.startRepo("t1", "api")).rejects.toThrow("Missing default");
+  });
+
+  it.each(["foreign", "unknown"])("requires checkout approval for %s origins", async (origin) => {
+    vi.mocked(loadScriptApprovals).mockResolvedValue(approved);
+    const { operations, lifecycle } = startFixture();
+    clearTaskSetup(task.id);
+    if (origin === "foreign") {
+      initializeTaskSetup(task, []);
+      endSetupRun(task.id);
+    }
+    expect(await operations.startRepo("t1", "api")).toMatchObject({ status: "waiting" });
+    expect(lifecycle.scriptRuns).toEqual([]);
+    await operations.startRepo("t1", "api", { reviewed: "start-hash" });
+    await settled("finished");
+    expect(await operations.startRepo("t1", "api")).toMatchObject({ status: "running" });
+    await settled("finished");
+  });
+
+  it("cancels a pending start when the editor closes", async () => {
+    vi.mocked(loadScriptApprovals).mockResolvedValue(approved);
+    const { operations, lifecycle } = startFixture();
+    const release = lifecycle.hold("readScripts");
+    const starting = operations.startRepo("t1", "api");
+    await operations.stopTaskStarts("t1");
+    release();
+    await expect(starting).rejects.toMatchObject({ code: "start_cancelled" });
+    expect(lifecycle.scriptRuns).toEqual([]);
+  });
+
+  it("waits for native registration before sending Stop", async () => {
+    vi.mocked(loadScriptApprovals).mockResolvedValue(approved);
+    const { operations, lifecycle } = startFixture();
+    let registered: (() => void) | undefined;
+    let exit!: () => void;
+    vi.spyOn(lifecycle, "runScript").mockImplementation((_run, onStarted) => {
+      registered = onStarted;
+      return new Promise((resolve) => {
+        exit = () => resolve(null);
+      });
+    });
+    const starting = operations.startRepo("t1", "api");
+    await vi.waitFor(() => expect(lifecycle.runScript).toHaveBeenCalled());
+    const closing = operations.stopTaskStarts("t1");
+    expect(invoke).not.toHaveBeenCalledWith("script_cancel", expect.anything());
+    registered?.();
+    await Promise.all([starting, closing]);
+    expect(invoke).toHaveBeenCalledWith("script_cancel", { taskId: "t1", session: "start:api" });
+    exit();
+    await settled("stopped");
+  });
+
+  it("stops a running script and keeps a second start from replacing it", async () => {
+    vi.mocked(loadScriptApprovals).mockResolvedValue(approved);
+    const { operations, lifecycle } = startFixture();
+    lifecycle.exitCode = () => 143;
+    const release = lifecycle.hold("runScript");
+    await operations.startRepo("t1", "api");
+    await expect(operations.startRepo("t1", "api")).rejects.toMatchObject({ code: "start_active" });
+    await operations.stopTaskStarts("t1");
+    expect(invoke).toHaveBeenCalledWith("script_cancel", { taskId: "t1", session: "start:api" });
+    expect(getRepoStart("t1", "api")?.status).toBe("stopping");
+    release();
+    await settled("stopped");
+    await expect(operations.stopRepoStart("t1", "api")).rejects.toMatchObject({
+      code: "start_inactive",
+    });
+  });
+
+  it("reports a script that fails and one that cannot start", async () => {
+    vi.mocked(loadScriptApprovals).mockResolvedValue(approved);
+    const { operations, lifecycle } = startFixture();
+    lifecycle.exitCode = () => 3;
+    await operations.startRepo("t1", "api");
+    await settled("error");
+    expect(await operations.listRepoStarts("t1")).toEqual([
+      {
+        repoId: "api",
+        repoName: "api",
+        status: "error",
+        message: "Start script exited with code 3.",
+      },
+    ]);
+    lifecycle.fail("runScript");
+    await operations.startRepo("t1", "api");
+    await vi.waitFor(() =>
+      expect(getRepoStart("t1", "api")).toMatchObject({
+        run: 2,
+        message: "Start script could not start.",
+      })
+    );
+  });
+
+  it("lists only the repositories that declare a start script or have an invalid config", async () => {
+    const { operations, lifecycle } = startFixture();
+    expect(await operations.listRepoStarts("t1")).toEqual([
+      { repoId: "api", repoName: "api", status: null },
+    ]);
+    lifecycle.scripts.set("/repos/api", "Invalid .worktreemanager.toml");
+    expect(await operations.listRepoStarts("t1")).toEqual([
+      {
+        repoId: "api",
+        repoName: "api",
+        status: "error",
+        message: "Invalid .worktreemanager.toml",
+      },
+    ]);
+    await expect(operations.startRepo("t1", "api")).rejects.toMatchObject({ code: "start_failed" });
+  });
+
+  it("rejects repositories without a start script, unknown ones and an active setup", async () => {
+    vi.mocked(loadScriptApprovals).mockResolvedValue(approved);
+    const { operations, lifecycle } = startFixture();
+    await expect(operations.startRepo("t1", "web")).rejects.toMatchObject({ code: "not_found" });
+    await expect(operations.startRepo("t1", "gone")).rejects.toMatchObject({ code: "not_found" });
+    beginSetupRun(task);
+    await expect(operations.startRepo("t1", "api")).rejects.toMatchObject({ code: "setup_active" });
+    expect(lifecycle.scriptRuns).toEqual([]);
+  });
+
+  it("forgets a deleted task's running script", async () => {
+    vi.mocked(loadScriptApprovals).mockResolvedValue(approved);
+    const { operations, lifecycle } = startFixture();
+    const release = lifecycle.hold("runScript");
+    await operations.startRepo("t1", "api");
+    await operations.deleteTask("t1", { deleteWorktrees: true });
+    expect(closeTaskSessions).toHaveBeenCalledWith("t1");
+    release();
+    await vi.waitFor(() => expect(lifecycle.scriptRuns).toHaveLength(1));
+    expect(getRepoStarts("t1")).toEqual([]);
   });
 });
 
