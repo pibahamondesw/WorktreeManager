@@ -5,11 +5,11 @@
 //! still shows where it came from, across several switches.
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+use wtm_base::state_file::StateFile;
 
 use super::model::{user_display_text, ChatItem, ItemKind};
 use crate::agents::agent_label;
@@ -40,8 +40,7 @@ pub struct Handoff {
 }
 
 pub struct HandoffStore {
-    dir: PathBuf,
-    path: PathBuf,
+    file: StateFile<HashMap<String, HandoffLink>>,
 }
 
 static STORE_LOCK: Mutex<()> = Mutex::new(());
@@ -53,29 +52,14 @@ fn key(task_id: &str, agent: &str, conversation_id: &str) -> String {
 impl HandoffStore {
     pub fn new(dir: &Path) -> Self {
         Self {
-            dir: dir.to_path_buf(),
-            path: dir.join("chat-handoffs.json"),
+            file: StateFile::new(dir.join("chat-handoffs.json"), &STORE_LOCK),
         }
     }
 
-    fn read(&self) -> HashMap<String, HandoffLink> {
-        fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
-    }
-
-    fn write(&self, map: &HashMap<String, HandoffLink>) -> Result<(), String> {
-        fs::create_dir_all(&self.dir).map_err(|e| format!("create {}: {e}", self.dir.display()))?;
-        let text = serde_json::to_string_pretty(map).expect("handoff links serialize");
-        let tmp = self.path.with_extension("json.tmp");
-        fs::write(&tmp, text).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-        fs::rename(&tmp, &self.path).map_err(|e| format!("save {}: {e}", self.path.display()))
-    }
-
     pub fn source(&self, task_id: &str, agent: &str, conversation_id: &str) -> Option<HandoffLink> {
-        let _guard = STORE_LOCK.lock().unwrap();
-        self.read().remove(&key(task_id, agent, conversation_id))
+        self.file
+            .read()
+            .remove(&key(task_id, agent, conversation_id))
     }
 
     /// A lost link only hides the earlier items; it never fails the chat action that made it.
@@ -83,29 +67,22 @@ impl HandoffStore {
         if source.agent == agent && source.conversation_id == conversation_id {
             return;
         }
-        let _guard = STORE_LOCK.lock().unwrap();
-        let mut map = self.read();
-        let key = key(task_id, agent, conversation_id);
-        if map.get(&key) == Some(source) {
-            return;
-        }
-        map.insert(key, source.clone());
-        self.save(&map);
+        self.update(|map| {
+            map.insert(key(task_id, agent, conversation_id), source.clone());
+        });
     }
 
     pub fn forget_task(&self, task_id: &str) {
-        let _guard = STORE_LOCK.lock().unwrap();
-        let mut map = self.read();
         let prefix = format!("{task_id}:");
-        let before = map.len();
-        map.retain(|k, _| !k.starts_with(&prefix));
-        if map.len() != before {
-            self.save(&map);
-        }
+        self.update(|map| map.retain(|key, _| !key.starts_with(&prefix)));
     }
 
-    fn save(&self, map: &HashMap<String, HandoffLink>) {
-        if let Err(error) = self.write(map) {
+    fn update(&self, change: impl FnOnce(&mut HashMap<String, HandoffLink>)) {
+        let saved = self.file.update(|map| {
+            change(map);
+            Ok(())
+        });
+        if let Err(error) = saved {
             log::warn!("could not save chat handoffs: {error}");
         }
     }
@@ -436,6 +413,7 @@ fn digest_body(items: &[ChatItem], tag: &str) -> (String, usize) {
 mod tests {
     use super::*;
     use crate::chat::model::AskedQuestion;
+    use std::fs;
 
     fn store(tag: &str) -> HandoffStore {
         let dir = std::env::temp_dir().join(format!("wm-handoff-{tag}-{}", std::process::id()));
@@ -573,8 +551,8 @@ mod tests {
     #[test]
     fn malformed_store_reads_as_empty() {
         let store = store("malformed");
-        fs::create_dir_all(store.path.parent().unwrap()).unwrap();
-        fs::write(&store.path, "{oops").unwrap();
+        fs::create_dir_all(store.file.path().parent().unwrap()).unwrap();
+        fs::write(store.file.path(), "{oops").unwrap();
         assert_eq!(store.source("t1", "codex", "thread"), None);
     }
 

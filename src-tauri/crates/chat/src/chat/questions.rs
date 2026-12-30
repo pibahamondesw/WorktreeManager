@@ -4,11 +4,11 @@
 //! left out.
 
 use std::collections::HashMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+use wtm_base::state_file::StateFile;
 
 use super::model::{AskedQuestion, ChatItem, ItemKind};
 
@@ -39,8 +39,7 @@ impl KeptQuestion {
 
 #[derive(Clone)]
 pub struct QuestionLog {
-    dir: PathBuf,
-    path: PathBuf,
+    file: StateFile<Kept>,
 }
 
 type Kept = HashMap<String, Vec<KeptQuestion>>;
@@ -50,8 +49,7 @@ static STORE_LOCK: Mutex<()> = Mutex::new(());
 impl QuestionLog {
     pub fn new(dir: &Path) -> Self {
         Self {
-            dir: dir.to_path_buf(),
-            path: dir.join("chat-questions.json"),
+            file: StateFile::new(dir.join("chat-questions.json"), &STORE_LOCK),
         }
     }
 
@@ -69,7 +67,6 @@ impl QuestionLog {
                 Some(entry) => *entry = kept,
                 None => entries.push(kept),
             }
-            true
         });
     }
 
@@ -96,47 +93,22 @@ impl QuestionLog {
                 .into_iter()
                 .filter(|entry| place(std::slice::from_ref(entry), items) > 0)
                 .collect();
-            if adopted.is_empty() {
-                return false;
+            if !adopted.is_empty() {
+                map.entry(conversation.to_string())
+                    .or_default()
+                    .extend(adopted);
             }
-            map.entry(conversation.to_string())
-                .or_default()
-                .extend(adopted);
-            true
         });
     }
 
-    /// Applies `change` to the stored questions and saves them when it reports a change. A file
-    /// that can't be read is left as is, so a newer or damaged one never loses its answers.
-    fn update(&self, change: impl FnOnce(&mut Kept) -> bool) {
-        let _guard = STORE_LOCK.lock().unwrap();
-        let saved = self.read().and_then(|mut map| {
-            if change(&mut map) {
-                self.write(&map)
-            } else {
-                Ok(())
-            }
+    fn update(&self, change: impl FnOnce(&mut Kept)) {
+        let saved = self.file.update(|map| {
+            change(map);
+            Ok(())
         });
         if let Err(error) = saved {
             log::warn!("could not update chat questions: {error}");
         }
-    }
-
-    fn read(&self) -> Result<Kept, String> {
-        match fs::read_to_string(&self.path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Kept::default()),
-            Err(error) => Err(format!("read {}: {error}", self.path.display())),
-            Ok(text) => serde_json::from_str(&text)
-                .map_err(|e| format!("parse {}: {e}", self.path.display())),
-        }
-    }
-
-    fn write(&self, map: &Kept) -> Result<(), String> {
-        fs::create_dir_all(&self.dir).map_err(|e| format!("create {}: {e}", self.dir.display()))?;
-        let text = serde_json::to_string_pretty(map).expect("kept questions serialize");
-        let tmp = self.path.with_extension("json.tmp");
-        fs::write(&tmp, text).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-        fs::rename(&tmp, &self.path).map_err(|e| format!("save {}: {e}", self.path.display()))
     }
 }
 
@@ -163,6 +135,7 @@ fn place(entries: &[KeptQuestion], items: &mut Vec<ChatItem>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn log(tag: &str) -> QuestionLog {
         let dir = std::env::temp_dir().join(format!("wm-questions-{tag}-{}", std::process::id()));
@@ -271,10 +244,10 @@ mod tests {
     }
 
     #[test]
-    fn leaves_an_unreadable_file_untouched() {
+    fn starts_over_from_a_damaged_file_and_leaves_an_unreadable_one() {
         let log = log("unreadable");
-        fs::create_dir_all(&log.dir).unwrap();
-        fs::write(&log.path, "{ not json").unwrap();
+        fs::create_dir_all(log.file.path().parent().unwrap()).unwrap();
+        fs::write(log.file.path(), "{ not json").unwrap();
         log.keep(
             "th1",
             after(&["a"]),
@@ -282,16 +255,15 @@ mod tests {
         );
         let mut items = history(&["a"]);
         log.restore("th1", None, &mut items);
-        assert_eq!(ids(&items), ["a"]);
-        assert_eq!(fs::read_to_string(&log.path).unwrap(), "{ not json");
+        assert_eq!(ids(&items), ["a", "q1"]);
 
-        fs::remove_file(&log.path).unwrap();
-        fs::create_dir(&log.path).unwrap();
+        fs::remove_file(log.file.path()).unwrap();
+        fs::create_dir(log.file.path()).unwrap();
         log.keep(
             "th1",
             after(&["a"]),
             &question("q1", "completed", Some("Red")),
         );
-        assert!(log.path.is_dir());
+        assert!(log.file.path().is_dir());
     }
 }

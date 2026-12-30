@@ -3,14 +3,14 @@
 //! chat runs there, and sends it the message the owner would type. One entry per task agent and
 //! chat tab; the owner sending a message there first cancels it.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime, State};
+use wtm_base::state_file::StateFile;
 
 use super::headless::{HeadlessRequest, START_WAIT};
 use super::model::ChatStatus;
@@ -42,8 +42,7 @@ impl ScheduledResume {
 }
 
 pub struct ResumeStore {
-    dir: PathBuf,
-    path: PathBuf,
+    file: StateFile<Vec<ScheduledResume>>,
 }
 
 static STORE_LOCK: Mutex<()> = Mutex::new(());
@@ -51,14 +50,13 @@ static STORE_LOCK: Mutex<()> = Mutex::new(());
 impl ResumeStore {
     pub fn new(dir: &Path) -> Self {
         Self {
-            dir: dir.to_path_buf(),
-            path: dir.join("chat-resume.json"),
+            file: StateFile::new(dir.join("chat-resume.json"), &STORE_LOCK),
         }
     }
 
     pub fn find(&self, task_id: &str, agent: &str, tab: Option<&str>) -> Option<ScheduledResume> {
-        let _guard = STORE_LOCK.lock().unwrap();
-        self.read()
+        self.file
+            .read()
             .into_iter()
             .find(|entry| entry.in_slot(task_id, agent, tab))
     }
@@ -95,29 +93,7 @@ impl ResumeStore {
     }
 
     fn update<T>(&self, change: impl FnOnce(&mut Vec<ScheduledResume>) -> T) -> Result<T, String> {
-        let _guard = STORE_LOCK.lock().unwrap();
-        let before = self.read();
-        let mut entries = before.clone();
-        let result = change(&mut entries);
-        if entries != before {
-            self.write(&entries)?;
-        }
-        Ok(result)
-    }
-
-    fn read(&self) -> Vec<ScheduledResume> {
-        fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
-    }
-
-    fn write(&self, entries: &[ScheduledResume]) -> Result<(), String> {
-        fs::create_dir_all(&self.dir).map_err(|e| format!("create {}: {e}", self.dir.display()))?;
-        let text = serde_json::to_string_pretty(entries).map_err(|e| e.to_string())?;
-        let tmp = self.path.with_extension("json.tmp");
-        fs::write(&tmp, text).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-        fs::rename(&tmp, &self.path).map_err(|e| format!("save {}: {e}", self.path.display()))
+        self.file.update(|entries| Ok(change(entries)))
     }
 }
 
@@ -292,6 +268,9 @@ mod tests {
     use super::super::tests::spawn;
     use super::*;
     use crate::agents::Agents;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
     use std::sync::Arc;
     use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 
@@ -301,6 +280,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("wm-resume-{tag}-{}", uuid::Uuid::new_v4()));
         let _ = fs::remove_dir_all(&dir);
         dir
+    }
+
+    fn set_mode(dir: &Path, mode: u32) {
+        fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
     }
 
     fn scheduled(task_id: &str, tab: Option<&str>, resume_at: i64) -> ScheduledResume {
@@ -365,7 +348,6 @@ mod tests {
             Some(scheduled("t1", Some(tabs::MAIN_TAB), 40))
         );
         assert_eq!(reloaded.find("t1", "codex", None), None);
-        assert!(!store.path.with_extension("json.tmp").exists());
 
         store.cancel("t1", "claude", Some("a1")).unwrap();
         assert_eq!(store.find("t1", "claude", Some("a1")), None);
@@ -373,7 +355,7 @@ mod tests {
         assert_eq!(store.take_due(30).unwrap(), vec![scheduled("t2", None, 30)]);
         assert_eq!(store.take_due(30).unwrap(), Vec::new());
         store.forget_task("t1").unwrap();
-        assert_eq!(store.read(), Vec::new());
+        assert_eq!(store.file.read(), Vec::new());
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -382,21 +364,23 @@ mod tests {
         let dir = temp_dir("failures");
         let store = ResumeStore::new(&dir);
         fs::create_dir_all(&dir).unwrap();
-        fs::write(&store.path, "{not json").unwrap();
+        fs::write(store.file.path(), "{not json").unwrap();
         assert_eq!(store.find("t1", "claude", None), None);
         store.schedule(scheduled("t1", None, 10)).unwrap();
 
-        fs::create_dir_all(store.path.with_extension("json.tmp")).unwrap();
-        assert!(store.take_due(10).unwrap_err().starts_with("write "));
+        set_mode(&dir, 0o500);
+        let taken = store.take_due(10);
+        set_mode(&dir, 0o700);
+        assert!(taken.unwrap_err().starts_with("Cannot write "));
         assert_eq!(
             store.find("t1", "claude", None),
             Some(scheduled("t1", None, 10))
         );
-        let blocked = ResumeStore::new(&store.path.join("nested"));
+        let blocked = ResumeStore::new(&store.file.path().join("nested"));
         assert!(blocked
             .schedule(scheduled("t1", None, 10))
             .unwrap_err()
-            .starts_with("create "));
+            .starts_with("Cannot read "));
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -472,7 +456,7 @@ mod tests {
         wait_until("the chat was not continued", || {
             fs::read_to_string(&written).unwrap_or_default() == format!("{RESUME_MESSAGE}\n")
         });
-        assert_eq!(store(&app).read(), Vec::new());
+        assert_eq!(store(&app).file.read(), Vec::new());
         registry.shutdown_all();
     }
 
@@ -488,7 +472,7 @@ mod tests {
             thread::spawn(move || resume_due(&app, 10))
         };
         wait_until("the due resume was not taken", || {
-            store(&app).read().is_empty()
+            store(&app).file.read().is_empty()
         });
 
         let written = temp_dir("opening-agent");
@@ -510,11 +494,13 @@ mod tests {
         store(&app).schedule(unknown.clone()).unwrap();
         start_resume_timer(app.handle().clone());
         wait_until("the due resume was not taken", || {
-            store(&app).read() == vec![unknown.clone()]
+            store(&app).file.read() == vec![unknown.clone()]
         });
 
-        fs::create_dir_all(store(&app).path.with_extension("json.tmp")).unwrap();
+        let dir = app.path().app_data_dir().unwrap();
+        set_mode(&dir, 0o500);
         resume_due(app.handle(), unknown.resume_at);
-        assert_eq!(store(&app).read(), vec![unknown]);
+        set_mode(&dir, 0o700);
+        assert_eq!(store(&app).file.read(), vec![unknown]);
     }
 }

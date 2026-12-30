@@ -5,8 +5,7 @@
 //! from then on the record decides the main tab's agent, whatever agent the task later shows.
 
 use std::collections::HashMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -16,6 +15,7 @@ use super::model::SubagentLaunch;
 use super::subagents::{subagent_store, ParentChat};
 use super::{conversation_store, primary_folder, ChatRegistry};
 use wtm_base::agent_session::AutomationItem;
+use wtm_base::state_file::StateFile;
 
 pub const MAIN_TAB: &str = "main";
 const SIDE_TAB_PREFIX: &str = "side-";
@@ -72,8 +72,7 @@ struct TabsChanged {
 }
 
 pub struct TabStore {
-    dir: PathBuf,
-    path: PathBuf,
+    file: StateFile<HashMap<String, Vec<ChatTab>>>,
 }
 
 static STORE_LOCK: Mutex<()> = Mutex::new(());
@@ -93,24 +92,8 @@ fn new_tab_id() -> String {
 impl TabStore {
     pub fn new(dir: &Path) -> Self {
         Self {
-            dir: dir.to_path_buf(),
-            path: dir.join("chat-tabs.json"),
+            file: StateFile::new(dir.join("chat-tabs.json"), &STORE_LOCK),
         }
-    }
-
-    fn read(&self) -> HashMap<String, Vec<ChatTab>> {
-        fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
-    }
-
-    fn write(&self, map: &HashMap<String, Vec<ChatTab>>) -> Result<(), String> {
-        fs::create_dir_all(&self.dir).map_err(|e| format!("create {}: {e}", self.dir.display()))?;
-        let text = serde_json::to_string_pretty(map).map_err(|e| e.to_string())?;
-        let tmp = self.path.with_extension("json.tmp");
-        fs::write(&tmp, text).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-        fs::rename(&tmp, &self.path).map_err(|e| format!("save {}: {e}", self.path.display()))
     }
 
     fn change<T>(
@@ -119,31 +102,21 @@ impl TabStore {
         main_agent: &str,
         edit: impl FnOnce(&mut Vec<ChatTab>) -> Result<T, String>,
     ) -> Result<T, String> {
-        let _guard = STORE_LOCK.lock().unwrap();
-        let mut map = self.read();
-        let tabs = map
-            .entry(task_id.to_string())
-            .or_insert_with(|| vec![main_tab(main_agent)]);
-        let result = edit(tabs)?;
-        self.write(&map)?;
-        Ok(result)
+        self.file.update(|map| {
+            let tabs = map
+                .entry(task_id.to_string())
+                .or_insert_with(|| vec![main_tab(main_agent)]);
+            edit(tabs)
+        })
     }
 
     /// The task's tabs. A task without a record gets its main tab running `main_agent`, kept so
     /// the main tab's agent no longer follows the caller's; without `main_agent` it has none.
     pub fn list(&self, task_id: &str, main_agent: Option<&str>) -> Result<Vec<ChatTab>, String> {
-        let _guard = STORE_LOCK.lock().unwrap();
-        let mut map = self.read();
-        if let Some(tabs) = map.get(task_id) {
-            return Ok(tabs.clone());
+        match main_agent {
+            Some(agent) => self.change(task_id, agent, |tabs| Ok(tabs.clone())),
+            None => Ok(self.file.read().remove(task_id).unwrap_or_default()),
         }
-        let Some(agent) = main_agent else {
-            return Ok(Vec::new());
-        };
-        let tabs = vec![main_tab(agent)];
-        map.insert(task_id.to_string(), tabs.clone());
-        self.write(&map)?;
-        Ok(tabs)
     }
 
     pub fn open(&self, task_id: &str, main_agent: &str, agent: &str) -> Result<ChatTab, String> {
@@ -198,28 +171,22 @@ impl TabStore {
         self.edit_automation_item(task_id, tab, |item| *item = None)
     }
 
-    /// Writes only when `edit` changes the tab's item; a task or tab no longer recorded is left
-    /// alone.
+    /// A task or tab no longer recorded is left alone.
     fn edit_automation_item(
         &self,
         task_id: &str,
         tab: &str,
         edit: impl FnOnce(&mut Option<AutomationItem>),
     ) -> Result<(), String> {
-        let _guard = STORE_LOCK.lock().unwrap();
-        let mut map = self.read();
-        let Some(entry) = map
-            .get_mut(task_id)
-            .and_then(|tabs| tabs.iter_mut().find(|entry| entry.id == tab))
-        else {
-            return Ok(());
-        };
-        let before = entry.automation_item.clone();
-        edit(&mut entry.automation_item);
-        if entry.automation_item == before {
-            return Ok(());
-        }
-        self.write(&map)
+        self.file.update(|map| {
+            let entry = map
+                .get_mut(task_id)
+                .and_then(|tabs| tabs.iter_mut().find(|entry| entry.id == tab));
+            if let Some(entry) = entry {
+                edit(&mut entry.automation_item);
+            }
+            Ok(())
+        })
     }
 
     /// Puts a closed tab back last, under its id, so its slot finds the conversation it kept, and
@@ -265,12 +232,10 @@ impl TabStore {
     }
 
     pub fn forget_task(&self, task_id: &str) -> Result<(), String> {
-        let _guard = STORE_LOCK.lock().unwrap();
-        let mut map = self.read();
-        if map.remove(task_id).is_none() {
-            return Ok(());
-        }
-        self.write(&map)
+        self.file.update(|map| {
+            map.remove(task_id);
+            Ok(())
+        })
     }
 }
 
@@ -425,6 +390,7 @@ pub async fn chat_tab_close<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn store(tag: &str) -> TabStore {
         let dir = std::env::temp_dir().join(format!("wm-chat-tabs-{tag}-{}", std::process::id()));
@@ -452,7 +418,7 @@ mod tests {
     fn a_task_without_tabs_keeps_the_main_tab_it_was_first_shown_with() {
         let store = store("default");
         assert_eq!(store.list("t1", None), Ok(Vec::new()));
-        assert!(!store.path.exists());
+        assert!(!store.file.path().exists());
         assert_eq!(store.list("t1", Some("codex")), Ok(vec![main_tab("codex")]));
         assert_eq!(
             store.list("t1", Some("claude")),
@@ -464,12 +430,12 @@ mod tests {
     #[test]
     fn a_store_that_cannot_be_written_fails_to_record_tabs() {
         let store = store("unwritable");
-        fs::create_dir_all(store.dir.parent().unwrap()).unwrap();
-        fs::write(&store.dir, "not a directory").unwrap();
+        fs::create_dir_all(store.file.path().parent().unwrap().parent().unwrap()).unwrap();
+        fs::write(store.file.path().parent().unwrap(), "not a directory").unwrap();
         assert!(store
             .list("t1", Some("codex"))
             .unwrap_err()
-            .starts_with("create "));
+            .starts_with("Cannot read "));
         forget_task(Ok(store), "t1");
         forget_task(Err("no app data".into()), "t1");
     }
@@ -480,7 +446,7 @@ mod tests {
         let tab = store.open("t1", "claude", "codex").unwrap();
         assert_eq!(tab.agent, "codex");
         assert_ne!(tab.id, MAIN_TAB);
-        let reloaded = TabStore::new(store.path.parent().unwrap());
+        let reloaded = TabStore::new(store.file.path().parent().unwrap());
         assert_eq!(
             reloaded.list("t1", Some("other")),
             Ok(vec![main_tab("claude"), tab.clone()])
@@ -489,7 +455,6 @@ mod tests {
             reloaded.list("t2", Some("codex")),
             Ok(vec![main_tab("codex")])
         );
-        assert!(!store.path.with_extension("json.tmp").exists());
     }
 
     #[test]
@@ -539,8 +504,12 @@ mod tests {
     #[test]
     fn tabs_recorded_before_automation_items_still_load() {
         let store = store("legacy");
-        fs::create_dir_all(&store.dir).unwrap();
-        fs::write(&store.path, r#"{"t1":[{"id":"main","agent":"claude"}]}"#).unwrap();
+        fs::create_dir_all(store.file.path().parent().unwrap()).unwrap();
+        fs::write(
+            store.file.path(),
+            r#"{"t1":[{"id":"main","agent":"claude"}]}"#,
+        )
+        .unwrap();
         assert_eq!(store.list("t1", None), Ok(vec![main_tab("claude")]));
     }
 
@@ -550,7 +519,7 @@ mod tests {
         let tab = store
             .open_for_automation("t1", "claude", &nightly("a"))
             .unwrap();
-        let reloaded = TabStore::new(&store.dir);
+        let reloaded = TabStore::new(store.file.path().parent().unwrap());
         assert_eq!(reloaded.list("t1", None).unwrap()[1], tab);
         store
             .hand_to_next_item("t1", &tab.id, &nightly("a"), &nightly("b"))
@@ -560,7 +529,11 @@ mod tests {
             Some(nightly("b"))
         );
 
-        owner_writes(Ok(TabStore::new(&store.dir)), "t1", Some(&tab.id));
+        owner_writes(
+            Ok(TabStore::new(store.file.path().parent().unwrap())),
+            "t1",
+            Some(&tab.id),
+        );
         assert_eq!(store.list("t1", None).unwrap()[1].automation_item, None);
         store
             .hand_to_next_item("t1", &tab.id, &nightly("b"), &nightly("c"))
@@ -573,18 +546,31 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let store = store("unchanged");
         store.release_to_owner("t1", "a1").unwrap();
-        assert!(!store.path.exists());
+        assert!(!store.file.path().exists());
         let tab = store
             .open_for_automation("t1", "claude", &nightly("a"))
             .unwrap();
-        let read_only = |mode| fs::set_permissions(&store.dir, fs::Permissions::from_mode(mode));
+        let read_only = |mode| {
+            fs::set_permissions(
+                store.file.path().parent().unwrap(),
+                fs::Permissions::from_mode(mode),
+            )
+        };
         read_only(0o555).unwrap();
 
         let unchanged = store.hand_to_next_item("t1", &tab.id, &nightly("b"), &nightly("c"));
         let missing = store.release_to_owner("t1", "missing");
         let changed = store.release_to_owner("t1", &tab.id);
-        owner_writes(Ok(TabStore::new(&store.dir)), "t1", Some(&tab.id));
-        owner_writes(Ok(TabStore::new(&store.dir)), "t1", Some(MAIN_TAB));
+        owner_writes(
+            Ok(TabStore::new(store.file.path().parent().unwrap())),
+            "t1",
+            Some(&tab.id),
+        );
+        owner_writes(
+            Ok(TabStore::new(store.file.path().parent().unwrap())),
+            "t1",
+            Some(MAIN_TAB),
+        );
         owner_writes(Err("no app data".into()), "t1", Some(&tab.id));
         read_only(0o755).unwrap();
 

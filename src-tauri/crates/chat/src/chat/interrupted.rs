@@ -1,12 +1,12 @@
 //! Chat sessions that were still live when the app quit, kept in app data so they can be resumed
 //! on their conversation. One entry per task agent and chat tab; a later quit replaces it.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime};
+use wtm_base::state_file::StateFile;
 
 use super::ChatRegistry;
 
@@ -27,8 +27,7 @@ impl InterruptedSession {
 }
 
 pub struct InterruptedStore {
-    dir: PathBuf,
-    path: PathBuf,
+    file: StateFile<Vec<InterruptedSession>>,
 }
 
 static STORE_LOCK: Mutex<()> = Mutex::new(());
@@ -36,54 +35,30 @@ static STORE_LOCK: Mutex<()> = Mutex::new(());
 impl InterruptedStore {
     pub fn new(dir: &Path) -> Self {
         Self {
-            dir: dir.to_path_buf(),
-            path: dir.join("chat-interrupted.json"),
+            file: StateFile::new(dir.join("chat-interrupted.json"), &STORE_LOCK),
         }
     }
 
     pub fn list(&self) -> Vec<InterruptedSession> {
-        let _guard = STORE_LOCK.lock().unwrap();
-        self.read()
+        self.file.read()
     }
 
     pub fn record(&self, sessions: Vec<InterruptedSession>) -> Result<(), String> {
-        if sessions.is_empty() {
-            return Ok(());
-        }
-        let _guard = STORE_LOCK.lock().unwrap();
-        let mut entries = self.read();
-        entries.retain(|entry| !sessions.iter().any(|session| session.same_slot(entry)));
-        entries.extend(sessions);
-        self.write(&entries)
+        self.file.update(|entries| {
+            entries.retain(|entry| !sessions.iter().any(|session| session.same_slot(entry)));
+            entries.extend(sessions);
+            Ok(())
+        })
     }
 
     pub fn clear(&self, task_id: Option<&str>, agent: Option<&str>) -> Result<(), String> {
-        let _guard = STORE_LOCK.lock().unwrap();
-        let mut entries = self.read();
-        let before = entries.len();
-        entries.retain(|entry| {
-            task_id.is_some_and(|id| id != entry.task_id)
-                || agent.is_some_and(|agent| agent != entry.agent)
-        });
-        if entries.len() == before {
-            return Ok(());
-        }
-        self.write(&entries)
-    }
-
-    fn read(&self) -> Vec<InterruptedSession> {
-        fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
-    }
-
-    fn write(&self, entries: &[InterruptedSession]) -> Result<(), String> {
-        fs::create_dir_all(&self.dir).map_err(|e| format!("create {}: {e}", self.dir.display()))?;
-        let text = serde_json::to_string_pretty(entries).map_err(|e| e.to_string())?;
-        let tmp = self.path.with_extension("json.tmp");
-        fs::write(&tmp, text).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-        fs::rename(&tmp, &self.path).map_err(|e| format!("save {}: {e}", self.path.display()))
+        self.file.update(|entries| {
+            entries.retain(|entry| {
+                task_id.is_some_and(|id| id != entry.task_id)
+                    || agent.is_some_and(|agent| agent != entry.agent)
+            });
+            Ok(())
+        })
     }
 }
 
@@ -134,6 +109,8 @@ pub fn chat_interrupted_clear<R: Runtime>(
 mod tests {
     use super::super::test_support::insert_live_session;
     use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
     use tauri::test::{mock_builder, mock_context, noop_assets};
 
     fn store(tag: &str) -> InterruptedStore {
@@ -162,19 +139,18 @@ mod tests {
             .unwrap();
         store.record(vec![session("t1", "claude", "c3")]).unwrap();
 
-        let reloaded = InterruptedStore::new(&store.dir);
+        let reloaded = InterruptedStore::new(store.file.path().parent().unwrap());
         assert_eq!(
             reloaded.list(),
             vec![session("t2", "codex", "c2"), session("t1", "claude", "c3")]
         );
-        assert!(!store.path.with_extension("json.tmp").exists());
     }
 
     #[test]
     fn recording_nothing_leaves_no_file() {
         let store = store("empty");
         store.record(Vec::new()).unwrap();
-        assert!(!store.path.exists());
+        assert!(!store.file.path().exists());
         assert!(store.list().is_empty());
     }
 
@@ -229,26 +205,28 @@ mod tests {
     fn write_failures_are_reported_and_leave_the_list_unchanged() {
         let store = store("unwritable");
         store.record(vec![session("t1", "claude", "c1")]).unwrap();
-        fs::create_dir_all(store.path.with_extension("json.tmp")).unwrap();
-        let error = store
-            .record(vec![session("t2", "codex", "c2")])
-            .unwrap_err();
-        assert!(error.starts_with("write "));
+        let dir = store.file.path().parent().unwrap();
+        let set_mode = |mode| fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+        set_mode(0o500);
+        let recorded = store.record(vec![session("t2", "codex", "c2")]);
+        set_mode(0o700);
+        let error = recorded.unwrap_err();
+        assert!(error.starts_with("Cannot write "));
         warn_on_error(Err(error), "record");
         assert_eq!(store.list(), vec![session("t1", "claude", "c1")]);
 
-        let blocked = InterruptedStore::new(&store.path.join("nested"));
+        let blocked = InterruptedStore::new(&store.file.path().join("nested"));
         let error = blocked
             .record(vec![session("t1", "claude", "c1")])
             .unwrap_err();
-        assert!(error.starts_with("create "));
+        assert!(error.starts_with("Cannot read "));
     }
 
     #[test]
     fn malformed_file_reads_as_empty_and_is_replaced_on_record() {
         let store = store("malformed");
-        fs::create_dir_all(&store.dir).unwrap();
-        fs::write(&store.path, "{not json").unwrap();
+        fs::create_dir_all(store.file.path().parent().unwrap()).unwrap();
+        fs::write(store.file.path(), "{not json").unwrap();
         assert!(store.list().is_empty());
         store.record(vec![session("t1", "claude", "c1")]).unwrap();
         assert_eq!(store.list(), vec![session("t1", "claude", "c1")]);

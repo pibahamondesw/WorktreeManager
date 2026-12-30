@@ -3,11 +3,11 @@
 //! Sessions other than a task agent's primary use an `agent#session` slot as their agent.
 
 use std::collections::HashMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+use wtm_base::state_file::StateFile;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,7 +26,7 @@ pub struct ConversationFork {
 }
 
 pub struct ConversationStore {
-    path: PathBuf,
+    file: StateFile<HashMap<String, Conversation>>,
 }
 
 static STORE_LOCK: Mutex<()> = Mutex::new(());
@@ -38,25 +38,8 @@ fn key(task_id: &str, agent: &str) -> String {
 impl ConversationStore {
     pub fn new(dir: &Path) -> Self {
         Self {
-            path: dir.join("chat-conversations.json"),
+            file: StateFile::new(dir.join("chat-conversations.json"), &STORE_LOCK),
         }
-    }
-
-    fn read(&self) -> HashMap<String, Conversation> {
-        fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
-    }
-
-    fn write(&self, map: &HashMap<String, Conversation>) -> Result<(), String> {
-        if let Some(dir) = self.path.parent() {
-            fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-        }
-        let text = serde_json::to_string_pretty(map).map_err(|e| e.to_string())?;
-        let tmp = self.path.with_extension("json.tmp");
-        fs::write(&tmp, text).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-        fs::rename(&tmp, &self.path).map_err(|e| format!("save {}: {e}", self.path.display()))
     }
 
     pub fn get(&self, task_id: &str, agent: &str, cwd: &str) -> Option<String> {
@@ -65,8 +48,8 @@ impl ConversationStore {
     }
 
     pub fn entry(&self, task_id: &str, agent: &str, cwd: &str) -> Option<Conversation> {
-        let _guard = STORE_LOCK.lock().unwrap();
-        self.read()
+        self.file
+            .read()
             .remove(&key(task_id, agent))
             .filter(|conversation| conversation.cwd == cwd)
     }
@@ -77,21 +60,19 @@ impl ConversationStore {
         agent: &str,
         mut conversation: Conversation,
     ) -> Result<(), String> {
-        let _guard = STORE_LOCK.lock().unwrap();
-        let mut map = self.read();
-        if let Some(previous) = map.get(&key(task_id, agent)) {
-            if previous.conversation_id == conversation.conversation_id
-                && previous.cwd == conversation.cwd
-                && conversation.fork.is_none()
-            {
-                conversation.fork = previous.fork.clone();
+        let key = key(task_id, agent);
+        self.file.update(|map| {
+            if let Some(previous) = map.get(&key) {
+                if previous.conversation_id == conversation.conversation_id
+                    && previous.cwd == conversation.cwd
+                    && conversation.fork.is_none()
+                {
+                    conversation.fork = previous.fork.clone();
+                }
             }
-        }
-        if map.get(&key(task_id, agent)) == Some(&conversation) {
-            return Ok(());
-        }
-        map.insert(key(task_id, agent), conversation);
-        self.write(&map)
+            map.insert(key, conversation);
+            Ok(())
+        })
     }
 
     /// The fork saved for `conversation_id` in any of the task's slots, which the agent may not
@@ -102,9 +83,9 @@ impl ConversationStore {
         conversation_id: &str,
         cwd: &str,
     ) -> Option<ConversationFork> {
-        let _guard = STORE_LOCK.lock().unwrap();
         let prefix = format!("{task_id}:");
-        self.read()
+        self.file
+            .read()
             .into_iter()
             .find(|(key, entry)| {
                 key.starts_with(&prefix)
@@ -115,21 +96,18 @@ impl ConversationStore {
     }
 
     pub fn forget_task(&self, task_id: &str) -> Result<(), String> {
-        let _guard = STORE_LOCK.lock().unwrap();
-        let mut map = self.read();
         let prefix = format!("{task_id}:");
-        let before = map.len();
-        map.retain(|k, _| !k.starts_with(&prefix));
-        if map.len() == before {
-            return Ok(());
-        }
-        self.write(&map)
+        self.file.update(|map| {
+            map.retain(|key, _| !key.starts_with(&prefix));
+            Ok(())
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn store(tag: &str) -> ConversationStore {
         let dir = std::env::temp_dir().join(format!("wm-chat-{tag}-{}", std::process::id()));
@@ -168,10 +146,10 @@ mod tests {
     }
 
     #[test]
-    fn malformed_file_reads_as_empty() {
+    fn remembering_starts_over_when_the_file_is_malformed() {
         let store = store("malformed");
-        fs::create_dir_all(store.path.parent().unwrap()).unwrap();
-        fs::write(&store.path, "{not json").unwrap();
+        fs::create_dir_all(store.file.path().parent().unwrap()).unwrap();
+        fs::write(store.file.path(), "{not json").unwrap();
         assert_eq!(store.get("t1", "codex", "/wt"), None);
         store
             .remember("t1", "codex", conversation("c1", "/wt"))
@@ -191,7 +169,7 @@ mod tests {
             item_id: "selected-user".into(),
         });
         store.remember("t1", "claude", fork.clone()).unwrap();
-        let reloaded = ConversationStore::new(store.path.parent().unwrap());
+        let reloaded = ConversationStore::new(store.file.path().parent().unwrap());
         assert_eq!(reloaded.entry("t1", "claude", "/wt"), Some(fork.clone()));
         reloaded
             .remember("t1", "claude", conversation("new-session", "/wt"))
@@ -210,9 +188,9 @@ mod tests {
     #[test]
     fn legacy_mappings_without_fork_metadata_remain_readable() {
         let store = store("legacy-mapping");
-        fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        fs::create_dir_all(store.file.path().parent().unwrap()).unwrap();
         fs::write(
-            &store.path,
+            store.file.path(),
             r#"{"t1:claude":{"conversationId":"legacy","cwd":"/wt"}}"#,
         )
         .unwrap();
@@ -225,9 +203,9 @@ mod tests {
     #[test]
     fn session_slots_coexist_with_the_legacy_primary_key() {
         let store = store("session-slots");
-        fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        fs::create_dir_all(store.file.path().parent().unwrap()).unwrap();
         fs::write(
-            &store.path,
+            store.file.path(),
             r#"{"t1:codex":{"conversationId":"pane","cwd":"/wt"}}"#,
         )
         .unwrap();
@@ -240,9 +218,8 @@ mod tests {
             Some("automation")
         );
         let saved: HashMap<String, Conversation> =
-            serde_json::from_str(&fs::read_to_string(&store.path).unwrap()).unwrap();
+            serde_json::from_str(&fs::read_to_string(store.file.path()).unwrap()).unwrap();
         assert_eq!(saved.len(), 2);
-        assert!(!store.path.with_extension("json.tmp").exists());
 
         store.forget_task("t1").unwrap();
         assert_eq!(store.get("t1", "codex", "/wt"), None);
@@ -254,7 +231,7 @@ mod tests {
         let store = store("parallel-mappings");
         std::thread::scope(|scope| {
             for agent in ["claude", "codex"] {
-                let dir = store.path.parent().unwrap();
+                let dir = store.file.path().parent().unwrap();
                 scope.spawn(move || {
                     let writer = ConversationStore::new(dir);
                     for i in 0..20 {
