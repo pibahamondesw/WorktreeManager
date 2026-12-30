@@ -171,10 +171,10 @@ automation archive <name> [--force]  Pauses it and hides it from the list; its
                                      automations mention its name.
 automation unarchive <name>          Lists it again, still paused.
 automation migrate <name> [--apply | --undo]
-                                     Shows the routine a campaign would become, or
-                                     what has no translation. --apply changes the
-                                     definition and keeps the campaign beside it;
-                                     --undo goes back to it.
+                                     Campaigns are being retired: shows the routine
+                                     one would become, or what has no translation.
+                                     --apply changes the definition and keeps the
+                                     campaign beside it; --undo goes back to it.
 automation items <name>              Campaign items, the newest of each id.
 automation next <name>               Campaigns: grant one more item and start a
                                      selection pass; pending items keep going.

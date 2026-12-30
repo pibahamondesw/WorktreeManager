@@ -193,6 +193,9 @@ pub(super) fn definition(
     let report_policy = fields.or(report, "report", default_report_policy(), report_policy);
     let completion = fields.or(report, "completion", Completion::default(), completion);
     let selector = fields.optional(report, "selector", |report, value, field| {
+        if let Some(name) = name.as_deref() {
+            warn_campaign_retirement(report, field, name);
+        }
         selector(report, &scope, value, field)
     });
     let inputs = fields.optional(report, "inputs", inputs);
@@ -2621,6 +2624,16 @@ fn pool_values(report: &mut Report, value: &Value, field: &str) -> Option<Vec<St
         return None;
     }
     Some(values)
+}
+
+fn warn_campaign_retirement(report: &mut Report, field: &str, name: &str) {
+    report.warning(
+        IssueKind::Deprecated,
+        field,
+        format!(
+            "campaigns still work, but a later version will reject selector; preview the routine it becomes with `wtm automation migrate {name}`"
+        ),
+    );
 }
 
 fn selector(

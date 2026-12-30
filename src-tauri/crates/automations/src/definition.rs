@@ -63,6 +63,7 @@ pub enum IssueKind {
     UnknownWorkspace,
     UnknownRepo,
     AgentNotInstalled,
+    Deprecated,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

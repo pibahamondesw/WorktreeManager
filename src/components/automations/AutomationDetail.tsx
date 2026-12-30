@@ -17,6 +17,7 @@ import { AutomationActions } from "./AutomationActions";
 import { AutomationItems } from "./AutomationItems";
 import { AutomationDecisions } from "./AutomationDecisions";
 import { AutomationVariables } from "./AutomationVariables";
+import { CampaignRetirementNotice } from "./CampaignRetirementNotice";
 import { useUnsavedSteps } from "./unsavedSteps";
 import { isCampaign } from "../../services/automationBoard";
 
@@ -60,9 +61,11 @@ export function AutomationDetail({
   useSlidingIndicator(tabsRef, tab);
   const [revision, setRevision] = useState(0);
   const { leave } = useUnsavedSteps();
-  const selectTab = (next: Tab) => {
+  const [previewsMigration, setPreviewsMigration] = useState(false);
+  const selectTab = (next: Tab, previewMigration = false) => {
     if (next === tab) return;
     leave(() => {
+      setPreviewsMigration(previewMigration);
       setTab(next);
       tabsRef.current?.querySelector<HTMLElement>(`#automation-tab-${next}`)?.focus();
     });
@@ -97,6 +100,10 @@ export function AutomationDetail({
       </div>
 
       <AutomationFacts summary={summary} />
+
+      {campaign && !entry.archived && tab !== "definition" && (
+        <CampaignRetirementNotice onMigrate={() => selectTab("definition", true)} />
+      )}
 
       <div
         ref={tabsRef}
@@ -158,7 +165,12 @@ export function AutomationDetail({
         {tab === "variables" && <AutomationVariables summary={summary} onChanged={changed} />}
         {tab === "decisions" && <AutomationDecisions summary={summary} onChanged={changed} />}
         {tab === "definition" && (
-          <AutomationDefinition entry={entry} editorApp={editorApp} onChanged={changed} />
+          <AutomationDefinition
+            entry={entry}
+            editorApp={editorApp}
+            onChanged={changed}
+            previewsMigration={previewsMigration}
+          />
         )}
       </div>
     </div>
