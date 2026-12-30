@@ -4,12 +4,12 @@
 //! owner's.
 
 use std::collections::HashMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime};
+use wtm_base::state_file::StateFile;
 
 use super::model::SubagentLaunch;
 
@@ -58,8 +58,7 @@ fn next_sequence(map: &HashMap<String, Vec<SubagentLink>>) -> u64 {
 }
 
 pub struct SubagentStore {
-    dir: PathBuf,
-    path: PathBuf,
+    file: StateFile<HashMap<String, Vec<SubagentLink>>>,
 }
 
 static STORE_LOCK: Mutex<()> = Mutex::new(());
@@ -67,43 +66,27 @@ static STORE_LOCK: Mutex<()> = Mutex::new(());
 impl SubagentStore {
     pub fn new(dir: &Path) -> Self {
         Self {
-            dir: dir.to_path_buf(),
-            path: dir.join("chat-subagents.json"),
+            file: StateFile::new(dir.join("chat-subagents.json"), &STORE_LOCK),
         }
     }
 
-    fn read(&self) -> HashMap<String, Vec<SubagentLink>> {
-        fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
-    }
-
-    fn write(&self, map: &HashMap<String, Vec<SubagentLink>>) -> Result<(), String> {
-        fs::create_dir_all(&self.dir).map_err(|e| format!("create {}: {e}", self.dir.display()))?;
-        let text = serde_json::to_string_pretty(map).map_err(|e| e.to_string())?;
-        let tmp = self.path.with_extension("json.tmp");
-        fs::write(&tmp, text).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-        fs::rename(&tmp, &self.path).map_err(|e| format!("save {}: {e}", self.path.display()))
-    }
-
     pub fn link(&self, chat: LaunchedChat, parent: ParentChat) -> Result<(), String> {
-        let _guard = STORE_LOCK.lock().unwrap();
-        let mut map = self.read();
-        let sequence = next_sequence(&map);
-        let links = map.entry(chat.task_id.to_string()).or_default();
-        links.retain(|link| {
-            link.agent != chat.agent || link.conversation_id != chat.conversation_id
-        });
-        links.push(SubagentLink {
-            agent: chat.agent.to_string(),
-            conversation_id: chat.conversation_id.to_string(),
-            parent,
-            tab: Some(chat.tab.to_string()),
-            name: chat.name.map(String::from),
-            sequence,
-        });
-        self.write(&map)
+        self.file.update(|map| {
+            let sequence = next_sequence(map);
+            let links = map.entry(chat.task_id.to_string()).or_default();
+            links.retain(|link| {
+                link.agent != chat.agent || link.conversation_id != chat.conversation_id
+            });
+            links.push(SubagentLink {
+                agent: chat.agent.to_string(),
+                conversation_id: chat.conversation_id.to_string(),
+                parent,
+                tab: Some(chat.tab.to_string()),
+                name: chat.name.map(String::from),
+                sequence,
+            });
+            Ok(())
+        })
     }
 
     /// The conversations the agent's conversation in the task launched, oldest first.
@@ -113,8 +96,8 @@ impl SubagentStore {
         agent: &str,
         conversation_id: &str,
     ) -> Vec<SubagentLaunch> {
-        let _guard = STORE_LOCK.lock().unwrap();
         let mut launched: Vec<(u64, SubagentLaunch)> = self
+            .file
             .read()
             .into_iter()
             .flat_map(|(child_task, links)| {
@@ -145,8 +128,8 @@ impl SubagentStore {
         agent: &str,
         conversation_id: &str,
     ) -> Option<ParentChat> {
-        let _guard = STORE_LOCK.lock().unwrap();
-        self.read()
+        self.file
+            .read()
             .remove(task_id)?
             .into_iter()
             .find(|link| link.agent == agent && link.conversation_id == conversation_id)
@@ -154,12 +137,10 @@ impl SubagentStore {
     }
 
     pub fn forget_task(&self, task_id: &str) -> Result<(), String> {
-        let _guard = STORE_LOCK.lock().unwrap();
-        let mut map = self.read();
-        if map.remove(task_id).is_none() {
-            return Ok(());
-        }
-        self.write(&map)
+        self.file.update(|map| {
+            map.remove(task_id);
+            Ok(())
+        })
     }
 }
 
@@ -190,6 +171,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use std::fs;
 
     fn store(tag: &str) -> SubagentStore {
         let dir =
@@ -239,8 +221,8 @@ mod tests {
     fn a_missing_or_unreadable_record_links_nothing() {
         let store = store("missing");
         assert_eq!(store.parent_of("t1", "claude", "c1"), None);
-        fs::create_dir_all(&store.dir).unwrap();
-        fs::write(&store.path, "not json").unwrap();
+        fs::create_dir_all(store.file.path().parent().unwrap()).unwrap();
+        fs::write(store.file.path(), "not json").unwrap();
         assert_eq!(store.parent_of("t1", "claude", "c1"), None);
     }
 
@@ -253,7 +235,10 @@ mod tests {
         store
             .link(chat("t2", "claude", "c2"), parent("p2"))
             .unwrap();
-        forget_task(Ok(SubagentStore::new(&store.dir)), "t1");
+        forget_task(
+            Ok(SubagentStore::new(store.file.path().parent().unwrap())),
+            "t1",
+        );
         store.forget_task("missing").unwrap();
         assert_eq!(store.parent_of("t1", "claude", "c1"), None);
         assert_eq!(store.parent_of("t2", "claude", "c2"), Some(parent("p2")));
@@ -269,7 +254,7 @@ mod tests {
         );
         let store = store("link");
         link(
-            Ok(SubagentStore::new(&store.dir)),
+            Ok(SubagentStore::new(store.file.path().parent().unwrap())),
             chat("t1", "claude", "c1"),
             parent("p1"),
         );
@@ -319,13 +304,13 @@ mod tests {
     #[test]
     fn a_link_recorded_without_its_tab_lists_no_launch() {
         let store = store("legacy");
-        fs::create_dir_all(&store.dir).unwrap();
+        fs::create_dir_all(store.file.path().parent().unwrap()).unwrap();
         let legacy = json!({ "t1": [{
             "agent": "claude",
             "conversationId": "c1",
             "parent": parent("p1"),
         }] });
-        fs::write(&store.path, legacy.to_string()).unwrap();
+        fs::write(store.file.path(), legacy.to_string()).unwrap();
         assert_eq!(store.parent_of("t1", "claude", "c1"), Some(parent("p1")));
         assert_eq!(store.launched_from("orchestrator", "claude", "p1"), vec![]);
         store
