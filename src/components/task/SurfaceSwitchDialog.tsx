@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react";
 import { Modal } from "../ui/Modal";
 import { Button } from "../ui/Button";
 import { AgentActivity } from "../../services/agentActivity";
@@ -11,17 +10,6 @@ interface SurfaceSwitchDialogProps {
   onChoose: (choice: SurfaceSwitchChoice) => void;
 }
 
-/** Focus moves to the dialog on open; give it back to where it was (e.g. the palette input). */
-function useRestoreFocusOnUnmount() {
-  const [previous] = useState(() => document.activeElement);
-  useEffect(
-    () => () => {
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
-    },
-    [previous]
-  );
-}
-
 /** Asks before opening a task in a new embedded surface would close the live one. */
 export function SurfaceSwitchDialog({ prompt, ...props }: SurfaceSwitchDialogProps) {
   return prompt ? <SurfaceSwitchModal prompt={prompt} {...props} /> : null;
@@ -32,7 +20,6 @@ function SurfaceSwitchModal({
   agentActivity,
   onChoose,
 }: SurfaceSwitchDialogProps & { prompt: SurfaceSwitchPrompt }) {
-  useRestoreFocusOnUnmount();
   const current = surfaceLabel(prompt.current);
   const requested = surfaceLabel(prompt.requested);
   const workingAgent = interruptedAgent(prompt.closing, agentActivity);

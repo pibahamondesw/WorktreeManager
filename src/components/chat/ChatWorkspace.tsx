@@ -17,6 +17,7 @@ import { itemActions, PipelineStep, takeOverItem } from "../../services/automati
 import { AutomationSessionFooter } from "./AutomationSessionFooter";
 import { useAgentCatalog } from "../../hooks/useAgentCatalog";
 import { SessionStatus } from "../../hooks/useTerminalSession";
+import { forgetModalFocusReturn } from "../../hooks/useLayer";
 import { describeAgent } from "../../services/agents";
 import {
   ChatOpenIntent,
@@ -596,10 +597,12 @@ export function ChatWorkspace({
         openInTabs={openInTabs}
         onClose={() => setSessionsOpen(false)}
         onPick={(owner, id) => {
+          forgetModalFocusReturn();
           setSessionsOpen(false);
           applyIntent({ agent: owner, mode: "restart", conversation: id });
         }}
         onNew={() => {
+          forgetModalFocusReturn();
           setSessionsOpen(false);
           void run(() => openTab(agent));
         }}

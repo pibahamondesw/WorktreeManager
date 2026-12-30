@@ -222,7 +222,9 @@ it("lists only conversations not open in tabs, and opens a picked one in a new t
   });
   renderWorkspace();
   await screen.findByRole("tab", { name: "Current work" });
-  fireEvent.click(screen.getByRole("button", { name: "Conversations" }));
+  const opener = screen.getByRole("button", { name: "Conversations" });
+  act(() => opener.focus());
+  fireEvent.click(opener);
   const list = await screen.findByRole("list", { name: "Conversations" });
   expect(within(list).queryByText("Current work")).toBeNull();
   expect(screen.getByText("Codex: codex app-server crashed")).toBeInTheDocument();
@@ -234,6 +236,9 @@ it("lists only conversations not open in tabs, and opens a picked one in a new t
     )
   );
   expect(screen.queryByRole("dialog", { name: "Conversations" })).toBeNull();
+  await waitFor(() =>
+    expect(screen.getByRole("textbox", { name: "Message Claude Code" })).toHaveFocus()
+  );
 });
 
 it("leads a subagent's conversation back to the chat that launched it", async () => {

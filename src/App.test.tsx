@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import App from "./App";
 import { ZoomControls } from "./components/ui/ZoomControls";
 import { DEFAULT_STATE, Task, Workspace } from "./types";
@@ -227,6 +227,13 @@ describe("unified settings", () => {
     expect(view.getByRole("tab", { name: "Theme" }).getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(document, { key: "Escape" });
     expect(view.queryByRole("dialog", { name: "Settings" })).toBeNull();
+  });
+
+  it("opens the task search above Settings", async () => {
+    const view = render(<App />);
+    fireEvent.click(view.getByRole("button", { name: "Settings" }));
+    await act(async () => latestNavigate()({ payload: "search" }));
+    expect(view.getAllByRole("dialog").at(-1)!.textContent).toBe("Task search");
   });
 
   it("saves the agent alerts it changes", () => {
@@ -537,6 +544,94 @@ describe("automations overlay", () => {
       conversation: "c1",
     });
     mocks.inbox.items = [];
+  });
+
+  describe("with unsaved steps", () => {
+    const task: Task = {
+      id: "task",
+      workspaceId: "second",
+      branchName: "feature/task",
+      members: [],
+      createdAt: "2026-09-24T00:00:00Z",
+    };
+    const entry = {
+      name: "demo",
+      path: "/automations/demo/AUTOMATION.md",
+      definition: {
+        name: "demo",
+        description: null,
+        trigger: { manual: true, schedule: null },
+        steps: [],
+      },
+      errors: [],
+      warnings: [],
+    };
+
+    async function editSteps() {
+      const store = mocks.useStore();
+      mocks.useStore.mockReturnValue({ ...store, state: { ...store.state, tasks: [task] } });
+      mocks.sessions = { task: { kind: "exited", code: 1 } };
+      mocks.invoke.mockImplementation((command: string) => {
+        if (command === "automations_list") return Promise.resolve([entry]);
+        if (command === "automation_steps_source")
+          return Promise.resolve({ hash: "h1", steps: [{ id: "verify", command: ["verify"] }] });
+        if (command === "automation_runs_list")
+          return Promise.resolve({ runs: [], next_before: null });
+        return Promise.resolve(command.endsWith("_list") ? [] : undefined);
+      });
+      const view = render(<App />);
+      fireEvent.click(view.getByRole("button", { name: "Automations" }));
+      fireEvent.click(await view.findByRole("tab", { name: /demo/ }));
+      fireEvent.click(view.getByRole("tab", { name: "Pipeline" }));
+      fireEvent.click(await view.findByRole("button", { name: "Edit steps" }));
+      fireEvent.change(await view.findByLabelText("Label"), { target: { value: "Check" } });
+      return view;
+    }
+
+    it.each<[string, () => void, () => void]>([
+      [
+        "wtm opens a task",
+        () => mocks.cliApp?.navigation?.openTask(task),
+        () => expect(mocks.recordTaskVisit).toHaveBeenCalledWith(task),
+      ],
+      [
+        "wtm selects a workspace",
+        () => mocks.cliApp?.navigation?.selectWorkspace("first"),
+        () => expect(mocks.selectWorkspace).toHaveBeenCalledWith("first"),
+      ],
+      [
+        "a task shortcut",
+        () => latestNavigate()({ payload: "attention-next" }),
+        () => expect(mocks.recordTaskVisit).toHaveBeenCalledWith(task),
+      ],
+    ])("asks before %s", async (_, navigate, expectNavigated) => {
+      const view = await editSteps();
+      mocks.recordTaskVisit.mockClear();
+      act(navigate);
+      fireEvent.click(view.getByRole("button", { name: "Keep editing" }));
+      expect((view.getByLabelText("Label") as HTMLInputElement).value).toBe("Check");
+      expect(mocks.recordTaskVisit).not.toHaveBeenCalled();
+      expect(mocks.selectWorkspace).not.toHaveBeenCalled();
+
+      act(navigate);
+      fireEvent.click(
+        within(view.getByRole("alertdialog")).getByRole("button", { name: "Discard" })
+      );
+      expect(view.queryByRole("dialog", { name: "Automations" })).toBeNull();
+      await waitFor(expectNavigated);
+    });
+
+    it("asks before a notification shows its Inbox entry", async () => {
+      const view = await editSteps();
+      const entry = inboxEntry({ taskId: "gone", agent: "claude", conversationId: null });
+      act(() => mocks.inbox.openEntry(entry));
+      expect(view.getByLabelText("Label")).toBeTruthy();
+      fireEvent.click(
+        within(view.getByRole("alertdialog")).getByRole("button", { name: "Discard" })
+      );
+      expect(view.getByRole("tabpanel", { name: "Inbox" })).toBeTruthy();
+      expect(view.queryByRole("alertdialog")).toBeNull();
+    });
   });
 
   it("opens an approval's notification on its Inbox entry, not its task", async () => {

@@ -8,6 +8,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 
 import { FileEdit, MarkdownPreviewPanel } from "./MarkdownPreviewPanel";
 import { ReferencedDocuments } from "./MarkdownPreviewCard";
+import { Modal } from "../ui/Modal";
 import { MarkdownPreviewContext } from "./markdownPreviewContext";
 
 const PATH = "/wt/a/src/main.ts";
@@ -148,6 +149,19 @@ describe("MarkdownPreviewPanel file editing", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(2);
     expect(onDisk).toBe("const a = 1;\n");
+  });
+
+  it("stays open when Escape closes the dialog above it", () => {
+    const closeSettings = vi.fn();
+    render(
+      <Modal open title="Settings" onClose={closeSettings}>
+        Theme
+      </Modal>
+    );
+    const { onClose } = renderPanel();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(closeSettings).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("reports an unsaved edit until it is saved or cancelled", async () => {

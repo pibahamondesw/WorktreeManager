@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatChanges, FileChange } from "../../services/chat";
@@ -30,7 +30,7 @@ const changes: ChatChanges = {
   conversation: changeSet,
 };
 
-function renderPanel(covered = false, files = changeSet.files, multiRepo = false) {
+function renderPanel(files = changeSet.files, multiRepo = false) {
   render(
     <div data-shortcut-context="task">
       <ChangesPanel
@@ -44,7 +44,6 @@ function renderPanel(covered = false, files = changeSet.files, multiRepo = false
         onThreadsChange={() => {}}
         onSendComments={async () => {}}
         onOpenFile={() => {}}
-        covered={covered}
         onClose={() => {}}
       />
       <textarea aria-label="Composer" />
@@ -72,7 +71,7 @@ afterEach(cleanup);
 
 describe("ChangesPanel", () => {
   it("totals nested folders and reveals the next file in tree order", () => {
-    const panel = renderPanel(false, [
+    const panel = renderPanel([
       file("/wt/a", "root.ts"),
       file("/wt/a", "src/a.ts"),
       { ...file("/wt/a", "src/lib/b.ts"), additions: 4, deletions: 2 },
@@ -97,13 +96,13 @@ describe("ChangesPanel", () => {
   });
 
   it("keeps the repository root when only one member has changes", () => {
-    const panel = renderPanel(false, [file("/wt/a", "root.ts")], true);
+    const panel = renderPanel([file("/wt/a", "root.ts")], true);
     const tree = within(within(panel).getByRole("navigation"));
     expect(tree.getByTitle("/wt/a")).toHaveTextContent("a+1 −1");
   });
 
   it("collapses matching paths independently across repositories", () => {
-    const panel = renderPanel(false, [file("/wt/a", "src/x.ts"), file("/wt/b", "src/x.ts")]);
+    const panel = renderPanel([file("/wt/a", "src/x.ts"), file("/wt/b", "src/x.ts")]);
     const tree = within(within(panel).getByRole("navigation"));
     fireEvent.click(tree.getAllByTitle("src")[0]);
     expect(tree.getByText("x.ts")).toBeInTheDocument();
@@ -156,8 +155,9 @@ describe("ChangesPanel", () => {
     expect(layoutButton(panel, "unified")).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("leaves the keys alone while the file preview covers the panel", () => {
-    const panel = renderPanel(true);
+  it("leaves the keys alone while the focus is elsewhere, as in the file preview over it", () => {
+    const panel = renderPanel();
+    act(() => screen.getByRole("textbox", { name: "Composer" }).focus());
 
     fireEvent.keyDown(panel, { key: "j" });
 

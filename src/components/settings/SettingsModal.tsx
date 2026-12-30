@@ -108,15 +108,11 @@ export function SettingsModal(props: SettingsModalProps) {
 
   useEffect(() => {
     if (!open) return;
-    const previous = document.activeElement;
     contentRef.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
-    return () => {
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
-    };
   }, [open]);
 
   return (
-    <Modal open={open} onClose={onClose} title="Settings" size="settings" trapFocus>
+    <Modal open={open} onClose={onClose} title="Settings" size="settings">
       {open && (
         <div ref={contentRef} className="flex h-full min-h-0">
           <div

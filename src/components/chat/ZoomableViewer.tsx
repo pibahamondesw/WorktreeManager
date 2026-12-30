@@ -9,7 +9,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { CloseIcon, FitIcon, FitWidthIcon } from "../ui/Icons";
-import { useEditorOcclusion } from "../../hooks/useEditorOcclusion";
+import { useLayer } from "../../hooks/useLayer";
 import { VIEWER_TOOLBAR_BUTTON } from "./viewerToolbar";
 import {
   MAX_SCALE,
@@ -84,8 +84,8 @@ export function ZoomableViewer({
   onClose: () => void;
   children: ReactNode;
 }) {
-  useEditorOcclusion(true);
   const dialogRef = useRef<HTMLDivElement>(null);
+  useLayer(dialogRef, { onClose, modal: true });
   const contentRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<Drag | null>(null);
   const [view, setView] = useState(() => fitToWindow(size));
@@ -103,14 +103,6 @@ export function ZoomableViewer({
   const fit = () => update(() => fitToWindow(size), true);
   const fitWidth = () => update(() => fitWidthToWindow(size), true);
   const actualSize = () => zoomTo(1);
-
-  useEffect(() => {
-    const returnFocus = document.activeElement;
-    dialogRef.current?.focus();
-    return () => {
-      if (returnFocus instanceof HTMLElement) returnFocus.focus();
-    };
-  }, []);
 
   useEffect(() => {
     const surface = dialogRef.current;
@@ -153,9 +145,8 @@ export function ZoomableViewer({
 
   const onKeyDown = (event: ReactKeyboardEvent) => {
     if (event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing) return;
-    if (event.target instanceof HTMLInputElement && event.key !== "Escape") return;
+    if (event.target instanceof HTMLInputElement) return;
     const actions: Record<string, () => void> = {
-      Escape: onClose,
       "+": () => zoomBy(ZOOM_STEP),
       "=": () => zoomBy(ZOOM_STEP),
       "-": () => zoomBy(1 / ZOOM_STEP),

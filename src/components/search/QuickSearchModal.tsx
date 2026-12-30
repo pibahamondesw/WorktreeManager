@@ -32,7 +32,7 @@ import { activatePaletteItem, PaletteActionDeps } from "../../search/runCommand"
 import { EditorApp, PullRequestInfo, Task, Workspace } from "../../types";
 import { NavigationEntry, lastTaskVisits } from "../../navigation/history";
 import { runTaskAction } from "../../services/taskActions";
-import { useEditorOcclusion } from "../../hooks/useEditorOcclusion";
+import { useLayer } from "../../hooks/useLayer";
 import { PaletteResults } from "./PaletteResults";
 import { TerminalStatus } from "../../services/terminal";
 import { AgentActivities } from "../../services/agentActivity";
@@ -85,7 +85,6 @@ export function QuickSearchModal({
   onEditorChange,
   onNewTask,
 }: QuickSearchModalProps) {
-  useEditorOcclusion(open);
   const shortcutOverrides = useShortcutOverrides();
   const label = useShortcutLabels();
   const [openedWith, setOpenedWith] = useState({ open, activities: agentActivities });
@@ -244,13 +243,6 @@ export function QuickSearchModal({
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     dispatchShortcut(e.nativeEvent);
     if (e.nativeEvent.defaultPrevented) return;
-    if (e.key === "Escape") {
-      e.preventDefault();
-      // Don't let it reach Modal's document listener and close what's underneath too.
-      e.stopPropagation();
-      onClose();
-      return;
-    }
     if (e.key === "ArrowDown" || (e.key === "n" && e.ctrlKey)) {
       e.preventDefault();
       setActiveIndex((i) => Math.min(i + 1, results.length - 1));
@@ -348,99 +340,121 @@ export function QuickSearchModal({
       : "No tasks match";
 
   return (
+    <PaletteOverlay onClose={onClose} toast={toast && <WorktreeListToast toast={toast} />}>
+      <div className="px-4 py-3 border-b border-border">
+        <div className="relative">
+          <SearchIcon className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
+          <input
+            ref={inputRef}
+            className="w-full pl-9 pr-3 py-2 rounded-lg border border-border bg-bg-tertiary text-sm text-text-primary placeholder:text-text-muted outline-none focus:border-accent transition-colors"
+            placeholder="Search tasks and commands…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={handleKeyDown}
+          />
+        </div>
+        <div className="flex items-center flex-wrap gap-1 mt-2">
+          <ScopeTab active={!scoped} onClick={() => setScoped(false)}>
+            All workspaces
+          </ScopeTab>
+          <ScopeTab active={scoped} onClick={() => setScoped(true)} disabled={!currentWorkspace}>
+            This workspace
+          </ScopeTab>
+          <ScopeTab
+            active={activeSessionsOnly}
+            onClick={() => setActiveSessionsOnly(!activeSessionsOnly)}
+          >
+            Active sessions
+          </ScopeTab>
+          {!commandsOnly && (
+            <ProjectFilter
+              tasks={tasks}
+              value={project}
+              onChange={(value) => {
+                setProject(value);
+                setActiveIndex(0);
+                inputRef.current?.focus();
+              }}
+            />
+          )}
+          <span className="w-full text-[0.625rem] text-text-muted font-mono">
+            in:web|api · project: · session:active · repo: · branch: · -exclude · &gt;commands
+          </span>
+        </div>
+      </div>
+
+      <div ref={listRef} className="flex-1 overflow-y-auto">
+        <PaletteResults
+          results={results}
+          activeIndex={activeIndex}
+          emptyMessage={emptyMessage}
+          onHover={setActiveIndex}
+          onActivate={activate}
+          ring={ring}
+        />
+      </div>
+
+      <div className="flex-shrink-0 px-4 py-2 border-t border-border flex items-center gap-3 text-[0.625rem] text-text-muted font-mono flex-wrap">
+        <Hint keys="↑↓">navigate</Hint>
+        {taskCount > 0 && <Hint keys={label("palette.jump.0")}>jump to first</Hint>}
+        <Hint keys="↵">{active?.kind === "command" ? "run" : "open"}</Hint>
+        {active?.kind === "task" && (
+          <>
+            <Hint keys={label("palette.reveal")}>reveal</Hint>
+            <Hint keys={label("palette.linear")}>linear</Hint>
+          </>
+        )}
+        <Hint keys="esc">close</Hint>
+        <span className="ml-auto">
+          {taskCount > 0 && (
+            <>
+              {taskCount} task{taskCount !== 1 ? "s" : ""}
+            </>
+          )}
+          {taskCount > 0 && commandCount > 0 && " · "}
+          {commandCount > 0 && (
+            <>
+              {commandCount} command{commandCount !== 1 ? "s" : ""}
+            </>
+          )}
+          {results.length === 0 && "0 results"}
+        </span>
+      </div>
+    </PaletteOverlay>
+  );
+}
+
+function PaletteOverlay({
+  onClose,
+  toast,
+  children,
+}: {
+  onClose: () => void;
+  toast: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useLayer(dialogRef, { onClose, modal: true });
+  return (
     <div
       ref={leaveOverlay}
-      role="dialog"
-      aria-label="Search tasks"
-      data-shortcut-context="palette"
       className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 backdrop-blur-sm pt-[12vh] motion-fade"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="motion-rise w-[40rem] max-w-[92vw] bg-bg-secondary border border-border rounded-xl shadow-2xl flex flex-col max-h-[68vh] overflow-hidden">
-        <div className="px-4 py-3 border-b border-border">
-          <div className="relative">
-            <SearchIcon className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
-            <input
-              ref={inputRef}
-              className="w-full pl-9 pr-3 py-2 rounded-lg border border-border bg-bg-tertiary text-sm text-text-primary placeholder:text-text-muted outline-none focus:border-accent transition-colors"
-              placeholder="Search tasks and commands…"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={handleKeyDown}
-            />
-          </div>
-          <div className="flex items-center flex-wrap gap-1 mt-2">
-            <ScopeTab active={!scoped} onClick={() => setScoped(false)}>
-              All workspaces
-            </ScopeTab>
-            <ScopeTab active={scoped} onClick={() => setScoped(true)} disabled={!currentWorkspace}>
-              This workspace
-            </ScopeTab>
-            <ScopeTab
-              active={activeSessionsOnly}
-              onClick={() => setActiveSessionsOnly(!activeSessionsOnly)}
-            >
-              Active sessions
-            </ScopeTab>
-            {!commandsOnly && (
-              <ProjectFilter
-                tasks={tasks}
-                value={project}
-                onChange={(value) => {
-                  setProject(value);
-                  setActiveIndex(0);
-                  inputRef.current?.focus();
-                }}
-              />
-            )}
-            <span className="w-full text-[0.625rem] text-text-muted font-mono">
-              in:web|api · project: · session:active · repo: · branch: · -exclude · &gt;commands
-            </span>
-          </div>
-        </div>
-
-        <div ref={listRef} className="flex-1 overflow-y-auto">
-          <PaletteResults
-            results={results}
-            activeIndex={activeIndex}
-            emptyMessage={emptyMessage}
-            onHover={setActiveIndex}
-            onActivate={activate}
-            ring={ring}
-          />
-        </div>
-
-        <div className="flex-shrink-0 px-4 py-2 border-t border-border flex items-center gap-3 text-[0.625rem] text-text-muted font-mono flex-wrap">
-          <Hint keys="↑↓">navigate</Hint>
-          {taskCount > 0 && <Hint keys={label("palette.jump.0")}>jump to first</Hint>}
-          <Hint keys="↵">{active?.kind === "command" ? "run" : "open"}</Hint>
-          {active?.kind === "task" && (
-            <>
-              <Hint keys={label("palette.reveal")}>reveal</Hint>
-              <Hint keys={label("palette.linear")}>linear</Hint>
-            </>
-          )}
-          <Hint keys="esc">close</Hint>
-          <span className="ml-auto">
-            {taskCount > 0 && (
-              <>
-                {taskCount} task{taskCount !== 1 ? "s" : ""}
-              </>
-            )}
-            {taskCount > 0 && commandCount > 0 && " · "}
-            {commandCount > 0 && (
-              <>
-                {commandCount} command{commandCount !== 1 ? "s" : ""}
-              </>
-            )}
-            {results.length === 0 && "0 results"}
-          </span>
-        </div>
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Search tasks"
+        tabIndex={-1}
+        data-shortcut-context="palette"
+        className="motion-rise w-[40rem] max-w-[92vw] bg-bg-secondary border border-border rounded-xl shadow-2xl flex flex-col max-h-[68vh] overflow-hidden outline-none"
+      >
+        {children}
       </div>
-
-      {toast && <WorktreeListToast toast={toast} />}
+      {toast}
     </div>
   );
 }

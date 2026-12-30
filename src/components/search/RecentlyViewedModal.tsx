@@ -77,7 +77,7 @@ export function RecentlyViewedModal({
   }, [open, recent, activeIndex, onClose, onSelect]);
 
   return (
-    <Modal open={open} onClose={onClose} title="Recently viewed" wide trapFocus>
+    <Modal open={open} onClose={onClose} title="Recently viewed" wide>
       <div ref={contentRef}>
         {recent.length === 0 ? (
           <p className="text-sm text-text-muted text-center py-10">No recently viewed tasks</p>

@@ -82,6 +82,10 @@ export function AutomationsModal({
     (action: () => void) => (stepsUnsaved ? setPendingLeave(() => action) : action()),
     [stepsUnsaved]
   );
+  const askBeforeDiscarding = (close: () => void) => {
+    if (stepsUnsaved) setPendingLeave(() => close);
+    return !stepsUnsaved;
+  };
   const unsavedSteps = useMemo(() => ({ report, leave }), [report, leave]);
 
   const select = (name: string) => {
@@ -95,21 +99,17 @@ export function AutomationsModal({
 
   useEffect(() => {
     if (!open) return;
-    const previous = document.activeElement;
     contentRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
-    return () => {
-      setInboxRunId(null);
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
-    };
+    return () => setInboxRunId(null);
   }, [open]);
 
   return (
     <Modal
       open={open}
-      onClose={() => (pendingLeave ? setPendingLeave(null) : leave(onClose))}
+      onClose={onClose}
+      canClose={askBeforeDiscarding}
       title="Automations"
       size="settings"
-      trapFocus
     >
       {open && (
         <OpenConversationContext.Provider value={onOpenConversation}>
