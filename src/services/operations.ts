@@ -1548,10 +1548,11 @@ export class Operations {
         return { apiKey: this.linearKey(task.workspaceId) };
       });
       if (linked) return linked;
-      const issue = await new LinearService(apiKey).getIssue(wanted).catch(() => {
+      const issue = await new LinearService(apiKey).getIssue(wanted).catch((error: unknown) => {
         throw new OperationError(
           "linear_issue_unavailable",
-          "Could not load the Linear issue. Check the issue ID, workspace credentials, and connection."
+          "Could not load the Linear issue. Check the issue ID, workspace credentials, and connection.",
+          linearFailureOf(error)
         );
       });
       return this.enqueue(async () => {

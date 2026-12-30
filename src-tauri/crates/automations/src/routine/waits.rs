@@ -5,7 +5,6 @@ use std::time::SystemTime;
 
 use super::super::command::CommandContext;
 use super::super::definition::{AutomationDefinition, Step, StepKind, WaitStep};
-use super::super::outages::github;
 use super::super::outputs::StepOutputs;
 use super::super::pipeline::{Execution, StepReport, StepRequest};
 use super::super::publish::published_values;
@@ -62,10 +61,15 @@ impl RoutineExecutor {
         if let StepKind::Agent(agent) = &step.kind {
             return Ok(self.store.outage(&agent.agent).is_none());
         }
-        if let StepKind::Publish(_) = step.kind {
-            return Ok(self.store.outage(&github()).is_none());
-        }
         let log = WaitLog::of(&history, item, &step_id, attempt);
+        if let StepKind::Publish(_) = step.kind {
+            let armed = log.armed.unwrap_or_default();
+            let held = armed.agent_out.is_some_and(|id| {
+                let service = (id.as_str(), armed.agent_out_provider.as_deref());
+                self.store.is_out(service)
+            });
+            return Ok(!held);
+        }
         if let StepKind::Call(_) = step.kind {
             return Ok(log.armed.is_none() || call_ended(&self.store, &log, now_ms()).is_some());
         }

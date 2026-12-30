@@ -456,6 +456,23 @@ describe("agents out of service", () => {
     expect(entry).toMatchObject({ key: "agent_out:github:5", title: "GitHub is not responding" });
     expect(entry.detail).toContain(`Checked again ${at(6000)}`);
   });
+
+  it("say to update the API key when Linear refuses it", () => {
+    const linear = { agent: "linear", agent_label: "Linear", kind: "signed_out" } as const;
+    const [entry] = inboxEntries([], [outage(linear)]);
+    expect(entry.title).toBe("Linear is signed out");
+    expect(entry.detail).toContain("Update the workspace's Linear API key");
+  });
+
+  it("name the workspace whose Linear is out", () => {
+    const linear = { agent: "linear", agent_label: "Linear", provider: "w1" } as const;
+    const workspaces = [
+      { id: "w1", name: "Acme" },
+      { id: "w2", name: "Other" },
+    ];
+    const [entry] = inboxEntries([], [outage({ ...linear, kind: "unreachable" })], workspaces);
+    expect(entry.title).toBe("Linear (Acme) is not responding");
+  });
 });
 
 describe("missed GitHub activity", () => {

@@ -18,6 +18,7 @@ use wtm_base::validation::is_valid_branch_name;
 
 /// What a Test run shows for the branch of an issue it does not look up.
 const ISSUE_BRANCH: &str = "<issue branch>";
+const NO_TASK: &str = "The app answered without a task";
 const NO_BRANCH: &str =
     "linear_issue rendered no issue, and there is no branch to create the task on";
 
@@ -102,8 +103,7 @@ impl Publisher {
         let mut warnings = Vec::new();
         let (mut task, created) = match existing {
             Some(existing) => {
-                let task =
-                    task_of(existing).ok_or("The app answered without a task".to_string())?;
+                let task = task_of(existing).ok_or(NO_TASK.to_string())?;
                 let linked = existing["linearIssueIdentifier"].as_str();
                 match (&wanted.linear_issue, linked) {
                     (Some(wanted), Some(linked)) if wanted != linked => warnings.push(format!(
@@ -125,8 +125,8 @@ impl Publisher {
             if task.linear_issue_id.is_none() {
                 self.may_write()?;
                 let params = json!({ "id": task.id, "issue": issue });
-                task = resolved_task(self.bridge.call("task.link-issue", params))
-                    .map_err(failure_cause)?;
+                let linked = operation(self.bridge.call("task.link-issue", params))?;
+                task = task_of(&linked).ok_or(NO_TASK.to_string())?;
                 changes.push(format!("linked it to {issue}"));
             }
         }
@@ -174,7 +174,7 @@ impl Publisher {
     }
 
     fn wanted(
-        &self,
+        &mut self,
         scope: &PublishScope,
         effect: &TaskCreateEffect,
     ) -> Result<Wanted, ServiceError> {
@@ -228,6 +228,7 @@ impl Publisher {
             .map(|name| find(name).map(|repo| repo.id.clone()))
             .collect::<Result<_, _>>()?;
         let workspace_id = text(workspace, "id")?;
+        self.linear_workspace.clone_from(&workspace_id);
         let linear_issue = self.linear_issue(scope, effect)?;
         let branch = match self.named_branch(scope, effect)? {
             Some(branch) => branch,

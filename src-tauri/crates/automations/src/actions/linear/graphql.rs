@@ -112,6 +112,12 @@ pub trait LinearSearch: Send + Sync {
         filter: &Map<String, Value>,
         limit: u64,
     ) -> Result<Vec<Issue>, ServiceError>;
+
+    /// Whether Linear answers the workspace's key now. A workspace without a key is not Linear being
+    /// out, so nothing waits for one.
+    fn check(&self, workspace_id: &str) -> Result<(), ServiceError> {
+        self.issues_matching(workspace_id, &Map::new(), 1).map(drop)
+    }
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -344,6 +350,11 @@ impl LinearSearch for GraphqlLinear {
             json!({ "query": MATCHING_QUERY, "variables": { "filter": filter, "first": limit } });
         let matching: Matching<Issue> = self.post(&key, &body)?;
         Ok(matching.issues)
+    }
+
+    fn check(&self, workspace_id: &str) -> Result<(), ServiceError> {
+        self.key(workspace_id).map_err(String::from)?;
+        self.issues_matching(workspace_id, &Map::new(), 1).map(drop)
     }
 }
 

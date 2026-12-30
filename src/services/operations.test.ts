@@ -1788,6 +1788,15 @@ describe("linkTaskIssue", () => {
     expect(publish).not.toHaveBeenCalled();
   });
 
+  it("keeps why Linear failed for the automations", async () => {
+    const { operations } = await configured();
+    vi.mocked(LinearService.prototype.getIssue).mockRejectedValueOnce(new UnreachableError("down"));
+    await expect(operations.linkTaskIssue("t1", "WOR-80")).rejects.toMatchObject({
+      code: "linear_issue_unavailable",
+      details: { service: "linear", failure: "transient" },
+    });
+  });
+
   it("serializes competing links so only the first succeeds", async () => {
     const { operations } = await configured();
     const results = await Promise.allSettled([
