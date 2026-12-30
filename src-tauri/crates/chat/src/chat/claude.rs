@@ -73,6 +73,8 @@ pub struct ClaudeProvider {
     background_agents: bool,
     /// Other background work, such as commands, still runs, per the last `background_tasks_changed`.
     background_work: bool,
+    /// The summary closing the last message's work; the turns Claude starts on its own add to it.
+    work_summary: Option<ChatItem>,
     /// The Agent tool call that launched each subagent task, by task id.
     agent_calls: HashMap<String, String>,
     /// Sent ahead of the next message: the digest of the conversation this one continues, then
@@ -203,6 +205,7 @@ impl ClaudeProvider {
             blocked: None,
             background_agents: false,
             background_work: false,
+            work_summary: None,
             agent_calls: HashMap::new(),
             context: Vec::new(),
             retrying: false,
@@ -228,6 +231,7 @@ impl ClaudeProvider {
 
     fn begin_turn(&mut self, message: QueuedMessage, out: &mut ProviderOutput) {
         out.starts_turn = true;
+        self.work_summary = None;
         out.write(json!({
             "type": "user", "uuid": message.item.id,
             "message": { "role": "user", "content": message.content },
@@ -270,7 +274,36 @@ impl ClaudeProvider {
     fn begin_wake_turn(&mut self, snapshot: &ChatSnapshot, out: &mut ProviderOutput) {
         if self.turns == 0 && (snapshot.background_agents || snapshot.background_work) {
             self.turns = 1;
+            self.withdraw_work_summary(out);
             out.status(ChatStatus::Busy);
+        }
+    }
+
+    fn withdraw_work_summary(&self, out: &mut ProviderOutput) {
+        if let Some(summary) = &self.work_summary {
+            out.event(ChatEvent::Remove {
+                id: summary.id.clone(),
+            });
+        }
+    }
+
+    fn summarize_work(
+        &mut self,
+        duration_ms: Option<u64>,
+        cost_usd: Option<f64>,
+        out: &mut ProviderOutput,
+    ) {
+        self.withdraw_work_summary(out);
+        let (earlier_duration, earlier_cost) =
+            self.work_summary.take().map_or((None, None), |earlier| {
+                (earlier.duration_ms, earlier.cost_usd)
+            });
+        self.work_summary = ChatItem::turn_summary(
+            sum_reported(earlier_duration, duration_ms),
+            sum_reported(earlier_cost, cost_usd),
+        );
+        if let Some(summary) = &self.work_summary {
+            out.upsert(summary.clone());
         }
     }
 
@@ -1080,10 +1113,7 @@ impl ChatProvider for ClaudeProvider {
                     let item = self.error_item(text).with_limit_resets_at(limit_resets_at);
                     out.upsert(item);
                 }
-                let duration_ms = message["duration_ms"].as_u64();
-                if let Some(summary) = ChatItem::turn_summary(duration_ms, turn_cost(&message)) {
-                    out.upsert(summary);
-                }
+                self.summarize_work(message["duration_ms"].as_u64(), turn_cost(&message), out);
                 self.control(
                     out,
                     Control::ContextUsage,
@@ -2279,6 +2309,10 @@ fn turn_cost(result: &Value) -> Option<f64> {
         .filter_map(|usage| usage["costUSD"].as_f64())
         .collect();
     (!costs.is_empty()).then(|| costs.iter().sum())
+}
+
+fn sum_reported<T: std::ops::Add<Output = T>>(earlier: Option<T>, later: Option<T>) -> Option<T> {
+    earlier.into_iter().chain(later).reduce(T::add)
 }
 
 /// Claude ends a turn it was interrupted in with an error result that only carries its own
@@ -3788,6 +3822,74 @@ mod tests {
             json!({ "type": "result", "is_error": false }),
         );
         assert!(turn_summary(&snapshot).is_none());
+    }
+
+    fn turn_result(duration_ms: u64, cost_usd: f64) -> Value {
+        json!({
+            "type": "result", "subtype": "success", "is_error": false,
+            "duration_ms": duration_ms,
+            "model_usage_since_last_result": { "opus": { "costUSD": cost_usd } },
+        })
+    }
+
+    fn summaries(snapshot: &ChatSnapshot) -> Vec<(Option<u64>, Option<f64>)> {
+        snapshot
+            .items
+            .iter()
+            .filter(|item| item.kind == ItemKind::TurnSummary)
+            .map(|item| (item.duration_ms, item.cost_usd))
+            .collect()
+    }
+
+    #[test]
+    fn a_turn_claude_starts_on_its_own_adds_to_the_summary_of_the_message() {
+        let (mut provider, mut snapshot) = started();
+        sent(&mut provider, &mut snapshot, "go");
+        feed(&mut provider, &mut snapshot, turn_result(3000, 1.5));
+        snapshot.background_work = true;
+        feed(
+            &mut provider,
+            &mut snapshot,
+            json!({ "type": "system", "subtype": "init" }),
+        );
+        assert_eq!(snapshot.status, ChatStatus::Busy);
+        assert_eq!(summaries(&snapshot), []);
+
+        feed(&mut provider, &mut snapshot, turn_result(2000, 0.5));
+        assert_eq!(summaries(&snapshot), [(Some(5000), Some(2.0))]);
+        assert_eq!(snapshot.items.last().unwrap().kind, ItemKind::TurnSummary);
+    }
+
+    #[test]
+    fn a_result_nobody_asked_for_keeps_the_totals_it_does_not_report() {
+        let (mut provider, mut snapshot) = started();
+        sent(&mut provider, &mut snapshot, "go");
+        feed(&mut provider, &mut snapshot, turn_result(3000, 1.5));
+        feed(
+            &mut provider,
+            &mut snapshot,
+            json!({ "type": "result", "is_error": false }),
+        );
+        assert_eq!(summaries(&snapshot), [(Some(3000), Some(1.5))]);
+    }
+
+    #[test]
+    fn each_message_keeps_its_own_summary() {
+        let (mut provider, mut snapshot) = started();
+        sent(&mut provider, &mut snapshot, "go");
+        sent(&mut provider, &mut snapshot, "queued");
+        feed(&mut provider, &mut snapshot, turn_result(60_000, 1.5));
+        feed(&mut provider, &mut snapshot, turn_result(5000, 0.5));
+        sent(&mut provider, &mut snapshot, "/compact");
+        feed(&mut provider, &mut snapshot, turn_result(90_000, 0.25));
+        assert_eq!(
+            summaries(&snapshot),
+            [
+                (Some(60_000), Some(1.5)),
+                (Some(5000), Some(0.5)),
+                (Some(90_000), Some(0.25)),
+            ]
+        );
     }
 
     /// What Claude Code 2.1.319 prints after an interrupt cuts a turn waiting on a tool call.

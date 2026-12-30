@@ -15,7 +15,6 @@ import { JumpToLatest } from "./JumpToLatest";
 import { ConversationMinimap } from "./ConversationMinimap";
 import { useChatFind } from "./useChatFind";
 import { ItemDetailContext } from "./itemDetailContext";
-import { joinTurnSummaries } from "./turnSummaries";
 import { chatEntries, isMainItem, showsLatestStep, subagentSteps } from "./chatEntries";
 import { withSubagentLaunches } from "./subagentLaunches";
 import { visibleRows } from "./toolVisibility";
@@ -257,9 +256,8 @@ export function ChatPane({
   const live = isLive(status);
   const allLoaded = !snapshot.earlier;
   const mainItems = useMemo(
-    () =>
-      joinTurnSummaries(withSubagentLaunches(items.filter(isMainItem), subagents, allLoaded), busy),
-    [items, subagents, allLoaded, busy]
+    () => withSubagentLaunches(items.filter(isMainItem), subagents, allLoaded),
+    [items, subagents, allLoaded]
   );
   const steps = useMemo(() => subagentSteps(items), [items]);
   const ends = turnEnds(mainItems, changes);
