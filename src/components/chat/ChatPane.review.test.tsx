@@ -206,6 +206,31 @@ describe("ChatPane requests and changes", () => {
     );
   });
 
+  it("shows the work of a turn the agent continued by itself in one line", async () => {
+    mocks.invoke.mockImplementation((command: string) =>
+      Promise.resolve(
+        command === "chat_open"
+          ? snapshot({
+              items: [
+                { id: "u", kind: "user", text: "Fix the bug" },
+                { id: "c1", kind: "command", text: "sleep 1", status: "completed" },
+                { id: "s1", kind: "turnSummary", text: "", durationMs: 3_000 },
+                { id: "s2", kind: "turnSummary", text: "", durationMs: 0 },
+                { id: "c2", kind: "command", text: "ls", status: "completed" },
+                { id: "s3", kind: "turnSummary", text: "", durationMs: 2_000 },
+              ],
+            })
+          : undefined
+      )
+    );
+    render(<ChatPane taskId="t1" agent="claude" folders={["/wt/a"]} />);
+
+    expect(await screen.findByText("Ran 2 commands")).toBeInTheDocument();
+    expect(screen.getAllByText(/^Worked for/).map((line) => line.textContent)).toEqual([
+      "Worked for 5s",
+    ]);
+  });
+
   it("summarizes each turn per repository and reviews the conversation's changes", async () => {
     const file = (folder: string, path: string, additions: number, deletions: number) => ({
       folder,
