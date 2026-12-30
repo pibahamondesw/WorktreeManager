@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Runtime};
 use tauri_plugin_store::{Store, StoreExt};
+use wtm_base::app_data::AppData;
 
 use super::model::{ChatControls, ChatSetting};
 
@@ -101,7 +102,7 @@ impl StartSetting {
 }
 
 fn store<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<Store<R>>, String> {
-    app.store_builder("chat-preferences.json")
+    app.store_builder(AppData::ChatPreferences.name())
         .disable_auto_save()
         .build()
         .map_err(|e| e.to_string())

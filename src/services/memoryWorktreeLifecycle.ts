@@ -33,6 +33,7 @@ export class MemoryWorktreeLifecycle implements WorktreeLifecycle {
   readonly scriptRuns: TaskScriptRun[] = [];
   readonly recordedTokenUsage: Task[] = [];
   readonly removedTaskWorkspaces: Task[] = [];
+  readonly forgottenTasks: Task[] = [];
   readonly cleanedTasks: Task[] = [];
   readonly failingCleanups: string[] = [];
   readonly calls: { step: Step; target: string }[] = [];
@@ -173,6 +174,11 @@ export class MemoryWorktreeLifecycle implements WorktreeLifecycle {
   async removeTaskWorkspace(task: Task) {
     await this.enter("removeTaskWorkspace", task.id);
     this.removedTaskWorkspaces.push(task);
+  }
+
+  async forgetTaskData(tasks: Task[]) {
+    await this.enter("forgetTaskData", "");
+    this.forgottenTasks.push(...tasks);
   }
 
   async cleanupRemovedTasks(tasks: Task[]) {

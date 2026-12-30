@@ -1,13 +1,16 @@
+mod cleanup;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::checkpoint_git::{self, BaseFile};
+use wtm_base::app_data::AppData;
 use wtm_base::git::git_command;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -23,6 +26,14 @@ impl PartialEq for FileState {
     fn eq(&self, other: &Self) -> bool {
         self.blob == other.blob && self.mode == other.mode && self.link == other.link
     }
+}
+
+/// Stored contents are shared by every task. Whoever writes them holds this until what refers to
+/// them is saved or read, so a cleanup never removes contents about to be used.
+static BLOBS: RwLock<()> = RwLock::new(());
+
+pub(super) fn using_blobs() -> RwLockReadGuard<'static, ()> {
+    BLOBS.read().unwrap_or_else(PoisonError::into_inner)
 }
 
 const RACY_WINDOW_NS: i64 = 2_000_000_000;
@@ -98,7 +109,9 @@ fn stamp_cache_name(folder: &str) -> String {
     format!("stamps-{}.json", hash(folder.as_bytes()))
 }
 
-fn canonical_location(path: &str) -> String {
+/// Sessions name their folders by canonical path, which a removed folder no longer resolves, so
+/// its parent is canonicalized instead.
+pub fn canonical_location(path: &str) -> String {
     let path = Path::new(path);
     path.parent()
         .and_then(|parent| fs::canonicalize(parent).ok())
@@ -298,18 +311,8 @@ fn safe_path(folder: &str, relative: &str) -> Result<PathBuf, String> {
 impl Checkpoints {
     pub fn new(app_data: &Path) -> Self {
         Self {
-            dir: app_data.join("chat-checkpoints"),
+            dir: AppData::ChatCheckpoints.path(app_data),
             recent_bases: Arc::default(),
-        }
-    }
-
-    /// Drops the stamp caches of removed worktrees. Sessions key them by canonical path, which a
-    /// removed folder no longer resolves, so its parent is canonicalized instead.
-    pub fn forget_folders(&self, folders: &[String]) {
-        for folder in folders {
-            for name in [folder.clone(), canonical_location(folder)] {
-                let _ = fs::remove_file(self.dir.join(stamp_cache_name(&name)));
-            }
         }
     }
 
@@ -347,6 +350,7 @@ impl Checkpoints {
         folders: &[String],
         known: Option<&Checkpoint>,
     ) -> Result<String, String> {
+        let _using_blobs = using_blobs();
         let checkpoint = self.compact(self.scan(folders, known, true)?)?;
         self.store(&checkpoint)
     }
@@ -1483,7 +1487,8 @@ pub(super) mod tests {
         fs::remove_dir_all(&fixture.folders[0]).unwrap();
         fixture
             .store
-            .forget_folders(&[fixture.folders[0].clone(), "relative".into()]);
+            .forget_folders(&[fixture.folders[0].clone(), "relative".into()])
+            .unwrap();
         assert_eq!(store_files(&fixture.store, "stamps-"), 1);
         assert!(fixture
             .store

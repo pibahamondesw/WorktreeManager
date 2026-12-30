@@ -192,6 +192,7 @@ pub fn change_set(
     before: &str,
     after: &str,
 ) -> Result<ChangeSet, String> {
+    let _using_blobs = checkpoints::using_blobs();
     let baseline = checkpoints.baseline(before, after)?;
     let cache = format!(
         "changes-v2-{}.json",
@@ -375,6 +376,7 @@ pub fn file_diff(
     path: &str,
     previous_path: Option<&str>,
 ) -> Result<FileDiff, String> {
+    let _using_blobs = checkpoints::using_blobs();
     let previous_path = previous_path.unwrap_or(path);
     let baseline = checkpoints.baseline(before, after)?;
     let read = |file: Option<checkpoints::StoredFile>, path: &str| {

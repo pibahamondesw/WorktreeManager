@@ -6,6 +6,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime};
+use wtm_base::app_data::AppData;
 use wtm_base::state_file::StateFile;
 
 use super::ChatRegistry;
@@ -35,7 +36,7 @@ static STORE_LOCK: Mutex<()> = Mutex::new(());
 impl InterruptedStore {
     pub fn new(dir: &Path) -> Self {
         Self {
-            file: StateFile::new(dir.join("chat-interrupted.json"), &STORE_LOCK),
+            file: StateFile::new(AppData::ChatInterrupted.path(dir), &STORE_LOCK),
         }
     }
 

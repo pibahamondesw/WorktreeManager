@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+use wtm_base::app_data::AppData;
 use wtm_base::state_file::StateFile;
 
 use super::model::{user_display_text, ChatItem, ItemKind};
@@ -52,7 +53,7 @@ fn key(task_id: &str, agent: &str, conversation_id: &str) -> String {
 impl HandoffStore {
     pub fn new(dir: &Path) -> Self {
         Self {
-            file: StateFile::new(dir.join("chat-handoffs.json"), &STORE_LOCK),
+            file: StateFile::new(AppData::ChatHandoffs.path(dir), &STORE_LOCK),
         }
     }
 

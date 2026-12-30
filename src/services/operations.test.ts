@@ -731,12 +731,14 @@ describe("shared operations", () => {
     expect(archiveTaskNote).not.toHaveBeenCalled();
     expect(lifecycle.removedTaskWorkspaces).toEqual([]);
     expect(lifecycle.cleanedTasks).toEqual([]);
+    expect(lifecycle.forgottenTasks).toEqual([]);
     lifecycle.succeed("removeWorktree");
     await operations.deleteWorkspace("w1", { deleteWorktrees: true, force: true });
     expect(lifecycle.worktrees.size).toBe(0);
     expect(operations.getState().workspaces).toEqual([]);
     expect(operations.getState().tasks).toEqual([]);
     expect(archiveTaskNote).toHaveBeenCalledWith(DEFAULT_STATE.vault, task, true);
+    expect(lifecycle.forgottenTasks).toEqual([task]);
   });
 
   it("keeps worktrees and local configs when forgetting a task", async () => {
@@ -746,8 +748,20 @@ describe("shared operations", () => {
     expect(lifecycle.worktrees.size).toBe(2);
     expect(lifecycle.removedTaskWorkspaces).toEqual([task]);
     expect(lifecycle.cleanedTasks).toEqual([]);
+    expect(lifecycle.forgottenTasks).toEqual([task]);
     expect(archiveTaskNote).toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    "deletes the task when its stored data cannot be removed (delete worktrees: %s)",
+    async (deleteWorktrees) => {
+      const { operations, lifecycle } = fixture([task]);
+      lifecycle.fail("forgetTaskData");
+      const result = await operations.deleteTask(task.id, { deleteWorktrees });
+      expect(result.warnings).toEqual([expect.objectContaining({ stage: "forget_task_data" })]);
+      expect(operations.getState().tasks).toEqual([]);
+    }
+  );
 
   it.each([false, true])(
     "cleans stable and legacy workspace paths (delete worktrees: %s)",

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
+use wtm_base::app_data::AppData;
 pub use wtm_base::server_process::random_id;
 
 pub const VERSION: &str = "4.136.2";
@@ -27,7 +28,7 @@ pub struct RuntimeInfo {
 pub fn root(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()
-        .map(|path| path.join("editor"))
+        .map(|path| AppData::Editor.path(&path))
         .map_err(|error| error.to_string())
 }
 
@@ -436,6 +437,7 @@ fn install_runtime(root: &Path, installation: &Installation) -> Result<RuntimeIn
         Duration::from_secs(30),
         installation,
     )?;
+    super::adapter::remove_replaced(root);
     Ok(probe(root))
 }
 
@@ -461,6 +463,27 @@ mod tests {
         assert!(!root.join("extensions").exists());
         fs::remove_file(directory.join("lib/node")).unwrap();
         assert!(!runtime_files_present(&directory));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn installing_the_editor_removes_the_one_it_replaces() {
+        let root = std::env::temp_dir().join(random_id().unwrap());
+        super::super::adapter::install_fake_runtime(&root, "#!/bin/sh\nexit 0\n");
+        let binary = binary(&root).unwrap();
+        let installed = binary.parent().unwrap().parent().unwrap();
+        for file in ["lib/node", "out/node/entry.js", "lib/vscode/package.json"] {
+            let path = installed.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+        let previous = root.join("runtime/code-server-1.0.0");
+        let aside = root.join("replaced-runtime-1");
+        fs::create_dir_all(&previous).unwrap();
+        fs::create_dir_all(&aside).unwrap();
+        assert!(install(&root, &Installation::default()).unwrap().ready);
+        assert!(!previous.exists() && !aside.exists() && installed.exists());
         fs::remove_dir_all(root).unwrap();
     }
 

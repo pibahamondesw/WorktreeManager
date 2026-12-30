@@ -40,6 +40,13 @@ describe("tauriWorktreeLifecycle", () => {
     ).resolves.toEqual(expected);
   });
 
+  it("forgets the data of deleted tasks by id and worktrees", async () => {
+    await tauriWorktreeLifecycle.forgetTaskData([task]);
+    expect(invoke).toHaveBeenCalledWith("forget_task_data", {
+      tasks: [{ id: "t1", folders: [member.path] }],
+    });
+  });
+
   it("reports every cleanup as failed when the command fails and still closes terminals", async () => {
     vi.mocked(invoke).mockRejectedValueOnce(new Error("ipc"));
     await expect(tauriWorktreeLifecycle.cleanupRemovedTasks([task])).resolves.toEqual([

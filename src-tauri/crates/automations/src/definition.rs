@@ -42,9 +42,9 @@ pub use slack_trigger::{SlackEventKind, SlackEventTrigger, SlackReactor, SlackTh
 use variables::Variable;
 use wtm_base::agents::permission::{Grant, UnattendedPolicy};
 use wtm_base::agents::AgentDescriptor;
+use wtm_base::app_data::AppData;
 
 const DEFINITION_FILE: &str = "AUTOMATION.md";
-const PREFERENCES_FILE: &str = "store.json";
 const DIRECTORY_PREFERENCE: &str = "automationsDir";
 const DEFAULT_DIRECTORY: &str = ".worktreemanager/automations";
 
@@ -1053,7 +1053,7 @@ struct Sources {
 impl Sources {
     fn of<R: Runtime>(app: &AppHandle<R>) -> Result<Self, String> {
         let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-        let preferences = stored_preferences(&data_dir.join(PREFERENCES_FILE));
+        let preferences = stored_preferences(&AppData::Preferences.path(&data_dir));
         Ok(Self {
             dir: automations_dir(&preferences, std::env::var_os("HOME").map(PathBuf::from))?,
             workspaces: stored_workspaces(&preferences),

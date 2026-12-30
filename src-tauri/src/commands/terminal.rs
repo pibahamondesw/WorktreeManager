@@ -10,6 +10,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
+use wtm_base::app_data::AppData;
 use wtm_base::pty::{spawn_script, EventSink, TermEvent, TermStatus, TerminalSession};
 
 use super::agent_alerts;
@@ -87,7 +88,7 @@ fn sink_of(channel: Channel<TermEvent>) -> EventSink {
 fn session_store<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()
-        .map(|d| d.join("agent-sessions"))
+        .map(|dir| AppData::AgentSessions.path(&dir))
         .map_err(|e| format!("app data dir: {e}"))
 }
 
@@ -359,7 +360,7 @@ pub async fn run_task_script<R: Runtime>(
 /// Repository scripts of a task run in parallel, so they get the app's `doppler` shim.
 /// Without it they still run, only unserialized.
 fn script_shims<R: Runtime>(app: &AppHandle<R>) -> Option<(String, String)> {
-    let dir = app.path().app_data_dir().ok()?.join("shims");
+    let dir = AppData::Shims.path(&app.path().app_data_dir().ok()?);
     doppler::install_shim(&dir)
         .inspect_err(|error| log::warn!("Could not install the doppler shim: {error}"))
         .ok()?;

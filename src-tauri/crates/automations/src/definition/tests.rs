@@ -2376,7 +2376,7 @@ mod commands {
         let automations = data_dir.join("automations");
         write_automation(&automations, "demo", &routine(""), BODY);
         fs::write(
-            data_dir.join(PREFERENCES_FILE),
+            AppData::Preferences.path(&data_dir),
             json!({ "automationsDir": automations, "workspaces": workspaces() }).to_string(),
         )
         .unwrap();

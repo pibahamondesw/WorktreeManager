@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+use wtm_base::app_data::AppData;
 use wtm_base::state_file::StateFile;
 
 use super::model::{AskedQuestion, ChatItem, ItemKind};
@@ -23,6 +24,9 @@ struct KeptQuestion {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     text: String,
     questions: Vec<AskedQuestion>,
+    /// The task it was asked in, which takes it along when deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task: Option<String>,
 }
 
 impl KeptQuestion {
@@ -40,6 +44,7 @@ impl KeptQuestion {
 #[derive(Clone)]
 pub struct QuestionLog {
     file: StateFile<Kept>,
+    task: Option<String>,
 }
 
 type Kept = HashMap<String, Vec<KeptQuestion>>;
@@ -49,8 +54,27 @@ static STORE_LOCK: Mutex<()> = Mutex::new(());
 impl QuestionLog {
     pub fn new(dir: &Path) -> Self {
         Self {
-            file: StateFile::new(dir.join("chat-questions.json"), &STORE_LOCK),
+            file: StateFile::new(AppData::ChatQuestions.path(dir), &STORE_LOCK),
+            task: None,
         }
+    }
+
+    /// The same log, marking what it keeps or shows as the task's.
+    pub fn for_task(self, task_id: &str) -> Self {
+        Self {
+            task: Some(task_id.to_string()).filter(|id| !id.is_empty()),
+            ..self
+        }
+    }
+
+    pub fn forget_task(&self, task_id: &str) -> Result<(), String> {
+        self.file.update(|map| {
+            map.retain(|_, entries| {
+                entries.retain(|entry| entry.task.as_deref() != Some(task_id));
+                !entries.is_empty()
+            });
+            Ok(())
+        })
     }
 
     pub fn keep(&self, conversation: &str, after: Vec<String>, item: &ChatItem) {
@@ -60,6 +84,7 @@ impl QuestionLog {
             status: item.status.clone(),
             text: item.text.clone(),
             questions: item.questions.clone(),
+            task: self.task.clone(),
         };
         self.update(|map| {
             let entries = map.entry(conversation.to_string()).or_default();
@@ -97,6 +122,11 @@ impl QuestionLog {
                 map.entry(conversation.to_string())
                     .or_default()
                     .extend(adopted);
+            }
+            if self.task.is_some() {
+                for entry in map.get_mut(conversation).into_iter().flatten() {
+                    entry.task.clone_from(&self.task);
+                }
             }
         });
     }
@@ -223,6 +253,29 @@ mod tests {
         let mut reopened = history(&["a", "b"]);
         log.restore("th2", None, &mut reopened);
         assert_eq!(ids(&reopened), ["a", "q1", "b"]);
+    }
+
+    #[test]
+    fn a_deleted_task_takes_the_questions_it_asked_or_showed() {
+        let log = log("forget");
+        let (first, second) = (log.clone().for_task("t1"), log.clone().for_task("t2"));
+        let answered = |id| question(id, "completed", Some("Red"));
+        first.keep("asked", after(&["a"]), &answered("q1"));
+        log.keep("reopened", after(&["a"]), &answered("q2"));
+        log.keep("never-reopened", after(&["a"]), &answered("q3"));
+        second.keep("other", after(&["a"]), &answered("q4"));
+        first.restore("reopened", None, &mut history(&["a"]));
+        first.restore("fork", Some("asked"), &mut history(&["a"]));
+
+        log.forget_task("t1").unwrap();
+        log.forget_task("missing").unwrap();
+        let shown = |conversation: &str| {
+            let mut items = history(&["a"]);
+            log.restore(conversation, None, &mut items);
+            items.len() - 1
+        };
+        let conversations = ["asked", "reopened", "fork", "never-reopened", "other"];
+        assert_eq!(conversations.map(shown), [0, 0, 0, 1, 1]);
     }
 
     #[test]
