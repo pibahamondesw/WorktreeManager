@@ -6,8 +6,8 @@ use crate::definition::{Capacity, Step, StepKind, TaskCreateEffect, Transition};
 use crate::store::events::{reduce, LoggedEvent, StepEffect, StepStatus};
 use wtm_base::agent_session::BlockKind;
 use wtm_base::git::git_command;
-use wtm_base::github::{GithubError, GithubFailure};
 use wtm_base::process::tail;
+use wtm_base::service::{Service, ServiceError, ServiceFailure};
 
 mod task_create;
 
@@ -37,13 +37,13 @@ struct FakeForge {
     head: String,
     remote_head: Option<String>,
     /// What reading `origin` fails with, once it has answered `remote_answers` times.
-    remote_error: Option<GithubError>,
+    remote_error: Option<ServiceError>,
     remote_answers: usize,
-    push_error: Option<GithubError>,
+    push_error: Option<ServiceError>,
     /// What every call about a PR fails with.
-    pr_error: Option<GithubError>,
+    pr_error: Option<ServiceError>,
     /// What GitHub's check fails with.
-    out: Option<GithubError>,
+    out: Option<ServiceError>,
     fast_forward_error: Option<String>,
     pr: Mutex<Option<PullRequest>>,
     commented: Vec<String>,
@@ -86,7 +86,7 @@ fn pull_request(draft: bool) -> PullRequest {
 }
 
 impl Forge for FakeForge {
-    fn check(&self) -> Result<(), GithubError> {
+    fn check(&self) -> Result<(), ServiceError> {
         self.call("check".into());
         self.out.clone().map_or(Ok(()), Err)
     }
@@ -95,7 +95,7 @@ impl Forge for FakeForge {
         Ok(self.head.clone())
     }
 
-    fn remote_head(&self, _: &Path, branch: &str) -> Result<Option<String>, GithubError> {
+    fn remote_head(&self, _: &Path, branch: &str) -> Result<Option<String>, ServiceError> {
         let call = format!("remote_head {branch}");
         self.call(call.clone());
         let asked = self.calls().iter().filter(|made| **made == call).count();
@@ -112,7 +112,7 @@ impl Forge for FakeForge {
         lease: Option<&str>,
         env: &[(String, String)],
         timeout: Duration,
-    ) -> Result<(), GithubError> {
+    ) -> Result<(), ServiceError> {
         let env: String = env
             .iter()
             .map(|(key, value)| format!(" {key}={value}"))
@@ -144,7 +144,7 @@ impl Forge for FakeForge {
         &self,
         _: &Path,
         branch: &str,
-    ) -> Result<Option<PullRequest>, GithubError> {
+    ) -> Result<Option<PullRequest>, ServiceError> {
         self.call(format!("open {branch}"));
         if let Some(error) = &self.pr_error {
             return Err(error.clone());
@@ -156,7 +156,7 @@ impl Forge for FakeForge {
         &self,
         _: &Path,
         new: &NewPullRequest,
-    ) -> Result<PullRequest, GithubError> {
+    ) -> Result<PullRequest, ServiceError> {
         self.call(format!("create {new:?}"));
         Ok(pull_request(new.draft))
     }
@@ -167,24 +167,24 @@ impl Forge for FakeForge {
         number: u64,
         title: Option<&str>,
         body: Option<&str>,
-    ) -> Result<(), GithubError> {
+    ) -> Result<(), ServiceError> {
         self.call(format!("edit {number} {title:?} {body:?}"));
         Ok(())
     }
 
-    fn set_draft(&self, _: &Path, number: u64, draft: bool) -> Result<(), GithubError> {
+    fn set_draft(&self, _: &Path, number: u64, draft: bool) -> Result<(), ServiceError> {
         self.call(format!("draft {number} {draft}"));
         Ok(())
     }
 
-    fn has_comment(&self, _: &Path, _: u64, marker: &str) -> Result<bool, GithubError> {
+    fn has_comment(&self, _: &Path, _: u64, marker: &str) -> Result<bool, ServiceError> {
         Ok(self
             .commented
             .iter()
             .any(|comment| comment.contains(marker)))
     }
 
-    fn comment(&self, _: &Path, number: u64, body: &str) -> Result<(), GithubError> {
+    fn comment(&self, _: &Path, number: u64, body: &str) -> Result<(), ServiceError> {
         self.call(format!("comment {number} {body}"));
         Ok(())
     }
@@ -1796,7 +1796,7 @@ fn cli_forge_reports_a_gh_that_cannot_start_as_not_installed() {
     let dir = TempDir::new("missing-gh");
     let forge = CliForge::with("/nonexistent/wtm-gh", Vec::new());
     let error = forge.set_draft(&dir.0, 7, true).unwrap_err();
-    assert_eq!(error.failure, GithubFailure::NotInstalled);
+    assert_eq!(error.failure, ServiceFailure::NotInstalled);
     assert!(error.to_string().starts_with("gh pr ready: "), "{error}");
 }
 
@@ -1810,7 +1810,7 @@ fn cli_forge_stops_a_push_whose_hooks_outlast_the_timeout() {
         .push(&clone.0, "wtm/x", None, &[], Duration::from_millis(1500))
         .unwrap_err();
 
-    assert_eq!(error.failure, GithubFailure::Transient);
+    assert_eq!(error.failure, ServiceFailure::Transient);
     let message = error.to_string();
     assert!(message.starts_with("git push timed out"), "{message}");
 }
@@ -1825,7 +1825,7 @@ fn cli_forge_stops_a_gh_that_never_answers() {
 
     let error = forge.comment(&dir.0, 7, "hi").unwrap_err();
 
-    assert_eq!(error.failure, GithubFailure::Transient);
+    assert_eq!(error.failure, ServiceFailure::Transient);
     assert_eq!(error.to_string(), "gh pr comment: GitHub command timed out");
 }
 
@@ -1843,7 +1843,7 @@ fn cli_forge_stops_an_origin_that_never_answers() {
     let unread = forge.remote_head(&clone.0, "wtm/x").unwrap_err();
     let unfetched = forge.fast_forward(&clone.0, "wtm/x").unwrap_err();
 
-    assert_eq!(unread.failure, GithubFailure::Transient);
+    assert_eq!(unread.failure, ServiceFailure::Transient);
     assert_eq!(unread.to_string(), "git ls-remote: timed out");
     assert_eq!(unfetched, "git fetch: timed out");
 }
@@ -1853,7 +1853,7 @@ fn cli_forge_reports_a_missing_worktree_as_its_own_failure() {
     let forge = CliForge::with("gh", isolated_git());
     let missing = Path::new("/nonexistent/wtm-worktree");
     let error = forge.remote_head(missing, "wtm/x").unwrap_err();
-    assert_eq!(error.failure, GithubFailure::Other);
+    assert_eq!(error.failure, ServiceFailure::Other);
     let error = forge.fast_forward(missing, "wtm/x").unwrap_err();
     assert!(error.starts_with("git fetch: "), "{error}");
 }
@@ -1873,8 +1873,8 @@ fn cli_forge_reports_git_failures() {
         .starts_with("git ls-remote"));
 }
 
-fn github_error(failure: GithubFailure) -> GithubError {
-    let mut error = GithubError::transient(format!("{failure:?}"));
+fn github_error(failure: ServiceFailure) -> ServiceError {
+    let mut error = ServiceError::unreachable(Service::Github, format!("{failure:?}"));
     error.failure = failure;
     error
 }
@@ -1897,11 +1897,11 @@ fn publish_refused(
 #[test]
 fn an_effect_github_refuses_while_out_of_service_holds_the_step_back() {
     for (failure, kind) in [
-        (GithubFailure::Unauthenticated, BlockKind::SignedOut),
-        (GithubFailure::Transient, BlockKind::Unreachable),
+        (ServiceFailure::Unauthenticated, BlockKind::SignedOut),
+        (ServiceFailure::Transient, BlockKind::Unreachable),
     ] {
         let forge = FakeForge {
-            pr_error: Some(github_error(GithubFailure::Transient)),
+            pr_error: Some(github_error(ServiceFailure::Transient)),
             out: Some(github_error(failure)),
             ..FakeForge::at("abc")
         };
@@ -1994,8 +1994,8 @@ fn an_effect_an_older_version_recorded_again_counts_as_done_once() {
 #[test]
 fn a_push_that_does_not_reach_github_holds_the_step_back() {
     let forge = FakeForge {
-        push_error: Some(github_error(GithubFailure::Transient)),
-        out: Some(github_error(GithubFailure::Unauthenticated)),
+        push_error: Some(github_error(ServiceFailure::Transient)),
+        out: Some(github_error(ServiceFailure::Unauthenticated)),
         ..FakeForge::at("abc")
     };
     let (published, recorded, _) = publish_refused(forge, vec![push()]);
@@ -2006,7 +2006,7 @@ fn a_push_that_does_not_reach_github_holds_the_step_back() {
 #[test]
 fn a_rate_limit_holds_the_step_back_without_asking_github() {
     let forge = FakeForge {
-        pr_error: Some(github_error(GithubFailure::RateLimited)),
+        pr_error: Some(github_error(ServiceFailure::RateLimited)),
         ..FakeForge::at("abc")
     };
     let (published, _, calls) = publish_refused(forge, vec![Effect::PrCreate(pr_effect(None))]);
@@ -2016,7 +2016,7 @@ fn a_rate_limit_holds_the_step_back_without_asking_github() {
 
 #[test]
 fn a_failure_while_github_answers_is_the_effects_own() {
-    for failure in [GithubFailure::Transient, GithubFailure::Unauthenticated] {
+    for failure in [ServiceFailure::Transient, ServiceFailure::Unauthenticated] {
         let forge = FakeForge {
             pr_error: Some(github_error(failure)),
             ..FakeForge::at("abc")
@@ -2030,10 +2030,10 @@ fn a_failure_while_github_answers_is_the_effects_own() {
 
 #[test]
 fn a_rejected_push_or_a_missing_permission_fails_without_asking_github() {
-    for failure in [GithubFailure::Other, GithubFailure::NoAccess] {
+    for failure in [ServiceFailure::Other, ServiceFailure::NoAccess] {
         let forge = FakeForge {
             push_error: Some(github_error(failure)),
-            out: Some(github_error(GithubFailure::Transient)),
+            out: Some(github_error(ServiceFailure::Transient)),
             ..FakeForge::at("abc")
         };
         let (published, recorded, calls) = publish_refused(forge, vec![push()]);
@@ -2053,18 +2053,18 @@ fn cli_forge_tells_a_refused_push_from_one_that_did_not_arrive() {
         pushed.unwrap_err().failure
     };
     hook(&clone.0, "#!/bin/sh\necho connection refused >&2\nexit 1\n");
-    assert_eq!(push(), GithubFailure::Other);
+    assert_eq!(push(), ServiceFailure::Other);
     let failing = "echo '! [remote rejected] x -> x (Internal Server Error)' >&2";
     hook(&clone.0, &format!("#!/bin/sh\n{failing}\nexit 1\n"));
-    assert_eq!(push(), GithubFailure::Transient);
+    assert_eq!(push(), ServiceFailure::Transient);
 
     git(
         &clone.0,
         &["remote", "set-url", "origin", "/nonexistent/wtm-remote"],
     );
-    assert_eq!(push(), GithubFailure::Transient);
+    assert_eq!(push(), ServiceFailure::Transient);
     let unread = forge.remote_head(&clone.0, "wtm/x").unwrap_err();
-    assert_eq!(unread.failure, GithubFailure::Transient);
+    assert_eq!(unread.failure, ServiceFailure::Transient);
 }
 
 #[test]
@@ -2077,7 +2077,7 @@ fn cli_forge_checks_github_with_a_query_of_the_owner() {
     );
 
     let error = FakeGh::new(true).forge.check().unwrap_err();
-    assert_eq!(error.failure, GithubFailure::Unauthenticated);
+    assert_eq!(error.failure, ServiceFailure::Unauthenticated);
 }
 
 struct FakeGh {
@@ -2184,7 +2184,7 @@ fn cli_forge_reports_gh_failures_and_unreadable_answers() {
         .forge
         .open_pull_request(&failing.dir.0, "wtm/x")
         .unwrap_err();
-    assert_eq!(error.failure, GithubFailure::Unauthenticated);
+    assert_eq!(error.failure, ServiceFailure::Unauthenticated);
     assert_eq!(
         error.to_string(),
         "gh pr list: GitHub CLI is not signed in. Run gh auth login --hostname github.com: not logged in"

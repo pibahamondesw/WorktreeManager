@@ -38,7 +38,7 @@ use super::instants::parse_rfc3339;
 use super::publish::pushed_commits;
 use super::store::events::{EffectStatus, RunEvent};
 use super::wait::{Watch, WatchVerdict, Watchers};
-use wtm_base::github::{GithubError, GithubFailure};
+use wtm_base::service::{ServiceError, ServiceFailure};
 
 pub const PR_CHECKS: &str = "pr_checks";
 pub const PR_INTEGRATED: &str = "pr_integrated";
@@ -354,10 +354,10 @@ impl From<String> for FetchError {
     }
 }
 
-impl From<GithubError> for FetchError {
-    fn from(error: GithubError) -> Self {
+impl From<ServiceError> for FetchError {
+    fn from(error: ServiceError) -> Self {
         match error.failure {
-            GithubFailure::NoAccess => Self::Absent(error.into()),
+            ServiceFailure::NoAccess => Self::Absent(error.into()),
             _ => Self::Unanswered(error.into()),
         }
     }
@@ -365,8 +365,8 @@ impl From<GithubError> for FetchError {
 
 /// Why a branch's PR could not be looked for. A remote outside GitHub or a worktree gone from disk
 /// never gets better, so it counts as an answer and lets the wait expire.
-fn unlisted(error: GithubError, worktree: &Path) -> FetchError {
-    if error.failure == GithubFailure::Other || !worktree.is_dir() {
+fn unlisted(error: ServiceError, worktree: &Path) -> FetchError {
+    if error.failure == ServiceFailure::Other || !worktree.is_dir() {
         return FetchError::Absent(error.into());
     }
     error.into()

@@ -23,16 +23,16 @@ impl Grouped {
 }
 
 impl WatchForge for Grouped {
-    fn graphql(&self, query: &str, variables: Value) -> Result<Value, GithubError> {
+    fn graphql(&self, query: &str, variables: Value) -> Result<Value, ServiceError> {
         self.queries.lock().unwrap().push(query.to_string());
         Ok((self.answer)(query, &variables))
     }
 
-    fn branch_pull_request(&self, _: &Path, branch: &str) -> Result<Option<String>, GithubError> {
+    fn branch_pull_request(&self, _: &Path, branch: &str) -> Result<Option<String>, ServiceError> {
         Err(format!("gh: no repository for {branch}").into())
     }
 
-    fn comment(&self, _: &str, _: &str) -> Result<(), GithubError> {
+    fn comment(&self, _: &str, _: &str) -> Result<(), ServiceError> {
         unreachable!("no review is requested")
     }
 

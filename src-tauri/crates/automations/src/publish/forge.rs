@@ -9,10 +9,11 @@ use serde_json::Value;
 
 use super::{Forge, NewPullRequest, PullRequest};
 use wtm_base::git::git_command;
-use wtm_base::github::{run_gh_launch, run_process, GithubError};
+use wtm_base::github::{run_gh_launch, run_process};
 use wtm_base::login_shell::LoginShell;
 use wtm_base::process::{output_within, tail};
 use wtm_base::pty::run_headless;
+use wtm_base::service::{Service, ServiceError};
 
 const HEADLESS_SESSION: &str = "automation-publish";
 /// What git says when `origin` rejects a push or a hook stops it, rather than GitHub being out.
@@ -66,7 +67,7 @@ impl CliForge {
             .envs(self.env.iter().cloned())
     }
 
-    fn gh(&self, worktree: &Path, args: &[&str]) -> Result<String, GithubError> {
+    fn gh(&self, worktree: &Path, args: &[&str]) -> Result<String, ServiceError> {
         run_gh_launch(&self.login(&self.gh, args, worktree), |command| {
             run_process(command, &[], self.call_timeout, false)
                 .map_err(|error| error.during(&format!("gh {} {}", args[0], args[1])))
@@ -97,7 +98,7 @@ impl Forge for CliForge {
         self.git(worktree, &["rev-parse", "HEAD"])
     }
 
-    fn check(&self) -> Result<(), GithubError> {
+    fn check(&self) -> Result<(), ServiceError> {
         let args = [
             "api",
             "graphql",
@@ -113,21 +114,21 @@ impl Forge for CliForge {
         .map(drop)
     }
 
-    fn remote_head(&self, worktree: &Path, branch: &str) -> Result<Option<String>, GithubError> {
+    fn remote_head(&self, worktree: &Path, branch: &str) -> Result<Option<String>, ServiceError> {
         let reference = format!("refs/heads/{branch}");
         let launch = self.login("git", &["ls-remote", "origin", &reference], worktree);
         let output =
             output_within(&mut launch.command(), &[], self.call_timeout).map_err(|error| {
                 let message = format!("git ls-remote: {error}");
                 match error.kind() {
-                    io::ErrorKind::TimedOut => GithubError::transient(message),
+                    io::ErrorKind::TimedOut => ServiceError::unreachable(Service::Github, message),
                     _ => message.into(),
                 }
             })?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let message = format!("git ls-remote: {}", stderr.trim());
-            return Err(GithubError::transient(message));
+            return Err(ServiceError::unreachable(Service::Github, message));
         }
         let listed = String::from_utf8_lossy(&output.stdout);
         Ok(listed.split_whitespace().next().map(String::from))
@@ -140,7 +141,7 @@ impl Forge for CliForge {
         lease: Option<&str>,
         env: &[(String, String)],
         timeout: Duration,
-    ) -> Result<(), GithubError> {
+    ) -> Result<(), ServiceError> {
         let refspec = format!("HEAD:refs/heads/{branch}");
         let lease = lease.map(|commit| format!("--force-with-lease=refs/heads/{branch}:{commit}"));
         let mut args = vec!["push", "--set-upstream"];
@@ -152,10 +153,10 @@ impl Forge for CliForge {
             .terminal();
         let exit = run_headless(&spec, HEADLESS_SESSION, Some(timeout))?;
         match (exit.timed_out, exit.code) {
-            (true, _) => Err(GithubError::transient(format!(
-                "git push timed out: {}",
-                tail(&exit.output)
-            ))),
+            (true, _) => Err(ServiceError::unreachable(
+                Service::Github,
+                format!("git push timed out: {}", tail(&exit.output)),
+            )),
             (false, Some(0)) => Ok(()),
             _ => {
                 let message = format!("git push failed: {}", tail(exit.output.trim()));
@@ -164,7 +165,7 @@ impl Forge for CliForge {
                 Err(if refused {
                     message.into()
                 } else {
-                    GithubError::transient(message)
+                    ServiceError::unreachable(Service::Github, message)
                 })
             }
         }
@@ -199,7 +200,7 @@ impl Forge for CliForge {
         &self,
         worktree: &Path,
         branch: &str,
-    ) -> Result<Option<PullRequest>, GithubError> {
+    ) -> Result<Option<PullRequest>, ServiceError> {
         let args = [
             "pr", "list", "--head", branch, "--state", "open", "--limit", "1", "--json", PR_FIELDS,
         ];
@@ -213,7 +214,7 @@ impl Forge for CliForge {
         &self,
         worktree: &Path,
         new: &NewPullRequest,
-    ) -> Result<PullRequest, GithubError> {
+    ) -> Result<PullRequest, ServiceError> {
         let mut args = vec![
             "pr",
             "create",
@@ -240,7 +241,7 @@ impl Forge for CliForge {
         number: u64,
         title: Option<&str>,
         body: Option<&str>,
-    ) -> Result<(), GithubError> {
+    ) -> Result<(), ServiceError> {
         let number = number.to_string();
         let mut args = vec!["pr", "edit", number.as_str()];
         if let Some(title) = title {
@@ -252,7 +253,7 @@ impl Forge for CliForge {
         self.gh(worktree, &args).map(|_| ())
     }
 
-    fn set_draft(&self, worktree: &Path, number: u64, draft: bool) -> Result<(), GithubError> {
+    fn set_draft(&self, worktree: &Path, number: u64, draft: bool) -> Result<(), ServiceError> {
         let number = number.to_string();
         let mut args = vec!["pr", "ready", number.as_str()];
         if draft {
@@ -261,7 +262,12 @@ impl Forge for CliForge {
         self.gh(worktree, &args).map(|_| ())
     }
 
-    fn has_comment(&self, worktree: &Path, number: u64, marker: &str) -> Result<bool, GithubError> {
+    fn has_comment(
+        &self,
+        worktree: &Path,
+        number: u64,
+        marker: &str,
+    ) -> Result<bool, ServiceError> {
         let number = number.to_string();
         let args = ["pr", "view", number.as_str(), "--json", "comments"];
         let viewed: Value = serde_json::from_str(&self.gh(worktree, &args)?)
@@ -272,7 +278,7 @@ impl Forge for CliForge {
             .any(|body| body.contains(marker)))
     }
 
-    fn comment(&self, worktree: &Path, number: u64, body: &str) -> Result<(), GithubError> {
+    fn comment(&self, worktree: &Path, number: u64, body: &str) -> Result<(), ServiceError> {
         let number = number.to_string();
         let args = ["pr", "comment", number.as_str(), "--body", body];
         self.gh(worktree, &args).map(|_| ())

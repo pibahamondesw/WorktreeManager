@@ -13,7 +13,7 @@ use super::super::routine::{resolved_task, task_of, ResolvedTask, TaskFailure};
 use super::{
     operation, text, warnings, EffectStatus, Outcome, PublishScope, Publisher, Unpublished,
 };
-use wtm_base::github::GithubError;
+use wtm_base::service::{Service, ServiceError};
 use wtm_base::validation::is_valid_branch_name;
 
 /// What a Test run shows for the branch of an issue it does not look up.
@@ -248,7 +248,7 @@ impl Publisher {
         &self,
         scope: &PublishScope,
         wanted: &Wanted,
-    ) -> Result<(ResolvedTask, Vec<String>), GithubError> {
+    ) -> Result<(ResolvedTask, Vec<String>), ServiceError> {
         let branch = &wanted.branch;
         let mut bases = Map::new();
         for repo in &wanted.repos {
@@ -281,7 +281,7 @@ impl Publisher {
             if wanted.from_remote.is_empty() {
                 cause.into()
             } else {
-                GithubError::transient(cause)
+                ServiceError::unreachable(Service::Github, cause)
             }
         })?;
         Ok((task, warnings(&response)))

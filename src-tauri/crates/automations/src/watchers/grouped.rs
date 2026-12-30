@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 
 use super::PullRequestRef;
-use wtm_base::github::{repo_alias, GithubError};
+use wtm_base::github::repo_alias;
+use wtm_base::service::ServiceError;
 
 fn pr_alias(number: u64) -> String {
     format!("pr{number}")
@@ -72,7 +73,7 @@ impl GroupedQuery {
         &self,
         answer: &Value,
         pr: &PullRequestRef,
-    ) -> Result<Option<Value>, GithubError> {
+    ) -> Result<Option<Value>, ServiceError> {
         let key = (pr.owner.clone(), pr.name.clone());
         let index = self.repositories.keys().take_while(|k| **k != key).count();
         let (repo, alias) = (repo_alias(index), pr_alias(pr.number));
@@ -94,7 +95,7 @@ impl GroupedQuery {
             .or_else(|| graphql_errors(answer).find(|error| error.get("path").is_none()))
             .and_then(|error| error["message"].as_str())
             .unwrap_or("GitHub did not answer");
-        Err(GithubError::from_exit(None, message).during(&format!("PR {pr}")))
+        Err(ServiceError::from_gh_exit(None, message).during(&format!("PR {pr}")))
     }
 }
 

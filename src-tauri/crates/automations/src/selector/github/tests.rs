@@ -5,7 +5,7 @@ use serde_json::{json, Map};
 use super::*;
 
 /// What GitHub answers to each query, given the query and how many came before it.
-type Answer = dyn Fn(&str, usize) -> Result<Value, GithubError> + Send + Sync;
+type Answer = dyn Fn(&str, usize) -> Result<Value, ServiceError> + Send + Sync;
 
 struct Github {
     queries: Arc<Mutex<Vec<(String, Value)>>>,
@@ -14,7 +14,7 @@ struct Github {
 
 impl Github {
     fn answering(
-        answer: impl Fn(&str, usize) -> Result<Value, GithubError> + Send + Sync + 'static,
+        answer: impl Fn(&str, usize) -> Result<Value, ServiceError> + Send + Sync + 'static,
     ) -> Self {
         let queries: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
         let recorded = queries.clone();
@@ -37,7 +37,7 @@ impl Github {
         queries.iter().map(|(query, _)| query.clone()).collect()
     }
 
-    fn open(&self, urls: &[&str]) -> Result<Vec<OpenPullRequest>, GithubError> {
+    fn open(&self, urls: &[&str]) -> Result<Vec<OpenPullRequest>, ServiceError> {
         let urls: Vec<String> = urls.iter().map(|url| url.to_string()).collect();
         self.pull_requests.open(&urls)
     }
@@ -72,8 +72,8 @@ fn open_pr(url: String, files: &[&str]) -> OpenPullRequest {
     }
 }
 
-fn transient() -> GithubError {
-    GithubError::from_exit(Some(1), "gh: HTTP 503")
+fn transient() -> ServiceError {
+    ServiceError::from_gh_exit(Some(1), "gh: HTTP 503")
 }
 
 #[test]
@@ -227,7 +227,7 @@ fn a_repository_github_does_not_find_fails_the_answer() {
         }))
     });
     let error = github.open(&[&url("api", 1), &url("web", 1)]).unwrap_err();
-    assert_eq!(error.failure, GithubFailure::NoAccess);
+    assert_eq!(error.failure, ServiceFailure::NoAccess);
     assert_eq!(
         error.to_string(),
         "PR acme/api#1: GitHub could not find it or your account has no access to it: Could not resolve to a Repository with the name 'acme/api'."
@@ -244,7 +244,7 @@ fn a_pr_github_left_unanswered_fails_the_answer_without_explaining_another() {
         }))
     });
     let error = github.open(&[&url("api", 1), &url("api", 2)]).unwrap_err();
-    assert_eq!(error.failure, GithubFailure::Other);
+    assert_eq!(error.failure, ServiceFailure::Other);
     assert_eq!(
         error.to_string(),
         "PR acme/api#1: GitHub command failed: GitHub did not answer"
@@ -255,7 +255,7 @@ fn a_pr_github_left_unanswered_fails_the_answer_without_explaining_another() {
 fn an_answer_without_data_or_errors_fails() {
     let github = Github::answering(|_, _| Ok(json!({})));
     let error = github.open(&[&url("api", 1)]).unwrap_err();
-    assert_eq!(error.failure, GithubFailure::Other);
+    assert_eq!(error.failure, ServiceFailure::Other);
     assert_eq!(
         error.to_string(),
         "PR acme/api#1: GitHub command failed: GitHub did not answer"
@@ -282,7 +282,7 @@ fn an_error_of_the_whole_query_explains_an_unanswered_pr() {
         Ok(json!({ "errors": [{ "message": "Something went wrong while executing your query." }] }))
     });
     let error = github.open(&[&url("api", 1)]).unwrap_err();
-    assert_eq!(error.failure, GithubFailure::Transient);
+    assert_eq!(error.failure, ServiceFailure::Transient);
     assert_eq!(github.queries().len(), 3);
 }
 
@@ -290,15 +290,15 @@ fn an_error_of_the_whole_query_explains_an_unanswered_pr() {
 fn a_transient_failure_that_persists_is_reported_as_transient() {
     let github = Github::answering(|_, _| Err(transient()));
     let error = github.open(&[&url("api", 1)]).unwrap_err();
-    assert_eq!(error.failure, GithubFailure::Transient);
+    assert_eq!(error.failure, ServiceFailure::Transient);
     assert_eq!(github.queries().len(), 3);
 }
 
 #[test]
 fn a_permanent_failure_is_not_asked_again() {
-    let github = Github::answering(|_, _| Err(GithubError::from_exit(Some(4), "")));
+    let github = Github::answering(|_, _| Err(ServiceError::from_gh_exit(Some(4), "")));
     let error = github.open(&[&url("api", 1)]).unwrap_err();
-    assert_eq!(error.failure, GithubFailure::Unauthenticated);
+    assert_eq!(error.failure, ServiceFailure::Unauthenticated);
     assert_eq!(github.queries().len(), 1);
 }
 

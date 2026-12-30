@@ -12,7 +12,8 @@ use super::*;
 use crate::agent_catalog::{fixtures::missing_agents, AgentCatalog};
 use crate::definition::AutomationEntry;
 use crate::store::AutomationState;
-use wtm_base::github::{repo_alias, GithubError};
+use wtm_base::github::repo_alias;
+use wtm_base::service::ServiceError;
 
 const T0: &str = "2026-11-10T12:00:00.000Z";
 
@@ -170,7 +171,7 @@ impl FakeGithub {
         std::mem::take(&mut self.asked_runs.lock().unwrap())
     }
 
-    fn snapshots(&self, variables: &Value) -> Result<Value, GithubError> {
+    fn snapshots(&self, variables: &Value) -> Result<Value, ServiceError> {
         let slugs: Vec<String> = (0..variables.as_object().unwrap().len() / 2)
             .map(|index| {
                 let part = |name: &str| variables[format!("{name}{index}")].as_str().unwrap();
@@ -244,7 +245,7 @@ impl GithubActivity for FakeGithub {
         }
     }
 
-    fn graphql(&self, query: &str, variables: Value) -> Result<Value, GithubError> {
+    fn graphql(&self, query: &str, variables: Value) -> Result<Value, ServiceError> {
         assert!(query.contains("rateLimit"));
         if query.contains("AutomationTriggerSnapshots") {
             return self.snapshots(&variables);
@@ -279,7 +280,7 @@ impl GithubActivity for FakeGithub {
         Ok(answer)
     }
 
-    fn rest(&self, path: &str) -> Result<Value, GithubError> {
+    fn rest(&self, path: &str) -> Result<Value, ServiceError> {
         let slug = path
             .strip_prefix("repos/")
             .and_then(|rest| rest.split_once("/actions/runs?status=failure&"))

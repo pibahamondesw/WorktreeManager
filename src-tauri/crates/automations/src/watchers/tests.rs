@@ -8,7 +8,7 @@ use crate::definition::TargetRepo;
 use crate::routine::ResolvedTask;
 use crate::store::events::LoggedEvent;
 use wtm_base::git::git_command;
-use wtm_base::github::GithubError;
+use wtm_base::service::ServiceError;
 
 mod batched;
 mod command;
@@ -55,7 +55,7 @@ impl FakeForge {
 }
 
 impl WatchForge for FakeForge {
-    fn graphql(&self, query: &str, variables: Value) -> Result<Value, GithubError> {
+    fn graphql(&self, query: &str, variables: Value) -> Result<Value, ServiceError> {
         assert!(query.contains("rateLimit"));
         self.queries.lock().unwrap().push(variables);
         if let Some(failure) = self.failure.lock().unwrap().clone() {
@@ -70,12 +70,12 @@ impl WatchForge for FakeForge {
         &self,
         worktree: &Path,
         branch: &str,
-    ) -> Result<Option<String>, GithubError> {
+    ) -> Result<Option<String>, ServiceError> {
         assert_eq!((worktree, branch), (Path::new("/w/app"), "wtm/unit"));
         Ok(self.branch_pr.clone())
     }
 
-    fn comment(&self, url: &str, body: &str) -> Result<(), GithubError> {
+    fn comment(&self, url: &str, body: &str) -> Result<(), ServiceError> {
         if let Some(failure) = self.comment_failure.lock().unwrap().clone() {
             return Err(failure.into());
         }
@@ -1024,13 +1024,13 @@ fn a_fetch_under_way_is_not_started_again_and_old_polls_are_forgotten() {
 fn a_nearly_spent_rate_limit_pauses_github_until_it_resets() {
     struct Limited(Mutex<Vec<Value>>);
     impl WatchForge for Limited {
-        fn graphql(&self, _: &str, _: Value) -> Result<Value, GithubError> {
+        fn graphql(&self, _: &str, _: Value) -> Result<Value, ServiceError> {
             Ok(self.0.lock().unwrap().remove(0))
         }
-        fn branch_pull_request(&self, _: &Path, _: &str) -> Result<Option<String>, GithubError> {
+        fn branch_pull_request(&self, _: &Path, _: &str) -> Result<Option<String>, ServiceError> {
             unreachable!()
         }
-        fn comment(&self, _: &str, _: &str) -> Result<(), GithubError> {
+        fn comment(&self, _: &str, _: &str) -> Result<(), ServiceError> {
             unreachable!()
         }
         fn integrated(&self, _: &Path, _: u64, _: &str, _: &str) -> Result<bool, String> {

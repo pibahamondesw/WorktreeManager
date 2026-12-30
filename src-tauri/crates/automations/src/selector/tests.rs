@@ -10,7 +10,7 @@ use super::script::ScriptSelector;
 use super::*;
 use crate::store::events::RunTrigger;
 use crate::store::{AutomationState, Claim};
-use wtm_base::github::GithubError;
+use wtm_base::service::{Service, ServiceError};
 
 mod claims;
 
@@ -76,12 +76,12 @@ impl Selector for FakeSelector {
 }
 
 struct FakePullRequests {
-    open: Result<Vec<OpenPullRequest>, GithubError>,
+    open: Result<Vec<OpenPullRequest>, ServiceError>,
     asked: Mutex<Vec<String>>,
 }
 
 impl FakePullRequests {
-    fn answering(open: Result<Vec<OpenPullRequest>, GithubError>) -> Self {
+    fn answering(open: Result<Vec<OpenPullRequest>, ServiceError>) -> Self {
         Self {
             open,
             asked: Mutex::default(),
@@ -90,7 +90,7 @@ impl FakePullRequests {
 }
 
 impl OpenPullRequests for FakePullRequests {
-    fn open(&self, urls: &[String]) -> Result<Vec<OpenPullRequest>, GithubError> {
+    fn open(&self, urls: &[String]) -> Result<Vec<OpenPullRequest>, ServiceError> {
         *self.asked.lock().unwrap() = urls.to_vec();
         self.open.clone()
     }
@@ -494,7 +494,7 @@ fn a_github_failure_that_may_pass_fails_the_run_without_counting_towards_the_pau
     for stderr in ["gh: HTTP 503", "gh: API rate limit exceeded (HTTP 403)"] {
         let run_id = claim(&store, false);
         let selector = FakeSelector::items(vec![candidate("a", "1")]);
-        let failing = FakePullRequests::answering(Err(GithubError::from_exit(Some(1), stderr)));
+        let failing = FakePullRequests::answering(Err(ServiceError::from_gh_exit(Some(1), stderr)));
 
         let selection = select(&pass(&store, &run_id, &policy), &selector, &failing).unwrap();
 

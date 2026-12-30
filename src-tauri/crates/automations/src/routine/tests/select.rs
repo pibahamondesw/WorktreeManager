@@ -8,7 +8,7 @@ use crate::actions::intervene::RetryDefinition;
 use crate::actions::{self, Refill};
 use crate::selector::{OpenPullRequest, OpenPullRequests};
 use wtm_base::agent_session::{AgentBlock, BlockKind};
-use wtm_base::github::GithubError;
+use wtm_base::service::{Service, ServiceError};
 use wtm_base::test_support::write_executable;
 
 const TASKLESS: &str = "target: { workspace: Acme, repos: [rails], task: none }\nagent: { id: claude }\ntrigger: { capacity: true }\nconcurrency: { max_runs: 100 }\n";
@@ -241,10 +241,10 @@ fn a_run_retried_from_its_select_step_takes_an_item_again() {
     assert_eq!(harness.worked_on(), ["a"]);
 }
 
-struct NoPullRequests(GithubError);
+struct NoPullRequests(ServiceError);
 
 impl OpenPullRequests for NoPullRequests {
-    fn open(&self, _: &[String]) -> Result<Vec<OpenPullRequest>, GithubError> {
+    fn open(&self, _: &[String]) -> Result<Vec<OpenPullRequest>, ServiceError> {
         Err(self.0.clone())
     }
 }
@@ -252,7 +252,7 @@ impl OpenPullRequests for NoPullRequests {
 #[test]
 fn a_github_failure_that_may_pass_does_not_count_as_a_failure() {
     let mut harness = Harness::queueing("", WORK, ITEMS_AB);
-    let unreachable = GithubError::transient("GitHub is unreachable".into());
+    let unreachable = ServiceError::unreachable(Service::Github, "GitHub is unreachable".into());
     harness.executor.pull_requests = Arc::new(NoPullRequests(unreachable));
 
     let run = harness.run();
