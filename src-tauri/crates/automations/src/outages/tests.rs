@@ -200,7 +200,7 @@ fn each_provider_of_an_agent_has_its_own_outage() {
 }
 
 fn refused_by_github(stderr: &str) -> AgentBlock {
-    github_block(&ServiceError::from_gh_exit(Some(1), stderr)).unwrap()
+    service_block(&ServiceError::from_gh_exit(Some(1), stderr)).unwrap()
 }
 
 #[test]
@@ -211,7 +211,7 @@ fn github_has_one_outage_which_says_why() {
         fixture.report_of(&github(), &block, "nightly", NOW)
     };
     let signed_out = report("HTTP 401");
-    assert!(signed_out.is_github());
+    assert_eq!(signed_out.external(), Some(Service::Github));
     let cause = signed_out.cause();
     assert!(cause.starts_with("github_signed_out: "), "{cause}");
     let limited = report("API rate limit exceeded");
@@ -224,6 +224,53 @@ fn github_has_one_outage_which_says_why() {
     assert_eq!(unreachable.skip_reason(), SkipReason::UsageLimit);
     assert_eq!(fixture.store.outages().unwrap(), [unreachable]);
     assert_eq!(fixture.store.outage(&claude()), None);
+}
+
+#[test]
+fn linear_is_out_for_one_workspace_at_a_time() {
+    let fixture = Fixture::new();
+    let error = ServiceError::unreachable(Service::Linear, "Linear answered 503".into());
+    let block = service_block(&error).unwrap();
+
+    let outage = fixture.report_of(&linear("w1"), &block, "nightly", NOW);
+
+    assert_eq!(outage.external(), Some(Service::Linear));
+    assert_eq!(outage.service(), ("linear", Some("w1")));
+    assert_eq!(outage.cause(), "linear_unreachable: Linear answered 503");
+    assert_eq!(fixture.store.outage(&linear("w1")), Some(outage));
+    assert_eq!(fixture.store.outage(&linear("w2")), None);
+    assert!(fixture.store.is_out(("linear", Some("w1"))));
+    assert!(!fixture.store.is_out(("linear", Some("w2"))));
+    assert!(!fixture.store.is_out(("github", None)));
+}
+
+#[test]
+fn an_effect_cut_short_just_before_a_check_puts_it_off() {
+    let fixture = Fixture::new();
+    let unreachable = refused_by_github("HTTP 503");
+    let first = fixture.report_of(&github(), &unreachable, "nightly", NOW);
+    let joined_early = fixture.report_of(&github(), &unreachable, "other", NOW + 1);
+    assert_eq!(joined_early.next_check_ms, first.next_check_ms);
+
+    let late = first.next_check_ms - 1;
+    let joined_late = fixture.report_of(&github(), &unreachable, "other", late);
+    assert_eq!(joined_late.next_check_ms, late + SETTLE_MS);
+}
+
+#[test]
+fn a_service_that_says_how_long_its_limit_lasts_is_checked_when_it_ends() {
+    let seconds = |wait| {
+        let error = ServiceError::rate_limited(Service::Linear, "requests", wait);
+        service_block(&error).unwrap().renews_at
+    };
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let now = i64::try_from(now.unwrap().as_secs()).unwrap();
+
+    let renews_at = seconds(Some(Duration::from_secs(600))).unwrap();
+
+    assert!((now + 600..now + 660).contains(&renews_at), "{renews_at}");
+    assert_eq!(seconds(None), None);
+    assert_eq!(seconds(Some(Duration::MAX)), None);
 }
 
 #[test]
@@ -243,12 +290,12 @@ fn an_unreachable_github_is_always_checked_soon() {
 fn a_failure_that_is_not_githubs_blocks_nothing() {
     for stderr in ["HTTP 404", "No commits between main and x"] {
         assert_eq!(
-            github_block(&ServiceError::from_gh_exit(Some(1), stderr)),
+            service_block(&ServiceError::from_gh_exit(Some(1), stderr)),
             None
         );
     }
     assert_eq!(
-        github_block(&ServiceError::from_gh_exit(Some(127), "")),
+        service_block(&ServiceError::from_gh_exit(Some(127), "")),
         None
     );
 }
@@ -305,4 +352,7 @@ fn the_command_names_the_agents_out_of_service() {
     let block = refused_by_github("HTTP 503");
     fixture.report_of(&github(), &block, "nightly", NOW);
     assert_eq!(named()[1].agent_label, "GitHub");
+
+    fixture.report_of(&linear("w1"), &block, "nightly", NOW);
+    assert_eq!(named()[2].agent_label, "Linear");
 }

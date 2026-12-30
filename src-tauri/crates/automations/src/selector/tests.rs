@@ -37,7 +37,7 @@ impl Drop for Scratch {
 }
 
 struct FakeSelector {
-    output: Result<SelectorOutput, String>,
+    output: Result<SelectorOutput, ServiceError>,
     input: RefCell<Option<SelectorInput>>,
 }
 
@@ -63,13 +63,20 @@ impl FakeSelector {
         }
     }
 
+    fn unreachable(error: &str) -> Self {
+        Self {
+            output: Err(ServiceError::unreachable(Service::Linear, error.into())),
+            input: RefCell::new(None),
+        }
+    }
+
     fn input(&self) -> SelectorInput {
         self.input.borrow().clone().expect("the selector ran")
     }
 }
 
 impl Selector for FakeSelector {
-    fn select(&self, input: &SelectorInput) -> Result<SelectorOutput, String> {
+    fn select(&self, input: &SelectorInput) -> Result<SelectorOutput, ServiceError> {
         *self.input.borrow_mut() = Some(input.clone());
         self.output.clone()
     }
@@ -512,6 +519,26 @@ fn a_github_failure_that_may_pass_fails_the_run_without_counting_towards_the_pau
     assert_eq!(store.state(NAME).unwrap().consecutive_failures, 0);
 }
 
+#[test]
+fn a_queue_out_of_reach_fails_the_run_without_counting_towards_the_pause() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let run_id = claim(&store, false);
+
+    let selection = select(
+        &pass(&store, &run_id, &policy()),
+        &FakeSelector::unreachable("Linear answered 503"),
+        &no_busy_files(),
+    );
+
+    assert_eq!(
+        selection,
+        Ok(Selection::Failed("Linear answered 503".into()))
+    );
+    assert_eq!(store.run(NAME, &run_id).unwrap().status, RunStatus::Failed);
+    assert_eq!(store.state(NAME).unwrap().consecutive_failures, 0);
+}
+
 fn record_pr_effect(store: &RunStore, run_id: &str, item: &str, url: &str, status: EffectStatus) {
     let event = RunEvent::EffectRecorded {
         item: item.into(),
@@ -890,27 +917,29 @@ fn the_script_selector_fails_on_exit_code_timeout_or_empty_command() {
     let exited = script(&scratch, "echo broken >&2; exit 3", Duration::from_secs(30))
         .select(&input())
         .unwrap_err();
-    assert_eq!(exited, "selector exited with 3: broken");
+    assert_eq!(exited.to_string(), "selector exited with 3: broken");
 
     let killed = script(&scratch, "kill -9 $$", Duration::from_secs(30))
         .select(&input())
         .unwrap_err();
     assert!(
-        killed.starts_with("selector exited with a signal"),
+        killed
+            .to_string()
+            .starts_with("selector exited with a signal"),
         "{killed}"
     );
 
     let timed_out = script(&scratch, "sleep 10", Duration::from_millis(100))
         .select(&input())
         .unwrap_err();
-    assert_eq!(timed_out, "selector timed out after 0s");
+    assert_eq!(timed_out.to_string(), "selector timed out after 0s");
 
     let empty = ScriptSelector {
         argv: Vec::new(),
         ..script(&scratch, "", Duration::from_secs(1))
     };
     assert_eq!(
-        empty.select(&input()).unwrap_err(),
+        empty.select(&input()).unwrap_err().to_string(),
         "selector: empty command"
     );
 }
@@ -919,11 +948,11 @@ fn the_script_selector_fails_on_exit_code_timeout_or_empty_command() {
 struct CanceledWhileSelecting<'a> {
     store: &'a RunStore,
     run_id: &'a str,
-    output: Result<SelectorOutput, String>,
+    output: Result<SelectorOutput, ServiceError>,
 }
 
 impl Selector for CanceledWhileSelecting<'_> {
-    fn select(&self, _: &SelectorInput) -> Result<SelectorOutput, String> {
+    fn select(&self, _: &SelectorInput) -> Result<SelectorOutput, ServiceError> {
         let writer = self.store.writer(NAME).unwrap();
         writer.append(self.run_id, &RunEvent::Canceled).unwrap();
         self.output.clone()

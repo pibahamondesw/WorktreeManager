@@ -5,9 +5,8 @@
 use serde_json::Value;
 
 use super::{
-    active_items, choose, created_pull_requests, history, is_temporary, pause_completed,
-    selector_input, still_active, Candidate, OpenPullRequests, SelectionPass, Selector,
-    SelectorOutput, Worked,
+    active_items, choose, created_pull_requests, history, pause_completed, selector_input,
+    still_active, Candidate, OpenPullRequests, SelectionPass, Selector, SelectorOutput, Worked,
 };
 use crate::store::events::{DefinedItem, ItemStatus, RunEvent, RunState, SkipReason, ROUTINE_ITEM};
 use crate::store::RunStore;
@@ -30,6 +29,8 @@ pub enum Claim {
     Nothing(String),
 }
 
+/// A service failure that may pass by itself leaves the run with nothing to work on: the next one
+/// asks again, and the automation does not pause over it.
 pub fn claim(
     pass: &SelectionPass,
     claimant: &Claimant,
@@ -41,7 +42,7 @@ pub fn claim(
     let cursor = pass.store.state(pass.automation)?.cursor;
     let open = match pull_requests.open(&created_pull_requests(&runs)) {
         Ok(open) => open,
-        Err(error) if is_temporary(&error) => return Ok(Claim::Nothing(String::from(error))),
+        Err(error) if error.is_temporary() => return Ok(Claim::Nothing(String::from(error))),
         Err(error) => return Err(error.into()),
     };
     if open.len() as u64 >= pass.policy.open_prs {
@@ -51,10 +52,12 @@ pub fn claim(
         return Ok(Claim::Nothing(ACTIVE_FULL.into()));
     }
     let input = selector_input(&runs, &run, 1, open, cursor.clone());
-    let (candidates, next_cursor, reason) = match selector.select(&input)? {
-        SelectorOutput::AgentOut(reason) => return Ok(Claim::Nothing(agent_out(reason))),
-        SelectorOutput::Nothing { reason } => (Vec::new(), None, reason),
-        SelectorOutput::Items { items, cursor } => (items, cursor, None),
+    let (candidates, next_cursor, reason) = match selector.select(&input) {
+        Err(error) if error.is_temporary() => return Ok(Claim::Nothing(String::from(error))),
+        Err(error) => return Err(error.into()),
+        Ok(SelectorOutput::AgentOut(reason)) => return Ok(Claim::Nothing(agent_out(reason))),
+        Ok(SelectorOutput::Nothing { reason }) => (Vec::new(), None, reason),
+        Ok(SelectorOutput::Items { items, cursor }) => (items, cursor, None),
     };
     take(
         pass,

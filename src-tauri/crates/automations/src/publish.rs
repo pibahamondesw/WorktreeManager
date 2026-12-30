@@ -19,16 +19,16 @@ use serde_json::{json, Value};
 
 pub use forge::CliForge;
 
+use super::actions::linear::LinearSearch;
 use super::definition::{
     Authorization, ChatOpenEffect, Effect, LinearOverrides, LinearTracker, PullRequestEffect, Verb,
 };
-use super::outages::github_block;
+use super::outages::{github, linear, service_block, ServiceOut};
 use super::pipeline::{StepReport, StepRequest};
 use super::routine::{render, OperationsBridge, ResolvedTask};
 use super::store::events::{
     EffectStatus, LoggedEvent, ProcessEnd, RunEvent, StepOutcome, Verdict, ROUTINE_ITEM,
 };
-use wtm_base::agent_session::AgentBlock;
 use wtm_base::service::{Service, ServiceError, ServiceFailure};
 
 const DEFAULT_CAP: u64 = 20;
@@ -141,16 +141,16 @@ pub struct PublishScope<'a> {
     pub published: &'a [(&'static str, String)],
     /// The `agent:conversation` of the chats this step's `wtm.chat_open` effects opened so far.
     pub chats: &'a [String],
-    /// How many of the attempt's first effects went through before it waited for GitHub or the app
-    /// quit: they do not run again.
+    /// How many of the attempt's first effects went through before it waited for a service or the
+    /// app quit: they do not run again.
     pub done: usize,
 }
 
 enum Stop {
     Fail(String),
     Block(String),
-    /// GitHub is out of service: the attempt waits and runs its effects again.
-    Hold(AgentBlock),
+    /// A service is out: the attempt waits and goes on from this effect.
+    Hold(Box<ServiceOut>),
 }
 
 /// Why an effect did not go through.
@@ -216,6 +216,9 @@ impl Outcome {
 pub struct Publisher {
     forge: Arc<dyn Forge>,
     bridge: Arc<dyn OperationsBridge>,
+    linear: Arc<dyn LinearSearch>,
+    /// The workspace whose Linear key the effect in progress uses.
+    linear_workspace: String,
     /// Effects executed or staged so far for the item, per verb.
     counts: BTreeMap<Verb, u64>,
     /// Whether the effect in progress is at its cap: it may only find what it asks for done.
@@ -230,10 +233,16 @@ pub struct Publisher {
 }
 
 impl Publisher {
-    pub fn new(forge: Arc<dyn Forge>, bridge: Arc<dyn OperationsBridge>) -> Self {
+    pub fn new(
+        forge: Arc<dyn Forge>,
+        bridge: Arc<dyn OperationsBridge>,
+        linear: Arc<dyn LinearSearch>,
+    ) -> Self {
         Self {
             forge,
             bridge,
+            linear,
+            linear_workspace: String::new(),
             counts: BTreeMap::new(),
             capped: false,
             values: BTreeMap::new(),
@@ -254,14 +263,14 @@ impl Publisher {
 
     /// Runs the effects in order, handing `record` the events of each as soon as it ends; an effect
     /// it cannot record is the last. The first that does not go through ends the attempt, or holds it
-    /// back, unrecorded, when what failed is GitHub.
+    /// back, unrecorded, when what failed is GitHub or Linear.
     pub fn publish(
         &mut self,
         request: &StepRequest,
         effects: &[Effect],
         scope: &PublishScope,
         record: &mut dyn FnMut(Vec<RunEvent>) -> Result<(), String>,
-    ) -> Result<StepReport, AgentBlock> {
+    ) -> Result<StepReport, Box<ServiceOut>> {
         for effect in effects.iter().skip(scope.done) {
             let resolved = self.task.as_ref().map(|(task, _)| task.clone());
             let scope = &PublishScope {
@@ -270,8 +279,8 @@ impl Publisher {
                 ..*scope
             };
             let outcome = self.effect(request, effect, scope);
-            if let Some(Stop::Hold(block)) = outcome.stop {
-                return Err(block);
+            if let Some(Stop::Hold(out)) = outcome.stop {
+                return Err(out);
             }
             let switched = self.switched_task(request, scope.task);
             let recorded = effect_recorded(request, effect, &outcome);
@@ -290,27 +299,34 @@ impl Publisher {
 
     fn failed(&self, error: ServiceError) -> Outcome {
         match self.outage(&error) {
-            Some(block) => {
-                Outcome::of(EffectStatus::Failed, block.message.clone()).stopping(Stop::Hold(block))
-            }
+            Some(out) => Outcome::of(EffectStatus::Failed, out.block.message.clone())
+                .stopping(Stop::Hold(out)),
             None => Outcome::failed(error.into()),
         }
     }
 
-    /// Whether `error` came from GitHub being out of service. A rate limit says so by itself, as
-    /// some only refuse writes; for the rest GitHub is asked, so an effect that fails on its own
-    /// while GitHub works never waits.
-    fn outage(&self, error: &ServiceError) -> Option<AgentBlock> {
-        if error.service != Some(Service::Github) {
-            return None;
-        }
-        match error.failure {
-            ServiceFailure::RateLimited => github_block(error),
+    /// Whether `error` came from GitHub or Linear being out of service. A rate limit says so by
+    /// itself, as some only refuse writes; for the rest the service is asked, so an effect that
+    /// fails on its own while the service works never waits.
+    fn outage(&self, error: &ServiceError) -> Option<Box<ServiceOut>> {
+        let service = match error.service? {
+            Service::Github => github(),
+            Service::Linear => linear(&self.linear_workspace),
+            Service::Circleci | Service::Slack => return None,
+        };
+        let block = match error.failure {
+            ServiceFailure::RateLimited => service_block(error),
             ServiceFailure::Unauthenticated | ServiceFailure::Transient => {
-                github_block(&self.forge.check().err()?)
+                let check = if error.service == Some(Service::Github) {
+                    self.forge.check()
+                } else {
+                    self.linear.check(&self.linear_workspace)
+                };
+                service_block(&check.err()?)
             }
             _ => None,
-        }
+        }?;
+        Some(Box::new(ServiceOut { service, block }))
     }
 
     /// The task a `wtm.task_create` effect resolved since the last call, and whether it created
@@ -330,6 +346,7 @@ impl Publisher {
     }
 
     fn effect(&mut self, request: &StepRequest, effect: &Effect, scope: &PublishScope) -> Outcome {
+        self.linear_workspace = scope.workspace_id.to_string();
         let authorization = scope.authorization;
         let denied = effect
             .verbs()
@@ -1085,7 +1102,7 @@ pub(super) fn operation(response: Value) -> Result<Value, ServiceError> {
     Err(service_error(&error["details"], message).unwrap_or_else(|| message.into()))
 }
 
-fn service_error(details: &Value, message: &str) -> Option<ServiceError> {
+pub(super) fn service_error(details: &Value, message: &str) -> Option<ServiceError> {
     let service = Service::deserialize(&details["service"]).ok()?;
     let failure = ServiceFailure::deserialize(&details["failure"]).ok()?;
     let mut error = ServiceError::new(service, failure, message.into());

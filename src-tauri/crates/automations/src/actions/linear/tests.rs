@@ -705,6 +705,19 @@ fn a_filter_query_reads_the_matching_issues_with_the_workspace_key() {
 }
 
 #[test]
+fn a_check_tells_a_rejected_key_from_a_missing_one() {
+    let rejected = r#"{"errors":[{"message":"No","extensions":{"type":"authentication error"}}]}"#;
+    let server = serve(vec![(200, page(&["a1"], None).1), (401, rejected.into())]);
+    let linear = GraphqlLinear::at(keychain(Ok(Some(BUNDLE))), &server.url);
+
+    assert_eq!(linear.check("w1"), Ok(()));
+    let failure = |workspace| linear.check(workspace).unwrap_err().failure;
+    assert_eq!(failure("w1"), ServiceFailure::Unauthenticated);
+    assert_eq!(failure("w2"), ServiceFailure::Other);
+    assert_eq!(server.requests.lock().unwrap().len(), 2);
+}
+
+#[test]
 fn poll_combines_only_current_issue_conditions_across_listeners() {
     let mut harness = Harness::new();
     for (name, events) in [

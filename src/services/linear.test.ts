@@ -1,5 +1,6 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { extractPrsFromAttachments, GqlAttachmentNode, LinearService } from "./linear";
+import { UnreachableError } from "./linearFailure";
 
 describe("extractPrsFromAttachments", () => {
   it("returns an empty array for empty attachments", () => {
@@ -667,6 +668,13 @@ describe("marked issues", () => {
     await expect(rejected.linear.upsertMarkedIssue(input)).rejects.toThrow(
       "Linear rejected the issue update"
     );
+  });
+
+  it("does not take a known issue for missing when Linear does not answer", async () => {
+    const { linear, request } = service();
+    request.mockRejectedValue(new UnreachableError("down"));
+    await expect(linear.moveMarkedIssue(marker, "Done", "ENG-1")).rejects.toThrow("down");
+    expect(request).toHaveBeenCalledOnce();
   });
 
   it("creates the issue with the marker as its description", async () => {

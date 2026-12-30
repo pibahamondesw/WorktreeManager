@@ -44,8 +44,8 @@ const ITEM_DEADLINE: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 struct Unrunnable(String);
 
 impl Selector for Unrunnable {
-    fn select(&self, _: &SelectorInput) -> Result<SelectorOutput, String> {
-        Err(self.0.clone())
+    fn select(&self, _: &SelectorInput) -> Result<SelectorOutput, ServiceError> {
+        Err(self.0.clone().into())
     }
 }
 
@@ -357,7 +357,9 @@ impl RoutineExecutor {
                     cause: Some(cause.clone()),
                     counter: None,
                 })?;
-                self.count_item(request, ItemStatus::Failed)?;
+                if !failure.temporary {
+                    self.count_item(request, ItemStatus::Failed)?;
+                }
                 Err(cause)
             }
         }
@@ -425,7 +427,10 @@ impl RoutineExecutor {
         )
         .map_err(ServiceError::from)
         .and_then(|params| operation(self.bridge.call("linear.issue-upsert", params)))
-        .map_err(|error| TaskFailure::new(format!("tracker issue: {error}")))?;
+        .map_err(|error| TaskFailure {
+            temporary: error.is_temporary(),
+            ..TaskFailure::new(format!("tracker issue: {error}"))
+        })?;
         let branch = issue["branchName"]
             .as_str()
             .filter(|branch| !branch.is_empty())

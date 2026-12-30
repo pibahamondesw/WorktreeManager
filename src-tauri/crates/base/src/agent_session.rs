@@ -28,7 +28,7 @@ pub enum TurnEnd {
 pub enum BlockKind {
     SignedOut,
     UsageLimit,
-    /// The service cannot be reached or is failing. Only GitHub reports it.
+    /// The service cannot be reached or is failing. No agent reports it.
     Unreachable,
 }
 

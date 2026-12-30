@@ -157,6 +157,7 @@ impl Tasks for FakeTasks {
                 message: "Task not found.".into(),
                 worktrees: Vec::new(),
                 missing: true,
+                temporary: false,
             });
         }
         let mut fetched = task(task_id);
@@ -635,6 +636,7 @@ fn a_failed_task_creation_records_the_worktrees_it_left() {
         message: "Some worktrees could not be created.".into(),
         worktrees: vec!["/worktrees/rails".into()],
         missing: false,
+        temporary: false,
     };
     let tasks = FakeTasks {
         failure: Some(failure.clone()),
@@ -1387,6 +1389,10 @@ impl OperationsBridge for LoggingBridge {
             let branch = issue_branch(&params);
             return match params["title"].as_str().unwrap() {
                 "Offline" => json!({ "ok": false, "error": { "message": "Linear is offline" } }),
+                "Unreachable" => json!({ "ok": false, "error": {
+                    "message": "Linear answered 503",
+                    "details": { "service": "linear", "failure": "transient" },
+                } }),
                 "Silent" => json!({ "ok": false, "error": {
                     "code": "frontend_timeout",
                     "message": "The app did not answer linear.issue-upsert for 600s",
@@ -1562,6 +1568,7 @@ mod converted;
 mod decisions;
 mod defined_item;
 mod github_outages;
+mod linear_outages;
 mod migrated;
 mod missing_task;
 mod operator;

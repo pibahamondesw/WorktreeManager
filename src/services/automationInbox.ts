@@ -1,4 +1,4 @@
-import { AgentId } from "../types";
+import { AgentId, Workspace } from "../types";
 import {
   AgentOutage,
   ApprovalDefault,
@@ -118,6 +118,8 @@ const DEFAULT_REPORT: ReportPolicy = { inbox: "on_findings", archiveNoop: true, 
 const MAX_MARKS = 1000;
 const MAX_DETAIL = 280;
 
+export type NamedWorkspace = Pick<Workspace, "id" | "name">;
+
 const reportPolicy = (entry: AutomationEntry) => entry.definition?.report ?? DEFAULT_REPORT;
 
 /**
@@ -126,9 +128,11 @@ const reportPolicy = (entry: AutomationEntry) => entry.definition?.report ?? DEF
  */
 export function inboxEntries(
   automations: AutomationRuns[],
-  outages: AgentOutage[] = []
+  outages: AgentOutage[] = [],
+  workspaces: NamedWorkspace[] = []
 ): InboxEntry[] {
-  const byKey = new Map(outages.map(outageEntry).map((entry) => [entry.key, entry]));
+  const outageEntries = outages.map((outage) => outageEntry(outage, workspaces));
+  const byKey = new Map(outageEntries.map((entry) => [entry.key, entry]));
   for (const { entry, runs, githubMissed = {} } of automations) {
     const policy = reportPolicy(entry);
     for (const missed of missedEntries(entry, githubMissed, policy)) byKey.set(missed.key, missed);
@@ -154,13 +158,24 @@ const OUTAGE_TITLES: Record<AgentOutage["kind"], string> = {
   unreachable: "is not responding",
 };
 
-/** One entry per agent, or GitHub, out of service, however many runs wait for it, until it is back. */
-function outageEntry(outage: AgentOutage): InboxEntry {
-  const { agent, agent_label: label, automations, message } = outage;
+function outageLabel(outage: AgentOutage, workspaces: NamedWorkspace[]): string {
+  const { agent, agent_label: label, provider } = outage;
+  const workspace = agent === "linear" && workspaces.find(({ id }) => id === provider);
+  return workspace ? `${label} (${workspace.name})` : label;
+}
+
+/**
+ * One entry per agent, GitHub or workspace's Linear out of service, however many runs wait for it,
+ * until it is back.
+ */
+function outageEntry(outage: AgentOutage, workspaces: NamedWorkspace[]): InboxEntry {
+  const { agent, automations, message } = outage;
   const at = (ms: number) => new Date(ms).toLocaleString();
   const remedy =
     outage.kind === "signed_out"
-      ? "Sign in again"
+      ? agent === "linear"
+        ? "Update the workspace's Linear API key"
+        : "Sign in again"
       : outage.renews_at_ms
         ? `Its limit renews ${at(outage.renews_at_ms)}`
         : `Checked again ${at(outage.next_check_ms)}`;
@@ -169,7 +184,7 @@ function outageEntry(outage: AgentOutage): InboxEntry {
     automation: automations[0],
     runId: outage.run_id,
     kind: "agent_out",
-    title: `${label} ${OUTAGE_TITLES[outage.kind]}`,
+    title: `${outageLabel(outage, workspaces)} ${OUTAGE_TITLES[outage.kind]}`,
     detail: clip(`${remedy}; held back until then: ${automations.join(", ")} · ${message}`),
     at: outage.since_ms,
     test: false,

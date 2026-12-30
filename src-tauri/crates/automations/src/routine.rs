@@ -43,7 +43,7 @@ use super::definition::{
 };
 use super::instants::rfc3339;
 use super::limits;
-use super::outages::{github, MAX_CAUSE_CHARS};
+use super::outages::{ServiceOut, MAX_CAUSE_CHARS};
 use super::outputs::attempt_result;
 use super::pipeline::{
     drive, Execution, ItemMachine, Pipeline, RunLog, StepExecutor, StepReport, StepRequest,
@@ -131,6 +131,8 @@ pub struct TaskFailure {
     pub worktrees: Vec<String>,
     /// The app answered that the task does not exist.
     pub missing: bool,
+    /// A service failed in a way that may pass by itself.
+    pub temporary: bool,
 }
 
 impl TaskFailure {
@@ -139,6 +141,7 @@ impl TaskFailure {
             message: message.into(),
             worktrees: Vec::new(),
             missing: false,
+            temporary: false,
         }
     }
 }
@@ -388,7 +391,7 @@ impl RoutineExecutor {
         }
     }
 
-    /// What declarative selectors read GitHub and Linear with.
+    /// What declarative selectors read GitHub and Linear with, and Linear is checked with.
     pub fn with_item_sources(self, item_sources: ItemSources) -> Self {
         Self {
             item_sources,
@@ -667,9 +670,13 @@ impl RoutineExecutor {
             deadline,
             grants: granted(&definition.authorization),
             commands: CommandExecutor::new(definition.folder.clone(), run_dir.clone(), context),
-            publisher: Publisher::new(self.forge.clone(), self.bridge.clone())
-                .with_marker(upserted_marker(recorded(), &item.id))
-                .with_counts(effect_counts(recorded(), &item.id)),
+            publisher: Publisher::new(
+                self.forge.clone(),
+                self.bridge.clone(),
+                self.item_sources.linear.clone(),
+            )
+            .with_marker(upserted_marker(recorded(), &item.id))
+            .with_counts(effect_counts(recorded(), &item.id)),
             bases: bases(&definition.target),
             run_dir,
             shared_session: None,
@@ -1245,8 +1252,9 @@ impl<'a> ItemSteps<'a> {
             self.switch_task(task);
         }
         published.map_or_else(
-            |block| {
-                self.refused(request, &github(), &block).unwrap_or_else(|| {
+            |out| {
+                let ServiceOut { service, block } = *out;
+                self.refused(request, &service, &block).unwrap_or_else(|| {
                     Execution::Finished(failed(ProcessEnd::Exited, block.message))
                 })
             },

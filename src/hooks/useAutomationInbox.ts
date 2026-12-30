@@ -13,6 +13,7 @@ import {
   InboxBridge,
   InboxItem,
   InboxMarks,
+  NamedWorkspace,
   badgeCount,
   freshEntries,
   inboxEntries,
@@ -38,6 +39,7 @@ interface LoadedRuns {
   outages: AgentOutage[];
 }
 
+const NO_WORKSPACES: NamedWorkspace[] = [];
 const NO_RUNS: LoadedRuns = {
   settled: false,
   unavailable: [],
@@ -67,7 +69,8 @@ function notify(item: InboxItem) {
 export function useAutomationInbox(
   automations: AutomationSummary[],
   onOpenEntry: (item: InboxItem) => void,
-  automationsLoaded = true
+  automationsLoaded = true,
+  workspaces = NO_WORKSPACES
 ) {
   const [runs, setRuns] = useState<LoadedRuns>(NO_RUNS);
   const [marks, setMarks] = useState<InboxMarks | null>(null);
@@ -120,8 +123,9 @@ export function useAutomationInbox(
         runs: runs.byName[entry.name],
         githubMissed: state?.github_missed,
       }));
-    return withMarks(inboxEntries(loaded, runs.outages), marks ?? EMPTY_INBOX_MARKS);
-  }, [automations, runs, marks]);
+    const entries = inboxEntries(loaded, runs.outages, workspaces);
+    return withMarks(entries, marks ?? EMPTY_INBOX_MARKS);
+  }, [automations, runs, marks, workspaces]);
 
   const known = useRef(new Map<string, Set<string>>());
   useEffect(() => {

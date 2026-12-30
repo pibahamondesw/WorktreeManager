@@ -291,9 +291,14 @@ pub struct ArmedWait {
     /// The run a `call` attempt started and waits on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call: Option<CalledRun>,
-    /// The agent out of service an agent attempt waits for, or `github` for a publish attempt.
+    /// The agent out of service an agent attempt waits for, or `github` or `linear` for a
+    /// publish attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_out: Option<String>,
+    /// Which of its outages it is, when it can have several: the agent's provider or the workspace
+    /// whose Linear it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_out_provider: Option<String>,
 }
 
 /// The run of another automation a `call` attempt started.

@@ -8,6 +8,7 @@ import {
   PullRequestInfo,
 } from "../types";
 import {
+  isLinearOut,
   linearFailureOf,
   LinearFailure,
   ReachableLinearClient,
@@ -348,6 +349,12 @@ export function matchIssues(suggested: LinearIssue[], found: LinearIssue[], quer
   );
   const localIds = new Set(local.map((issue) => issue.id));
   return [...local, ...found.filter((issue) => !localIds.has(issue.id))];
+}
+
+/** An outage says nothing about the issue asked for. */
+function nullUnlessOut(error: unknown): null {
+  if (isLinearOut(error)) throw error;
+  return null;
 }
 
 function mapIssueNode(node: GqlIssueNode): LinearIssue {
@@ -822,7 +829,7 @@ export class LinearService {
     state: string,
     known?: string
   ): Promise<{ identifier: string; changed: boolean }> {
-    const knownIssue = known ? await this.knownIssue(known).catch(() => null) : null;
+    const knownIssue = known ? await this.knownIssue(known).catch(nullUnlessOut) : null;
     const issue = knownIssue ?? (await this.markedIssue(marker));
     if (!issue) throw new Error(`No Linear issue carries the marker ${marker}`);
     const named = (candidate: { name: string } | null) =>

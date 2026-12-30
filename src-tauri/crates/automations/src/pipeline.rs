@@ -108,7 +108,7 @@ enum Attempt {
 }
 
 enum Next<'a> {
-    Emit(RunEvent),
+    Emit(Box<RunEvent>),
     Run(StepRequest<'a>),
     Rest(ItemStatus),
 }
@@ -444,7 +444,7 @@ impl<'a> ItemMachine<'a> {
             Capacity::Hold => ItemStatus::Active,
             Capacity::Release => ItemStatus::Waiting,
         };
-        Next::Emit(self.item_event(position, status, None, counter))
+        Next::Emit(Box::new(self.item_event(position, status, None, counter)))
     }
 
     /// Pauses the item where it is, for the owner who took it over.
@@ -454,7 +454,7 @@ impl<'a> ItemMachine<'a> {
     }
 
     fn rest(&self, position: Position, status: ItemStatus, cause: Option<String>) -> Next<'a> {
-        Next::Emit(self.item_event(position, status, cause, None))
+        Next::Emit(Box::new(self.item_event(position, status, cause, None)))
     }
 
     fn item_event(
@@ -488,7 +488,7 @@ pub fn drive(
         }
         let event = match machine.next() {
             Next::Rest(status) => return Ok(status),
-            Next::Emit(event) => event,
+            Next::Emit(event) => *event,
             Next::Run(request) => {
                 if !machine.rearms(&request) {
                     machine.record(log, start_event(&request))?;

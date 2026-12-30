@@ -76,3 +76,9 @@ export function linearFailureOf(error: unknown): LinearFailureDetails | undefine
     ...(retryAfter !== undefined ? { retryAfterMs: retryAfter * 1000 } : {}),
   };
 }
+
+/** Whether Linear cannot be used for now, whatever was asked of it. */
+export function isLinearOut(error: unknown): boolean {
+  const failure = linearFailureOf(error)?.failure;
+  return failure === "transient" || failure === "rate_limited" || failure === "unauthenticated";
+}

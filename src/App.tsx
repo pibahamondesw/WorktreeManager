@@ -402,7 +402,8 @@ function App() {
   const automationInbox = useAutomationInbox(
     automations.automations,
     openInboxEntry,
-    automations.loaded
+    automations.loaded,
+    state.workspaces
   );
   const takenOverTasks = useMemo(
     () => takenOverTaskIds(automationInbox.items),

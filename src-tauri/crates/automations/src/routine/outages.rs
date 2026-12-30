@@ -1,18 +1,19 @@
-//! Steps whose agent, or GitHub, is out of service: the attempt waits without spending its retries,
-//! its active time or the run's deadline, and goes on once a short turn of the agent, or a query to
-//! GitHub, works again.
+//! Steps whose agent, GitHub or Linear is out of service: the attempt waits without spending its
+//! retries, its active time or the run's deadline, and goes on once a short turn of the agent, or
+//! a query to the service, works again.
 
 use std::fs;
 use std::thread;
 use std::time::Duration;
 
 use super::super::definition::{AgentSettings, AgentStep, AutomationDefinition};
-use super::super::outages::{github_block, Outage, Refusal};
+use super::super::outages::{service_block, Outage, Refusal};
 use super::super::pipeline::{Execution, StepRequest};
 use super::super::store::events::{ArmedWait, RunEvent};
 use super::waits::now_ms;
 use super::{agents, ItemSteps, ResolvedTask, RoutineExecutor, SessionLaunch};
 use wtm_base::agent_session::{AgentBlock, TurnEnd};
+use wtm_base::service::{Service, ServiceError};
 
 const CHECK_PROMPT: &str = "Reply with exactly: OK";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -64,10 +65,15 @@ impl RoutineExecutor {
 
     fn check_outage(&self, outage: &Outage) -> Result<(), String> {
         let end = self.holds_work(outage).then(|| {
-            if outage.is_github() {
-                self.check_github()
-            } else {
-                self.check_turn(outage)
+            let (_, workspace) = outage.service();
+            match outage.external() {
+                Some(Service::Github) => answered(self.forge.check()),
+                Some(Service::Linear) => answered(
+                    self.item_sources
+                        .linear
+                        .check(workspace.unwrap_or_default()),
+                ),
+                _ => self.check_turn(outage),
             }
         });
         if self.halted() {
@@ -95,17 +101,6 @@ impl RoutineExecutor {
                 .is_ok_and(|state| state.enabled);
             enabled || parked.keys().any(|(owner, _, _)| owner == automation)
         })
-    }
-
-    fn check_github(&self) -> TurnEnd {
-        let error = self.forge.check().err();
-        match error.as_ref().and_then(github_block) {
-            Some(block) => TurnEnd::Blocked(block),
-            None => TurnEnd::Completed {
-                reply: None,
-                error: error.map(String::from),
-            },
-        }
     }
 
     fn check_turn(&self, outage: &Outage) -> TurnEnd {
@@ -152,6 +147,18 @@ impl RoutineExecutor {
     }
 }
 
+/// What a service's check says, as an agent's turn would.
+fn answered(check: Result<(), ServiceError>) -> TurnEnd {
+    let error = check.err();
+    match error.as_ref().and_then(service_block) {
+        Some(block) => TurnEnd::Blocked(block),
+        None => TurnEnd::Completed {
+            reply: None,
+            error: error.map(String::from),
+        },
+    }
+}
+
 impl ItemSteps<'_> {
     /// Rests a step whose agent is already known to be out, before it takes anything.
     pub(super) fn held_back(
@@ -164,7 +171,7 @@ impl ItemSteps<'_> {
         Some(self.rest_until_back(request, &outage))
     }
 
-    /// Rests a step its agent, or GitHub, refused; `None` when that cannot be recorded, so the step
+    /// Rests a step its agent, or a service, refused; `None` when that cannot be recorded, so the step
     /// fails instead.
     pub(super) fn refused(
         &mut self,
@@ -197,6 +204,7 @@ impl ItemSteps<'_> {
             wait: ArmedWait {
                 wake_at_ms: outage.renews_at_ms,
                 agent_out: Some(outage.agent.clone()),
+                agent_out_provider: outage.provider.clone(),
                 ..ArmedWait::default()
             },
         });

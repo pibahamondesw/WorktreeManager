@@ -61,7 +61,7 @@ impl Harness {
     }
 }
 
-fn found_nothing(run: &RunState) -> Option<&str> {
+pub(super) fn found_nothing(run: &RunState) -> Option<&str> {
     let nothing = run.outcome == Some(RunOutcome::Noop);
     assert!(nothing, "{run:?}");
     run.items[0].steps[0].cause.as_deref()

@@ -131,7 +131,7 @@ fn select(
         sources,
         target,
     };
-    match selector.select(&input())? {
+    match selector.select(&input()).map_err(String::from)? {
         SelectorOutput::Items { items, cursor } => {
             assert_eq!(cursor, None);
             Ok(items)

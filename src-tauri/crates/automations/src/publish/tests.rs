@@ -1,7 +1,9 @@
+use serde_json::Map;
 use std::sync::Mutex;
 use wtm_base::test_support::write_executable;
 
 use super::*;
+use crate::actions::linear::Issue;
 use crate::definition::{Capacity, Step, StepKind, TaskCreateEffect, Transition};
 use crate::store::events::{reduce, LoggedEvent, StepEffect, StepStatus};
 use wtm_base::agent_session::BlockKind;
@@ -350,7 +352,7 @@ impl Run {
         publisher: &mut Publisher,
         attempt: u32,
         effects: Vec<Effect>,
-    ) -> (Result<StepReport, AgentBlock>, Vec<StepEffect>) {
+    ) -> (Result<StepReport, Box<ServiceOut>>, Vec<StepEffect>) {
         let step = step(effects.clone());
         let request = StepRequest {
             item: ITEM,
@@ -435,7 +437,49 @@ impl Run {
 }
 
 fn publisher(forge: &Arc<FakeForge>, bridge: &Arc<FakeBridge>) -> Publisher {
-    Publisher::new(forge.clone(), bridge.clone())
+    publisher_with(forge, bridge, &Arc::default())
+}
+
+fn publisher_with(
+    forge: &Arc<FakeForge>,
+    bridge: &Arc<FakeBridge>,
+    linear: &Arc<FakeLinear>,
+) -> Publisher {
+    Publisher::new(forge.clone(), bridge.clone(), linear.clone())
+}
+
+#[derive(Default)]
+struct FakeLinear {
+    /// What Linear's check fails with.
+    out: Option<ServiceError>,
+    /// The workspaces it was checked for.
+    checked: Mutex<Vec<String>>,
+}
+
+impl FakeLinear {
+    fn out(failure: ServiceFailure) -> Self {
+        let error = ServiceError::new(Service::Linear, failure, format!("{failure:?}"));
+        Self {
+            out: Some(error),
+            ..Self::default()
+        }
+    }
+
+    fn checked(&self) -> Vec<String> {
+        self.checked.lock().unwrap().clone()
+    }
+}
+
+impl LinearSearch for FakeLinear {
+    fn issues_matching(
+        &self,
+        workspace_id: &str,
+        _: &Map<String, Value>,
+        _: u64,
+    ) -> Result<Vec<Issue>, ServiceError> {
+        self.checked.lock().unwrap().push(workspace_id.into());
+        self.out.clone().map_or(Ok(Vec::new()), Err)
+    }
 }
 
 fn statuses(effects: &[StepEffect]) -> Vec<EffectStatus> {
@@ -1884,7 +1928,7 @@ fn publish_refused(
     forge: FakeForge,
     effects: Vec<Effect>,
 ) -> (
-    Result<StepReport, AgentBlock>,
+    Result<StepReport, Box<ServiceOut>>,
     Vec<EffectStatus>,
     Vec<String>,
 ) {
@@ -1909,7 +1953,8 @@ fn an_effect_github_refuses_while_out_of_service_holds_the_step_back() {
 
         let (published, recorded, calls) = publish_refused(forge, effects);
 
-        let block = published.unwrap_err();
+        let ServiceOut { service, block } = *published.unwrap_err();
+        assert_eq!(service, github());
         assert_eq!((block.kind, block.message), (kind, format!("{failure:?}")));
         assert_eq!(recorded, [EffectStatus::Executed]);
         assert_eq!(calls.last().unwrap(), "check");
@@ -1999,7 +2044,7 @@ fn a_push_that_does_not_reach_github_holds_the_step_back() {
         ..FakeForge::at("abc")
     };
     let (published, recorded, _) = publish_refused(forge, vec![push()]);
-    assert_eq!(published.unwrap_err().kind, BlockKind::SignedOut);
+    assert_eq!(published.unwrap_err().block.kind, BlockKind::SignedOut);
     assert_eq!(recorded, []);
 }
 
@@ -2010,7 +2055,7 @@ fn a_rate_limit_holds_the_step_back_without_asking_github() {
         ..FakeForge::at("abc")
     };
     let (published, _, calls) = publish_refused(forge, vec![Effect::PrCreate(pr_effect(None))]);
-    assert_eq!(published.unwrap_err().kind, BlockKind::UsageLimit);
+    assert_eq!(published.unwrap_err().block.kind, BlockKind::UsageLimit);
     assert_eq!(calls, ["open wtm/demo/1"]);
 }
 
@@ -2392,25 +2437,88 @@ fn a_linear_failure_keeps_its_kind_across_the_app() {
     }
 }
 
+/// How moving the item's issue ends when Linear fails it with `failure`, and what else it asks.
+fn move_failing(
+    failure: &'static str,
+    linear: FakeLinear,
+) -> (
+    Result<StepReport, Box<ServiceOut>>,
+    Vec<EffectStatus>,
+    Vec<String>,
+) {
+    let bridge = Arc::new(FakeBridge::answering(move |_, _| {
+        linear_failure(json!({ "service": "linear", "failure": failure, "retryAfterMs": 60_000 }))
+    }));
+    let forge = Arc::new(FakeForge {
+        out: Some(github_error(ServiceFailure::Transient)),
+        ..FakeForge::at("abc")
+    });
+    let linear = Arc::new(linear);
+    let mut publisher = publisher_with(&forge, &bridge, &linear);
+    let moved = Effect::LinearState {
+        state: "Done".into(),
+    };
+    let (published, recorded) = Run::all().try_publish(&mut publisher, 1, vec![push(), moved]);
+    assert!(!forge.calls().contains(&"check".to_string()));
+    (published, statuses(&recorded), linear.checked())
+}
+
 #[test]
-fn a_linear_outage_fails_the_effect_without_asking_github() {
-    for failure in ["rate_limited", "unauthenticated", "transient"] {
-        let details = json!({ "service": "linear", "failure": failure });
-        let bridge = Arc::new(FakeBridge::answering(move |_, _| {
-            linear_failure(details.clone())
-        }));
-        let forge = Arc::new(FakeForge {
-            out: Some(github_error(ServiceFailure::Transient)),
-            ..FakeForge::at("abc")
-        });
-        let moved = Effect::LinearState {
-            state: "Done".into(),
-        };
-        let (published, recorded) =
-            Run::all().try_publish(&mut publisher(&forge, &bridge), 1, vec![moved]);
+fn an_effect_linear_refuses_while_out_of_service_holds_the_step_back() {
+    for (failure, out, kind) in [
+        (
+            "unauthenticated",
+            ServiceFailure::Unauthenticated,
+            BlockKind::SignedOut,
+        ),
+        (
+            "transient",
+            ServiceFailure::Transient,
+            BlockKind::Unreachable,
+        ),
+    ] {
+        let (published, recorded, checked) = move_failing(failure, FakeLinear::out(out));
+
+        let ServiceOut { service, block } = *published.unwrap_err();
+        assert_eq!(service, linear("w1"));
+        assert_eq!((block.kind, block.message), (kind, format!("{out:?}")));
+        assert_eq!(recorded, [EffectStatus::Executed]);
+        assert_eq!(checked, ["w1"]);
+    }
+}
+
+#[test]
+fn a_linear_rate_limit_holds_the_step_back_until_it_renews_without_asking() {
+    let (published, _, checked) = move_failing("rate_limited", FakeLinear::default());
+
+    let block = published.unwrap_err().block;
+    assert_eq!(block.kind, BlockKind::UsageLimit);
+    assert!(block.renews_at.is_some());
+    assert_eq!(checked, Vec::<String>::new());
+}
+
+#[test]
+fn a_failure_while_linear_answers_is_the_effects_own() {
+    for (failure, checks) in [("transient", 1), ("unauthenticated", 1), ("other", 0)] {
+        let (published, recorded, checked) = move_failing(failure, FakeLinear::default());
 
         assert_eq!(published.unwrap().cause, Some("Linear said no".into()));
-        assert_eq!(statuses(&recorded), [EffectStatus::Failed]);
-        assert_eq!(forge.calls(), Vec::<String>::new());
+        assert_eq!(recorded, [EffectStatus::Executed, EffectStatus::Failed]);
+        assert_eq!(checked.len(), checks);
     }
+}
+
+#[test]
+fn an_outage_of_a_service_no_effect_uses_holds_nothing_back() {
+    let bridge = Arc::new(FakeBridge::answering(|_, _| {
+        linear_failure(json!({ "service": "slack", "failure": "transient" }))
+    }));
+    let forge = Arc::new(FakeForge::at("abc"));
+    let moved = Effect::LinearState {
+        state: "Done".into(),
+    };
+
+    let (report, _) = Run::all().publish(&mut publisher(&forge, &bridge), 1, vec![moved]);
+
+    assert_eq!(report.cause, Some("Linear said no".into()));
 }

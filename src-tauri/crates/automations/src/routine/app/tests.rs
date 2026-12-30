@@ -105,6 +105,7 @@ fn bridge_tasks_go_through_the_frontend_operations() {
             message: "Worktrees exist but the task could not be saved.".into(),
             worktrees: vec!["/w/rails".into()],
             missing: false,
+            temporary: false,
         })
     );
 }
@@ -123,6 +124,7 @@ fn bridge_answers_need_a_task_with_worktrees() {
             message: "The task could not be resolved".into(),
             worktrees: vec!["/w/rails".into()],
             missing: false,
+            temporary: false,
         })
     );
     assert_eq!(
@@ -137,8 +139,19 @@ fn bridge_answers_need_a_task_with_worktrees() {
             message: "Task not found.".into(),
             worktrees: Vec::new(),
             missing: true,
+            temporary: false,
         })
     );
+}
+
+#[test]
+fn a_task_a_service_out_of_reach_held_up_may_succeed_later() {
+    let failed = |failure: &str| {
+        let details = json!({ "service": "linear", "failure": failure });
+        resolved(json!({ "ok": false, "error": { "message": "No", "details": details } }))
+    };
+    assert!(failed("transient").unwrap_err().temporary);
+    assert!(!failed("unauthenticated").unwrap_err().temporary);
 }
 
 fn write_definition(data_dir: &Path, automations: &Path) {

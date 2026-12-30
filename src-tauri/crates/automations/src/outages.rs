@@ -1,5 +1,7 @@
-//! Agents and GitHub out of service: signed out, past a usage limit or, GitHub, unreachable. One
-//! record per agent, or per provider of an agent that serves several, and one for GitHub, shared by every automation, tells which steps wait, what the Inbox shows and when the agent is checked again.
+//! Agents, GitHub and Linear out of service: signed out, past a usage limit or, the services,
+//! unreachable. One record per agent, or per provider of an agent that serves several, one for
+//! GitHub and one per workspace for Linear, shared by every automation, tells which steps wait,
+//! what the Inbox shows and when the agent or service is checked again.
 
 #[cfg(test)]
 mod tests;
@@ -7,6 +9,7 @@ mod tests;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Runtime, State};
@@ -18,24 +21,29 @@ use super::store::events::SkipReason;
 use super::store::{lock_file, write_atomically, RunStore};
 use wtm_base::agent_session::{truncate_to, AgentBlock, BlockKind};
 use wtm_base::agents::permission::UnattendedPolicy;
-use wtm_base::service::{ServiceError, ServiceFailure};
+use wtm_base::service::{Service, ServiceError, ServiceFailure};
 
 const OUTAGES_FILE: &str = "agent-outages.json";
 const LOCK_FILE: &str = ".agent-outages.lock";
 pub(super) const MAX_CAUSE_CHARS: usize = 300;
-/// GitHub is recorded as an agent is, under an id no agent has.
+/// Services are recorded as agents are, under ids no agent has.
 const GITHUB: &str = "github";
+const LINEAR: &str = "linear";
 const MINUTE_MS: u64 = 60 * 1000;
 const CHECK_EVERY_MS: u64 = 5 * MINUTE_MS;
 const MAX_CHECK_WAIT_MS: u64 = 60 * MINUTE_MS;
 /// An agent refused again this soon never recovered: the same outage goes on, checked less often.
 const RELAPSE_MS: u64 = 60 * MINUTE_MS;
+/// How soon a write cut short is tried again at the earliest: until then, what it left may not show
+/// up when the effect looks for it.
+const SETTLE_MS: u64 = MINUTE_MS;
 const MAX_UNCLEAR_CHECKS: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Outage {
     pub agent: String,
-    /// The provider refusing, when the agent serves several and the model names one.
+    /// The provider refusing, when the agent serves several and the model names one, or the
+    /// workspace whose key Linear refuses.
     #[serde(default)]
     pub provider: Option<String>,
     pub kind: BlockKind,
@@ -74,7 +82,7 @@ pub struct Refusal<'a> {
 
 impl Outage {
     pub fn cause(&self) -> String {
-        let service = if self.is_github() { GITHUB } else { "agent" };
+        let service = self.external().map_or("agent", |_| &self.agent);
         let kind = match self.kind {
             BlockKind::SignedOut => "signed_out",
             BlockKind::UsageLimit => "usage_limit",
@@ -84,8 +92,9 @@ impl Outage {
         format!("{service}_{kind}: {message}")
     }
 
-    pub fn is_github(&self) -> bool {
-        self.agent == GITHUB
+    /// The service out, `None` for an agent.
+    pub fn external(&self) -> Option<Service> {
+        external(&self.agent)
     }
 
     pub fn skip_reason(&self) -> SkipReason {
@@ -179,13 +188,23 @@ impl RunStore {
 
     /// The outage that keeps `agent` from working with its settings.
     pub fn outage(&self, agent: &AgentSettings) -> Option<Outage> {
-        let outages = self.outages().unwrap_or_else(|error| {
-            log::warn!("{error}");
-            Vec::new()
-        });
-        outages
+        self.open_outages()
             .into_iter()
             .find(|outage| outage.service() == service_of(agent))
+    }
+
+    /// None when they cannot be read: an unreadable record holds nothing back.
+    fn open_outages(&self) -> Vec<Outage> {
+        self.outages().unwrap_or_else(|error| {
+            log::warn!("{error}");
+            Vec::new()
+        })
+    }
+
+    /// Whether the agent or service that `Outage::service` names is out.
+    pub fn is_out(&self, service: (&str, Option<&str>)) -> bool {
+        let outages = self.open_outages();
+        outages.iter().any(|outage| outage.service() == service)
     }
 
     /// Records a refused turn: the agent's first begins an outage and the others join it.
@@ -206,6 +225,9 @@ impl RunStore {
             }
             outage.learn(refusal.block, now_ms);
             outage.hold(refusal.automation);
+            if joins && outage.kind == BlockKind::Unreachable {
+                outage.next_check_ms = outage.next_check_ms.max(now_ms + SETTLE_MS);
+            }
             if !joins {
                 outage.model = refusal.agent.model.clone();
                 outage.effort = refusal.agent.effort.clone();
@@ -293,18 +315,42 @@ impl RunStore {
     }
 }
 
-/// What GitHub's outage is recorded and looked up with.
+/// A service that refused an effect because it is out, and how.
+#[derive(Debug, PartialEq)]
+pub struct ServiceOut {
+    /// What the outage is recorded and looked up with.
+    pub service: AgentSettings,
+    pub block: AgentBlock,
+}
+
 pub fn github() -> AgentSettings {
+    service_settings(GITHUB, String::new())
+}
+
+/// Each workspace has its own key, which only it loses or uses up.
+pub fn linear(workspace_id: &str) -> AgentSettings {
+    service_settings(LINEAR, format!("{workspace_id}/"))
+}
+
+fn service_settings(id: &str, model: String) -> AgentSettings {
     AgentSettings {
-        id: GITHUB.into(),
-        model: String::new(),
+        id: id.into(),
+        model,
         effort: None,
         permission: UnattendedPolicy::default(),
     }
 }
 
-/// How `error` says GitHub is out of service, `None` when it is about something else.
-pub fn github_block(error: &ServiceError) -> Option<AgentBlock> {
+fn external(id: &str) -> Option<Service> {
+    match id {
+        GITHUB => Some(Service::Github),
+        LINEAR => Some(Service::Linear),
+        _ => None,
+    }
+}
+
+/// How `error` says its service is out, `None` when it is about something else.
+pub fn service_block(error: &ServiceError) -> Option<AgentBlock> {
     let kind = match error.failure {
         ServiceFailure::Unauthenticated => BlockKind::SignedOut,
         ServiceFailure::RateLimited => BlockKind::UsageLimit,
@@ -316,8 +362,17 @@ pub fn github_block(error: &ServiceError) -> Option<AgentBlock> {
     Some(AgentBlock {
         kind,
         message: error.to_string(),
-        renews_at: None,
+        renews_at: error.retry_after.and_then(renewal),
     })
+}
+
+/// The unix second by which `wait` is over.
+fn renewal(wait: Duration) -> Option<i64> {
+    let renews_at = SystemTime::now()
+        .checked_add(wait)?
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()?;
+    i64::try_from(renews_at.as_secs() + 1).ok()
 }
 
 /// An agent that serves several providers names its models `provider/model`.
@@ -348,9 +403,11 @@ pub async fn automation_outages<R: Runtime>(
             catalog.read()
         };
         let label = |(id, provider): (&str, Option<&str>)| {
+            if let Some(service) = external(id) {
+                return service.to_string();
+            }
             let agent = agents.iter().find(|agent| agent.id == id);
-            let fallback = if id == GITHUB { "GitHub" } else { id };
-            let label = agent.map_or(fallback, |agent| agent.label);
+            let label = agent.map_or(id, |agent| agent.label);
             provider.map_or(label.to_string(), |provider| {
                 format!("{label} ({provider})")
             })
