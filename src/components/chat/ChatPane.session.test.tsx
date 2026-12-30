@@ -33,6 +33,26 @@ describe("ChatPane session", () => {
     );
   });
 
+  it("offers to retry a conversation that could not resume or to start a new one", async () => {
+    const failure = "Could not resume that conversation (its transcript no longer exists)";
+    mocks.invoke.mockImplementation((command: string) =>
+      command === "chat_open" ? Promise.reject(failure) : Promise.resolve(undefined)
+    );
+    render(<ChatPane taskId="t1" agent="claude" folders={["/wt/a"]} />);
+    await screen.findByText(failure);
+    const openedWith = (mode: string) =>
+      waitFor(() =>
+        expect(mocks.invoke).toHaveBeenLastCalledWith(
+          "chat_open",
+          expect.objectContaining({ mode })
+        )
+      );
+    fireEvent.click(screen.getByRole("button", { name: "Restart chat" }));
+    await openedWith("restart");
+    fireEvent.click(await screen.findByRole("button", { name: "New conversation" }));
+    await openedWith("fresh");
+  });
+
   const signedOut = () =>
     snapshot({
       items: [],

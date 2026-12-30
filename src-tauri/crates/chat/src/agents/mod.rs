@@ -34,9 +34,10 @@ pub struct LaunchContext<'a> {
     pub session_store: &'a Path,
 }
 
-/// What a chat open asks for: the conversation to resume (if any), whether the user picked it
-/// explicitly, a saved fork that the agent may not have persisted yet, and the digest of the
-/// conversation it continues from another agent, for a conversation that has not received it.
+/// What a chat open asks for: the conversation to resume (if any), whether it must resume or fail
+/// because the user picked it or it has messages, a saved fork that the agent may not have
+/// persisted yet, and the digest of the conversation it continues from another agent, for a
+/// conversation that has not received it.
 pub struct ChatRequest {
     pub cwd: String,
     pub extra_dirs: Vec<String>,

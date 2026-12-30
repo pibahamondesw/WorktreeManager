@@ -175,6 +175,9 @@ impl ChatRegistry {
         if live_conversation.as_ref() == Some(&remembered.conversation_id) {
             return false;
         }
+        if remembered.written {
+            return true;
+        }
         !Agents::of(app)
             .get(agent)
             .and_then(|adapter| {
@@ -323,10 +326,15 @@ mod tests {
         }
 
         fn remember(&self, slot: &str, conversation: &str) {
+            self.remember_as(slot, conversation, false);
+        }
+
+        fn remember_as(&self, slot: &str, conversation: &str, written: bool) {
             let conversation = Conversation {
                 conversation_id: conversation.into(),
                 cwd: self.cwd(),
                 fork: None,
+                written,
             };
             conversation_store(self.app.handle())
                 .unwrap()
@@ -408,6 +416,16 @@ mod tests {
         let session_id = fixture.start("claude", None).unwrap();
 
         assert_eq!(fixture.tab_of(&session_id).as_deref(), Some(MAIN_TAB));
+    }
+
+    #[test]
+    fn a_main_tab_keeps_a_conversation_with_messages_whose_transcript_is_missing() {
+        let fixture = Fixture::new();
+        fixture.remember_as("claude", "missing", true);
+        let session_id = fixture.start("claude", None).unwrap();
+
+        assert_ne!(fixture.tab_of(&session_id).as_deref(), Some(MAIN_TAB));
+        assert_eq!(fixture.remembered("claude").as_deref(), Some("missing"));
     }
 
     #[test]

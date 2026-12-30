@@ -184,6 +184,7 @@ impl Fixture {
                         conversation_id: "parent".into(),
                         cwd: repositories.folders[0].clone(),
                         fork: None,
+                        written: false,
                     },
                 )
                 .unwrap();
@@ -1171,14 +1172,13 @@ fn codex_model_selection_survives_fresh_sessions_and_is_persisted_on_disk() {
         ChatSetting::Model("economical".into()),
         ChatSetting::Effort("low".into()),
     ] {
-        chat_configure(
+        tauri::async_runtime::block_on(chat_configure(
             fixture.app.handle().clone(),
-            fixture.app.state(),
             "task".into(),
             "codex".into(),
             setting,
             None,
-        )
+        ))
         .unwrap();
     }
     let path = fixture
@@ -1217,14 +1217,13 @@ fn claude_remembers_its_own_model_and_effort_between_chats() {
         ChatSetting::Model("sonnet".into()),
         ChatSetting::Effort("low".into()),
     ] {
-        chat_configure(
+        tauri::async_runtime::block_on(chat_configure(
             fixture.app.handle().clone(),
-            fixture.app.state(),
             "task".into(),
             "claude".into(),
             setting,
             None,
-        )
+        ))
         .unwrap();
     }
 
@@ -1266,14 +1265,13 @@ fn codex_model_selection_ignores_malformed_values_and_reports_save_failures() {
         .unwrap()
         .join("chat-preferences.json");
     fs::create_dir_all(path).unwrap();
-    let error = chat_configure(
+    let error = tauri::async_runtime::block_on(chat_configure(
         fixture.app.handle().clone(),
-        fixture.app.state(),
         "task".into(),
         "codex".into(),
         ChatSetting::Model("economical".into()),
         None,
-    )
+    ))
     .unwrap_err();
     assert!(error.contains("Could not remember the model selection"));
     assert_eq!(
@@ -1282,14 +1280,13 @@ fn codex_model_selection_ignores_malformed_values_and_reports_save_failures() {
     );
     assert_eq!(store.get("codex"), Some(json!({ "model": 42 })));
     store.delete("codex");
-    assert!(chat_configure(
+    assert!(tauri::async_runtime::block_on(chat_configure(
         fixture.app.handle().clone(),
-        fixture.app.state(),
         "task".into(),
         "codex".into(),
         ChatSetting::Effort("low".into()),
         None,
-    )
+    ))
     .is_err());
     assert!(store.get("codex").is_none());
 }
@@ -2520,8 +2517,17 @@ fn a_hand_over_held_to_a_schema_replies_with_its_json_and_closes_for_a_clean_res
     let store = conversation_store(fixture.app.handle()).unwrap();
     assert_eq!(
         store.get("task", &slot, &fixture.repositories.folders[0]),
-        Some(opened.conversation_id)
+        Some(opened.conversation_id.clone())
     );
+    let transcripts = fixture
+        .repositories
+        .dir
+        .join("agent-state/.claude/projects/fixture");
+    fs::write(
+        transcripts.join(format!("{}.jsonl", opened.conversation_id)),
+        json!({ "cwd": fixture.repositories.folders[0] }).to_string(),
+    )
+    .unwrap();
     tauri::async_runtime::block_on(chat_open(
         fixture.app.handle().clone(),
         fixture.app.state(),

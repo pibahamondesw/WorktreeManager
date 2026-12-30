@@ -470,7 +470,8 @@ impl CodexProvider {
         );
     }
 
-    /// A conversation the user picked must resume or fail; never replace it with a new thread.
+    /// A conversation picked by the user or with messages must resume or fail; never replace it
+    /// with a new thread.
     pub fn pinned(mut self) -> Self {
         self.pinned = true;
         self
@@ -786,21 +787,9 @@ impl CodexProvider {
             }
             Call::Resume => match error {
                 Some(error) if self.pinned => {
-                    out.status(ChatStatus::Failed {
-                        message: format!("Could not resume that conversation ({error})."),
-                    });
+                    fail(out, resume_failure(error));
                 }
-                Some(error) => {
-                    let notice = ChatItem::new(
-                        "resume-failed",
-                        ItemKind::Notice,
-                        format!("Could not resume the previous conversation ({error}); started a new one."),
-                    );
-                    out.event(ChatEvent::Items {
-                        items: vec![notice],
-                    });
-                    self.start_thread(out);
-                }
+                Some(_) => self.start_thread(out),
                 None => {
                     self.config_sandbox = Some(result["sandbox"].clone()).filter(|v| !v.is_null());
                     self.adopt_thread(&result["thread"], out);
@@ -2594,7 +2583,7 @@ mod tests {
             json!({ "id": THREAD_CALL, "error": { "code": -32600, "message": "no rollout found" } }),
         );
         request(&out, "thread/start");
-        assert_eq!(snapshot.items[0].kind, ItemKind::Notice);
+        assert!(snapshot.items.is_empty());
     }
 
     #[test]

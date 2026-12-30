@@ -39,7 +39,8 @@ enum Control {
     McpChange,
     McpSignIn(String),
     Interrupt,
-    Ignore,
+    /// The model or effort the user changed to.
+    Select(StartKind, String),
 }
 
 pub struct ClaudeProvider {
@@ -463,6 +464,8 @@ impl ClaudeProvider {
             let fallback = match call {
                 Control::Mode(_) => Some("Could not change permission mode"),
                 Control::Rename => Some("Could not rename the conversation"),
+                Control::Select(StartKind::Model, _) => Some("Could not change the model"),
+                Control::Select(StartKind::Effort, _) => Some("Could not change the effort"),
                 _ => None,
             };
             if let Some(fallback) = fallback {
@@ -548,10 +551,7 @@ impl ClaudeProvider {
                 }
             }
             Control::StartWith(applied) => {
-                match applied.kind {
-                    StartKind::Model => self.controls.model = Some(applied.value),
-                    StartKind::Effort => self.controls.effort = Some(applied.value),
-                }
+                self.adopt_selection(applied.kind, applied.value);
                 self.apply_initial_selection(out);
             }
             Control::Settings => {
@@ -595,7 +595,18 @@ impl ClaudeProvider {
                 }
                 _ => self.refresh_mcp(out),
             },
-            Control::Rename | Control::Interrupt | Control::Ignore => {}
+            Control::Select(kind, value) => {
+                self.adopt_selection(kind, value);
+                out.controls(&self.controls);
+            }
+            Control::Rename | Control::Interrupt => {}
+        }
+    }
+
+    fn adopt_selection(&mut self, kind: StartKind, value: String) {
+        match kind {
+            StartKind::Model => self.controls.model = Some(value),
+            StartKind::Effort => self.controls.effort = Some(value),
         }
     }
 
@@ -1234,18 +1245,16 @@ impl ChatProvider for ClaudeProvider {
             ChatSetting::Model(model) => {
                 self.control(
                     out,
-                    Control::Ignore,
+                    Control::Select(StartKind::Model, model.clone()),
                     json!({ "subtype": "set_model", "model": model }),
                 );
-                self.controls.model = Some(model.clone());
             }
             ChatSetting::Effort(effort) => {
                 self.control(
                     out,
-                    Control::Ignore,
+                    Control::Select(StartKind::Effort, effort.clone()),
                     json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": effort } }),
                 );
-                self.controls.effort = Some(effort.clone());
             }
             ChatSetting::Mode(mode) => {
                 if !self.controls.modes.iter().any(|m| &m.id == mode) {
@@ -1258,8 +1267,13 @@ impl ChatProvider for ClaudeProvider {
                 );
             }
         }
-        out.controls(&self.controls);
         Ok(())
+    }
+
+    fn configuring(&self) -> bool {
+        self.calls
+            .values()
+            .any(|call| matches!(call, Control::Select(..)))
     }
 
     fn compact(
@@ -4970,6 +4984,42 @@ mod tests {
         let mut out = ProviderOutput::default();
         assert!(provider.configure(&ChatSetting::Hooks, &mut out).is_err());
         assert!(out.writes.is_empty());
+    }
+
+    #[test]
+    fn a_model_or_effort_shows_once_claude_takes_it_and_tells_when_it_does_not() {
+        for (setting, fallback) in [
+            (
+                ChatSetting::Model("haiku".into()),
+                "Could not change the model",
+            ),
+            (
+                ChatSetting::Effort("low".into()),
+                "Could not change the effort",
+            ),
+        ] {
+            let (mut provider, mut snapshot) = initialized();
+            let shown = |snapshot: &ChatSnapshot| {
+                let controls = snapshot.controls.clone();
+                (controls.model, controls.effort)
+            };
+            let before = shown(&snapshot);
+            for (subtype, taken) in [("error", false), ("success", true)] {
+                let mut out = ProviderOutput::default();
+                provider.configure(&setting, &mut out).unwrap();
+                assert!(provider.configuring());
+                assert_eq!(shown(&snapshot), before);
+                let id = written(&out)[0]["request_id"].clone();
+                feed(
+                    &mut provider,
+                    &mut snapshot,
+                    json!({ "type": "control_response", "response": { "subtype": subtype, "request_id": id } }),
+                );
+                assert!(!provider.configuring());
+                assert_eq!(shown(&snapshot) != before, taken);
+                assert_eq!(snapshot.items.last().unwrap().text, fallback);
+            }
+        }
     }
 
     #[test]

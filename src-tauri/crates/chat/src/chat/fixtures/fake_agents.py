@@ -30,8 +30,15 @@ import fake_opencode
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONVERSATIONS = os.path.join(HERE, "conversations")
 MODELS = ["basic", "smart"]
+# Every agent lists it and refuses to run it.
+LOCKED = "locked"
+OFFERED = MODELS + [LOCKED]
 EFFORTS = ["low", "high"]
 REFUSAL = "the provider refused this turn"
+
+
+def refusal_of(model):
+    return "the model is locked" if model == LOCKED else "unknown model " + model
 
 
 def send(message):
@@ -226,9 +233,9 @@ class Claude(Agent):
         response, error = {}, None
         subtype = request["subtype"]
         if subtype == "initialize":
-            response = {"models": [{"value": model, "supportedEffortLevels": EFFORTS} for model in MODELS]}
+            response = {"models": [{"value": model, "supportedEffortLevels": EFFORTS} for model in OFFERED]}
         elif subtype == "set_model" and request["model"] not in MODELS:
-            error = "unknown model"
+            error = refusal_of(request["model"])
         elif subtype == "set_model":
             self.model = request["model"]
         elif subtype == "apply_flag_settings":
@@ -262,9 +269,10 @@ class Claude(Agent):
         if not exists(self.conversation):
             create(identifier=self.conversation)
         super().finish(reply)
-        self.adopt(load(self.conversation))
 
     def end_turn(self, _, reply):
+        if exists(self.conversation):
+            self.adopt(load(self.conversation))
         result = {"type": "result", "subtype": "success", "is_error": False, "result": reply}
         if "--json-schema" in self.args:
             result["structured_output"] = json.loads(reply)
@@ -315,7 +323,7 @@ class Codex(Agent):
 
     def model_list(self):
         efforts = [{"reasoningEffort": effort} for effort in EFFORTS]
-        return {"data": [{"id": model, "supportedReasoningEfforts": efforts} for model in MODELS]}
+        return {"data": [{"id": model, "supportedReasoningEfforts": efforts} for model in OFFERED]}
 
     def config_read(self):
         return {"config": {"model": MODELS[0], "model_reasoning_effort": EFFORTS[0]}}
@@ -355,7 +363,7 @@ class Codex(Agent):
         self.read_only = self.params["sandboxPolicy"]["type"] == "readOnly"
         self.unattended = self.params["approvalPolicy"] == "never"
         if self.model not in MODELS:
-            return self.fail("unknown model " + self.model)
+            return self.fail(refusal_of(self.model))
         self.receive(str(uuid.uuid4()), self.params["input"], "outputSchema" in self.params)
 
     def start_turn(self):
@@ -444,7 +452,7 @@ class Acp(Agent):
         def select(name, category, current, values):
             return {"id": name, "category": category, "type": "select", "currentValue": current,
                     "options": [{"value": value} for value in values]}
-        return {"configOptions": [select("model", "model", self.model, MODELS),
+        return {"configOptions": [select("model", "model", self.model, OFFERED),
                                   select("effort", "thought_level", self.effort, EFFORTS)]}
 
     def adopt(self, conversation):
@@ -467,6 +475,8 @@ class Acp(Agent):
         return adopted
 
     def session_set_config_option(self):
+        if self.params["value"] == LOCKED:
+            return self.fail(refusal_of(LOCKED))
         setattr(self, self.params["configId"], self.params["value"])
         return self.settings()
 

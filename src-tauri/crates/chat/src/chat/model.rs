@@ -866,6 +866,11 @@ impl ProviderOutput {
     }
 }
 
+/// Why a session that had to resume a conversation failed.
+pub fn resume_failure(reason: &str) -> String {
+    format!("Could not resume that conversation ({reason})")
+}
+
 pub const INTERRUPTED_NOTICE: &str = "Interrupted";
 /// A user message waiting for the turn in progress to end.
 pub const QUEUED: &str = "queued";
@@ -959,7 +964,13 @@ pub trait ChatProvider: Send {
     ) -> Result<(), String> {
         Err("This agent does not queue messages".into())
     }
+    /// Changes a setting. An agent that answers later shows the new value once it takes it, or
+    /// an error item when it refuses it.
     fn configure(&mut self, setting: &ChatSetting, out: &mut ProviderOutput) -> Result<(), String>;
+    /// The agent has yet to answer a change of settings.
+    fn configuring(&self) -> bool {
+        false
+    }
     fn compact(
         &mut self,
         instructions: Option<&str>,
