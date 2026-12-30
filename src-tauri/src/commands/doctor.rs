@@ -16,9 +16,10 @@ use std::path::{Path, PathBuf};
 use crate::commands::detected_setup::detect_package_manager;
 use crate::commands::doppler::repo_uses_doppler;
 use crate::commands::editor::gui_app_exists;
-use crate::commands::github::{authentication, run_gh, GithubError, GithubFailure};
+use crate::commands::github::{authentication, run_gh};
 use crate::commands::login_shell::{remember_availability, LoginShell};
 use crate::commands::profile_environment::profile_environments;
+use wtm_base::service::{ServiceError, ServiceFailure};
 
 #[derive(serde::Serialize)]
 pub struct CliProbe {
@@ -86,8 +87,8 @@ pub async fn doctor_probe(
     .map_err(|e| format!("Doctor probe task failed: {e}"))
 }
 
-fn unverified_session(error: GithubError) -> Option<String> {
-    (error.failure != GithubFailure::Unauthenticated).then(|| error.into())
+fn unverified_session(error: ServiceError) -> Option<String> {
+    (error.failure != ServiceFailure::Unauthenticated).then(|| error.into())
 }
 
 /// Emits `name<TAB>path<TAB>version` per binary. Tabs are stripped from the version line so the
@@ -254,11 +255,11 @@ mod tests {
     #[test]
     fn only_a_rejected_session_asks_to_sign_in() {
         assert_eq!(
-            unverified_session(GithubError::from_exit(Some(4), "")),
+            unverified_session(ServiceError::from_gh_exit(Some(4), "")),
             None
         );
         assert_eq!(
-            unverified_session(GithubError::timed_out()).as_deref(),
+            unverified_session(ServiceError::gh_timed_out()).as_deref(),
             Some("GitHub command timed out")
         );
     }

@@ -14,6 +14,7 @@ use super::*;
 use crate::agent_catalog::{fixtures::missing_agents, AgentCatalog};
 use crate::definition::AutomationEntry;
 use crate::store::AutomationState;
+use wtm_base::service::{Service, ServiceFailure};
 
 const TOKEN: &str = "circle_secret_123";
 const T0: &str = "2026-11-10T12:00:00.000Z";
@@ -114,12 +115,12 @@ impl Executor for FakeExecutor {
 /// Answers each path with what it was given, `{items: []}` otherwise, and records the paths.
 #[derive(Default)]
 struct FakeCircleci {
-    answers: Mutex<HashMap<String, Result<Value, String>>>,
+    answers: Mutex<HashMap<String, Result<Value, ServiceError>>>,
     asked: Mutex<Vec<String>>,
 }
 
 impl FakeCircleci {
-    fn answer(&self, path: &str, answer: Result<Value, String>) {
+    fn answer(&self, path: &str, answer: Result<Value, ServiceError>) {
         self.answers.lock().unwrap().insert(path.into(), answer);
     }
 
@@ -136,7 +137,7 @@ impl CircleciApi for FakeCircleci {
         }
     }
 
-    fn get(&self, path: &str) -> Result<Value, String> {
+    fn get(&self, path: &str) -> Result<Value, ServiceError> {
         self.asked.lock().unwrap().push(path.into());
         self.answers
             .lock()
@@ -146,7 +147,7 @@ impl CircleciApi for FakeCircleci {
             .unwrap_or_else(|| Ok(json!({ "items": [] })))
     }
 
-    fn download(&self, url: &str) -> Result<Value, String> {
+    fn download(&self, url: &str) -> Result<Value, ServiceError> {
         self.get(url)
     }
 }
@@ -786,7 +787,7 @@ fn readers_page_and_cut_what_circleci_answers() {
     assert_eq!(reader.pipelines("gh/acme/api", at(T0)).unwrap().len(), 3);
 
     fake.answer("/v2/workflow/w/job", Ok(json!({ "items": [{ "id": 1 }] })));
-    let unexpected = reader.jobs("w").unwrap_err();
+    let unexpected = reader.jobs("w").unwrap_err().to_string();
     assert!(
         unexpected.starts_with("Unexpected CircleCI answer: "),
         "{unexpected}"
@@ -813,16 +814,24 @@ struct Server {
 
 /// Answers one request per response, in order, then stops listening.
 fn serve(responses: Vec<(u16, String)>) -> Server {
+    let without_headers = responses
+        .into_iter()
+        .map(|(status, body)| (status, "", body))
+        .collect();
+    serve_with_headers(without_headers)
+}
+
+fn serve_with_headers(responses: Vec<(u16, &'static str, String)>) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let requests = Arc::new(Mutex::new(Vec::new()));
     let seen = requests.clone();
     thread::spawn(move || {
-        for (status, body) in responses {
+        for (status, headers, body) in responses {
             let (mut stream, _) = listener.accept().unwrap();
             seen.lock().unwrap().push(read_head(&mut stream));
             let answer = format!(
-                "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} Answer\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             stream.write_all(answer.as_bytes()).unwrap();
@@ -888,7 +897,7 @@ fn failures_never_carry_the_token() {
     ]);
     let circleci = RestCircleci::at(token(Ok(Some(TOKEN))), &server.url);
     let mut failures: Vec<String> = (0..3)
-        .map(|_| circleci.get("/v2/me").unwrap_err())
+        .map(|_| circleci.get("/v2/me").unwrap_err().to_string())
         .collect();
     assert_eq!(
         failures,
@@ -899,7 +908,7 @@ fn failures_never_carry_the_token() {
         ]
     );
     let unreachable = RestCircleci::at(token(Ok(Some(TOKEN))), "http://127.0.0.1:9");
-    let failure = unreachable.get("/v2/me").unwrap_err();
+    let failure = unreachable.get("/v2/me").unwrap_err().to_string();
     assert!(
         failure.starts_with("CircleCI could not be reached: "),
         "{failure}"
@@ -915,7 +924,7 @@ fn failures_never_carry_the_token() {
         ),
     ] {
         let circleci = RestCircleci::at(token(saved), "http://127.0.0.1:9");
-        assert_eq!(circleci.get("/v2/me").unwrap_err(), expected);
+        assert_eq!(circleci.get("/v2/me").unwrap_err().to_string(), expected);
     }
     for failure in &failures {
         assert!(!failure.contains(TOKEN));
@@ -985,4 +994,67 @@ fn the_token_is_saved_and_removed_but_never_read_back_by_the_interface() {
         circleci_token_saved(state()),
         Err("Failed to read from keychain: denied".into())
     );
+}
+
+#[test]
+fn a_rate_limited_token_is_not_used_again_until_circleci_allows_it() {
+    let server = serve_with_headers(vec![
+        (429, "Retry-After: 0\r\n", String::new()),
+        (429, "Retry-After: 3000\r\n", String::new()),
+        (200, "", "[]".into()),
+    ]);
+    let circleci = RestCircleci::at(token(Ok(Some(TOKEN))), &server.url);
+    let refused = || circleci.get("/v2/me").unwrap_err();
+
+    let first = refused();
+    assert_eq!(first.failure, ServiceFailure::RateLimited);
+    assert_eq!(
+        first.to_string(),
+        "CircleCI is rate limiting requests for 0 s"
+    );
+    assert_eq!(refused().retry_after.unwrap().as_secs(), 3000);
+    assert!(refused().retry_after.unwrap().as_secs() > 2900);
+    assert_eq!(server.requests.lock().unwrap().len(), 2);
+
+    circleci
+        .download(&format!("{}/output", server.url))
+        .unwrap();
+}
+
+#[test]
+fn a_failed_request_tells_its_kind() {
+    let server = serve(vec![
+        (401, "Invalid token provided.".into()),
+        (404, json!({ "message": "Project not found" }).to_string()),
+        (503, String::new()),
+    ]);
+    let circleci = RestCircleci::at(token(Ok(Some(TOKEN))), &server.url);
+    for failure in [
+        ServiceFailure::Unauthenticated,
+        ServiceFailure::NoAccess,
+        ServiceFailure::Transient,
+    ] {
+        let error = circleci.get("/v2/me").unwrap_err();
+        assert_eq!(error.service, Some(Service::Circleci));
+        assert_eq!(error.failure, failure);
+    }
+}
+
+#[test]
+fn a_rate_limited_poll_waits_as_long_as_circleci_asks() {
+    let mut harness = Harness::new();
+    harness.scratch.define("listener", LISTENER);
+    harness.scratch.set_state("listener", true, Some(T0));
+    let wait = std::time::Duration::from_secs(1800);
+    let limited = ServiceError::rate_limited(Service::Circleci, "requests", Some(wait));
+    harness
+        .circleci
+        .answer("/v2/project/gh/acme/api/pipeline", Err(limited));
+
+    harness.poll(0);
+    assert_eq!(harness.circleci.asked().len(), 1);
+    harness.poll(1799);
+    assert_eq!(harness.circleci.asked().len(), 0);
+    harness.poll(1800);
+    assert_eq!(harness.circleci.asked().len(), 1);
 }

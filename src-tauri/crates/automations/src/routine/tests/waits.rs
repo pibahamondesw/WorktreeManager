@@ -9,7 +9,7 @@ use crate::store::events::{ItemState, LoggedEvent};
 use crate::store::Actor;
 use crate::wait::{signal, Signal, SignaledStep, Watch, WatchVerdict, Watcher, Watchers};
 use crate::watchers::{registry, WatchForge};
-use wtm_base::github::GithubError;
+use wtm_base::service::ServiceError;
 
 const ITEMS_AB: &str = r#"{"items":[{"id":"a","version":"1"},{"id":"b","version":"1"}]}"#;
 
@@ -783,13 +783,13 @@ fn an_event_wait_parks_until_its_watcher_decides_and_its_evidence_reaches_the_ne
 struct Unreachable;
 
 impl WatchForge for Unreachable {
-    fn graphql(&self, _: &str, _: Value) -> Result<Value, GithubError> {
+    fn graphql(&self, _: &str, _: Value) -> Result<Value, ServiceError> {
         unreachable!("a Test run asked GitHub")
     }
-    fn branch_pull_request(&self, _: &Path, _: &str) -> Result<Option<String>, GithubError> {
+    fn branch_pull_request(&self, _: &Path, _: &str) -> Result<Option<String>, ServiceError> {
         unreachable!("a Test run asked GitHub")
     }
-    fn comment(&self, _: &str, _: &str) -> Result<(), GithubError> {
+    fn comment(&self, _: &str, _: &str) -> Result<(), ServiceError> {
         unreachable!("a Test run asked GitHub")
     }
     fn integrated(&self, _: &Path, _: u64, _: &str, _: &str) -> Result<bool, String> {
@@ -959,7 +959,7 @@ fn a_test_run_stages_a_script_watcher_without_running_it() {
 struct ClosedPullRequest;
 
 impl WatchForge for ClosedPullRequest {
-    fn graphql(&self, _: &str, _: Value) -> Result<Value, GithubError> {
+    fn graphql(&self, _: &str, _: Value) -> Result<Value, ServiceError> {
         let pr = json!({
             "url": "https://github.com/o/r/pull/7", "number": 7, "state": "CLOSED",
             "mergedAt": null, "headRefOid": "abc", "baseRefName": "main", "mergeable": "MERGEABLE",
@@ -969,10 +969,10 @@ impl WatchForge for ClosedPullRequest {
         });
         Ok(json!({ "data": { "repo0": { "pr7": pr } } }))
     }
-    fn branch_pull_request(&self, _: &Path, _: &str) -> Result<Option<String>, GithubError> {
+    fn branch_pull_request(&self, _: &Path, _: &str) -> Result<Option<String>, ServiceError> {
         Ok(Some("https://github.com/o/r/pull/7".into()))
     }
-    fn comment(&self, _: &str, _: &str) -> Result<(), GithubError> {
+    fn comment(&self, _: &str, _: &str) -> Result<(), ServiceError> {
         unreachable!("no review is requested")
     }
     fn integrated(&self, _: &Path, _: u64, _: &str, _: &str) -> Result<bool, String> {

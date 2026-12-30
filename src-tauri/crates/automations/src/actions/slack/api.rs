@@ -4,14 +4,13 @@
 //! reactions, and a single message someone reacted to. The token is asked for on each
 //! request and never leaves the `Authorization` header.
 
-use std::collections::HashMap;
-use std::fmt::{Display, Formatter};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use wtm_base::service::{send_for_json, RateLimits, Service, ServiceError, ServiceFailure};
 
 pub(super) const API: &str = "https://slack.com/api";
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -27,54 +26,28 @@ const REJECTED_TOKEN_ERRORS: [&str; 5] = [
     "token_revoked",
     "token_expired",
 ];
+const NO_ACCESS_ERRORS: [&str; 6] = [
+    "missing_scope",
+    "not_in_channel",
+    "channel_not_found",
+    "access_denied",
+    "no_permission",
+    "not_allowed_token_type",
+];
+const SERVER_ERRORS: [&str; 4] = [
+    "internal_error",
+    "fatal_error",
+    "service_unavailable",
+    "request_timeout",
+];
 
 /// Reads the Slack user token from Keychain.
 pub type TokenReader = Arc<dyn Fn() -> Result<Option<String>, String> + Send + Sync>;
 
-/// Why Slack did not answer.
-#[derive(Clone, Debug, PartialEq)]
-pub enum SlackError {
-    /// Slack wants no more calls to `method` for `retry_after`.
-    RateLimited {
-        method: String,
-        retry_after: Duration,
-    },
-    /// Slack no longer accepts the token.
-    TokenRejected(String),
-    Failed(String),
-}
-
-impl Display for SlackError {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::RateLimited {
-                method,
-                retry_after,
-            } => {
-                let seconds = retry_after.as_secs_f64().ceil();
-                write!(f, "Slack is rate limiting {method} for {seconds} s")
-            }
-            Self::TokenRejected(error) | Self::Failed(error) => f.write_str(error),
-        }
-    }
-}
-
-impl From<String> for SlackError {
-    fn from(error: String) -> Self {
-        Self::Failed(error)
-    }
-}
-
-impl From<SlackError> for String {
-    fn from(error: SlackError) -> Self {
-        error.to_string()
-    }
-}
-
 /// Slack's Web API as Slack event triggers reach it.
 pub trait SlackApi: Send + Sync {
     /// Slack's answer to `method` with `query`, when it is `ok`.
-    fn call(&self, method: &str, query: &[(&str, String)]) -> Result<Value, SlackError>;
+    fn call(&self, method: &str, query: &[(&str, String)]) -> Result<Value, ServiceError>;
     /// The token calls are made with, to tell when it changes; `None` without a readable one.
     fn token(&self) -> Option<String>;
 }
@@ -215,7 +188,7 @@ impl SlackReader {
         Self { api }
     }
 
-    pub fn account(&self) -> Result<SlackAccount, SlackError> {
+    pub fn account(&self) -> Result<SlackAccount, ServiceError> {
         let answer = self.api.call("auth.test", &[])?;
         let account: SlackAccount = parse(answer)?;
         if account.user_id.is_empty() {
@@ -224,7 +197,7 @@ impl SlackReader {
         Ok(account)
     }
 
-    pub fn channel(&self, id: &str) -> Result<Channel, SlackError> {
+    pub fn channel(&self, id: &str) -> Result<Channel, ServiceError> {
         let answer = self
             .api
             .call("conversations.info", &[("channel", id.to_string())])?;
@@ -232,7 +205,7 @@ impl SlackReader {
     }
 
     /// The messages of `channel` posted after `oldest`, newest first, as far as a few pages go.
-    pub fn history(&self, channel: &str, oldest: &str) -> Result<Vec<Message>, SlackError> {
+    pub fn history(&self, channel: &str, oldest: &str) -> Result<Vec<Message>, ServiceError> {
         let query = [
             ("channel", channel.to_string()),
             ("oldest", oldest.to_string()),
@@ -246,7 +219,7 @@ impl SlackReader {
         channel: &str,
         thread_ts: &str,
         oldest: &str,
-    ) -> Result<Vec<Message>, SlackError> {
+    ) -> Result<Vec<Message>, ServiceError> {
         let query = [
             ("channel", channel.to_string()),
             ("ts", thread_ts.to_string()),
@@ -256,7 +229,7 @@ impl SlackReader {
     }
 
     /// The message `ts` of `channel`, at the top of the channel or in a thread.
-    pub fn message(&self, channel: &str, ts: &str) -> Result<Message, SlackError> {
+    pub fn message(&self, channel: &str, ts: &str) -> Result<Message, ServiceError> {
         let query = [
             ("channel", channel.to_string()),
             ("latest", ts.to_string()),
@@ -281,7 +254,7 @@ impl SlackReader {
     /// The messages that mention `user`, newest first, until one is not after `since` or a few
     /// pages were read. A bot's mention may only be in its blocks or attachments, so the text is
     /// not checked again.
-    pub fn mentions(&self, user: &str, since: &str) -> Result<Vec<Mention>, SlackError> {
+    pub fn mentions(&self, user: &str, since: &str) -> Result<Vec<Mention>, ServiceError> {
         let mut mentions = Vec::new();
         for page in 1..=MAX_PAGES {
             let query = [
@@ -322,7 +295,7 @@ impl SlackReader {
         &self,
         user: &str,
         known: impl Fn(&str) -> bool,
-    ) -> Result<Vec<ReactedItem>, SlackError> {
+    ) -> Result<Vec<ReactedItem>, ServiceError> {
         let query = [
             ("user", user.to_string()),
             ("full", "true".to_string()),
@@ -346,7 +319,11 @@ impl SlackReader {
         Ok(items)
     }
 
-    fn messages(&self, method: &str, query: &[(&str, String)]) -> Result<Vec<Message>, SlackError> {
+    fn messages(
+        &self,
+        method: &str,
+        query: &[(&str, String)],
+    ) -> Result<Vec<Message>, ServiceError> {
         let mut query = query.to_vec();
         query.push(("limit", PAGE_SIZE.to_string()));
         let mut messages = Vec::new();
@@ -371,7 +348,7 @@ impl SlackReader {
         query: &[(&str, String)],
         field: &str,
         cursor: Option<String>,
-    ) -> Result<(Vec<T>, Option<String>), SlackError> {
+    ) -> Result<(Vec<T>, Option<String>), ServiceError> {
         let mut query = query.to_vec();
         if let Some(cursor) = cursor {
             query.push(("cursor", cursor));
@@ -413,9 +390,17 @@ fn normalized(mut mention: Mention) -> Mention {
     mention
 }
 
-fn parse<T: DeserializeOwned>(value: Value) -> Result<T, SlackError> {
-    serde_json::from_value(value)
-        .map_err(|error| format!("Unexpected Slack answer: {error}").into())
+fn failed(failure: ServiceFailure, message: String) -> ServiceError {
+    ServiceError::new(Service::Slack, failure, message)
+}
+
+fn parse<T: DeserializeOwned>(value: Value) -> Result<T, ServiceError> {
+    serde_json::from_value(value).map_err(|error| {
+        failed(
+            ServiceFailure::Other,
+            format!("Unexpected Slack answer: {error}"),
+        )
+    })
 }
 
 /// Slack's Web API over HTTPS, outside the webview so it works with the window hidden.
@@ -423,8 +408,8 @@ pub struct RestSlack {
     token: TokenReader,
     pub(super) root: String,
     client: reqwest::blocking::Client,
-    /// The methods Slack is rate limiting, for which token and until when.
-    limits: Mutex<HashMap<String, (String, Instant)>>,
+    /// The tokens Slack is rate limiting, each for a method.
+    limits: RateLimits<(String, String)>,
 }
 
 impl RestSlack {
@@ -440,15 +425,16 @@ impl RestSlack {
                 .timeout(TIMEOUT)
                 .build()
                 .unwrap_or_default(),
-            limits: Mutex::default(),
+            limits: RateLimits::default(),
         }
     }
 
-    fn saved_token(&self) -> Result<String, String> {
+    fn saved_token(&self) -> Result<String, ServiceError> {
         (self.token)()?
             .filter(|token| !token.trim().is_empty())
             .ok_or_else(|| {
-                "No Slack token is saved; add one in Settings > Integrations > Slack".into()
+                let missing = "No Slack token is saved; add one in Settings > Integrations > Slack";
+                failed(ServiceFailure::Unauthenticated, missing.into())
             })
     }
 
@@ -457,121 +443,83 @@ impl RestSlack {
         method: &str,
         query: &[(&str, String)],
         token: &str,
-    ) -> Result<Value, SlackError> {
+    ) -> Result<Value, ServiceError> {
         let url = reqwest::Url::parse_with_params(&format!("{}/{method}", self.root), query)
-            .map_err(|error| format!("Slack could not be reached: {error}"))?;
+            .map_err(|error| {
+                let message = format!("Slack could not be reached: {error}");
+                failed(ServiceFailure::Other, message)
+            })?;
         self.answer(method, self.client.get(url).bearer_auth(token))
     }
 
     /// Slack's answer to POSTing `method` without parameters, as `apps.connections.open` wants.
-    pub fn post(&self, method: &str) -> Result<Value, SlackError> {
+    pub fn post(&self, method: &str) -> Result<Value, ServiceError> {
         let token = self.saved_token()?;
         let request = self
             .client
             .post(format!("{}/{method}", self.root))
             .bearer_auth(&token);
         self.answer(method, request)
-            .map_err(|error| redact(error, &token))
-    }
-
-    /// Fails without calling Slack while it is rate limiting `method` for `token`.
-    fn check_limit(&self, method: &str, token: &str) -> Result<(), SlackError> {
-        let limits = self.limits.lock().unwrap_or_else(PoisonError::into_inner);
-        let retry_after = limits
-            .get(method)
-            .filter(|(limited, _)| limited == token)
-            .map(|(_, until)| until.saturating_duration_since(Instant::now()))
-            .filter(|wait| !wait.is_zero());
-        match retry_after {
-            Some(retry_after) => Err(SlackError::RateLimited {
-                method: method.into(),
-                retry_after,
-            }),
-            None => Ok(()),
-        }
-    }
-
-    fn remember_limit(&self, token: &str, error: &SlackError) {
-        if let SlackError::RateLimited {
-            method,
-            retry_after,
-        } = error
-        {
-            self.limits
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(
-                    method.clone(),
-                    (token.into(), Instant::now() + *retry_after),
-                );
-        }
+            .map_err(|error| error.redacting(&token))
     }
 
     fn answer(
         &self,
         method: &str,
         request: reqwest::blocking::RequestBuilder,
-    ) -> Result<Value, SlackError> {
-        let response = request
-            .send()
-            .map_err(|error| format!("Slack could not be reached: {error}"))?;
-        let status = response.status();
-        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            return Err(match retry_after(response.headers()) {
-                Some(retry_after) => SlackError::RateLimited {
-                    method: method.into(),
-                    retry_after,
-                },
-                None => format!("Slack is rate limiting {method}").into(),
-            });
+    ) -> Result<Value, ServiceError> {
+        let answer = send_for_json(Service::Slack, request)?;
+        let status = answer.status;
+        let failure = ServiceFailure::of_status(status);
+        if failure == ServiceFailure::RateLimited {
+            return Err(rate_limited(method, answer.retry_after));
         }
-        let answer: Value =
-            serde_json::from_str(&response.text().unwrap_or_default()).unwrap_or(Value::Null);
-        if !status.is_success() || answer.is_null() {
-            return Err(format!("Slack answered {method} with {status}").into());
+        let body = answer.body;
+        if !status.is_success() || body.is_null() {
+            return Err(failed(
+                failure,
+                format!("Slack answered {method} with {status}"),
+            ));
         }
-        if answer["ok"] != true {
-            let error = answer["error"].as_str().unwrap_or("no details");
-            let needed = answer["needed"]
+        if body["ok"] != true {
+            let error = body["error"].as_str().unwrap_or("no details");
+            let needed = body["needed"]
                 .as_str()
                 .map(|scope| format!(" (needs {scope})"))
                 .unwrap_or_default();
             let message = format!("Slack answered {method}: {error}{needed}");
-            return Err(if REJECTED_TOKEN_ERRORS.contains(&error) {
-                SlackError::TokenRejected(message)
-            } else {
-                message.into()
-            });
+            return Err(failed(failure_of(error), message));
         }
-        Ok(answer)
+        Ok(body)
     }
 }
 
-fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
-    let seconds: u32 = headers
-        .get(reqwest::header::RETRY_AFTER)?
-        .to_str()
-        .ok()?
-        .trim()
-        .parse()
-        .ok()?;
-    Some(Duration::from_secs(seconds.into()))
+fn rate_limited(method: &str, retry_after: Option<Duration>) -> ServiceError {
+    ServiceError::rate_limited(Service::Slack, method, retry_after)
 }
 
-fn redact(error: SlackError, token: &str) -> SlackError {
-    match error {
-        SlackError::Failed(message) => SlackError::Failed(message.replace(token, "<redacted>")),
-        known => known,
+fn failure_of(error: &str) -> ServiceFailure {
+    if REJECTED_TOKEN_ERRORS.contains(&error) {
+        ServiceFailure::Unauthenticated
+    } else if NO_ACCESS_ERRORS.contains(&error) {
+        ServiceFailure::NoAccess
+    } else if SERVER_ERRORS.contains(&error) {
+        ServiceFailure::Transient
+    } else {
+        ServiceFailure::Other
     }
 }
 
 impl SlackApi for RestSlack {
-    fn call(&self, method: &str, query: &[(&str, String)]) -> Result<Value, SlackError> {
+    fn call(&self, method: &str, query: &[(&str, String)]) -> Result<Value, ServiceError> {
         let token = self.saved_token()?;
-        self.check_limit(method, &token)?;
+        let limited = (token.clone(), method.to_string());
+        if let Some(wait) = self.limits.remaining(&limited) {
+            return Err(rate_limited(method, Some(wait)));
+        }
         self.fetch(method, query, &token).map_err(|error| {
-            self.remember_limit(&token, &error);
-            redact(error, &token)
+            self.limits.remember(limited, &error);
+            error.redacting(&token)
         })
     }
 

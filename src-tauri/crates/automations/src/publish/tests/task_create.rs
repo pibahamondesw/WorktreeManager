@@ -630,10 +630,10 @@ fn a_test_run_shows_a_placeholder_for_the_issue_branch() {
 }
 
 /// `origin` has the branch, but stops answering after `answers` queries.
-fn origin_lost_after(answers: usize, out: Option<GithubFailure>) -> Arc<FakeForge> {
+fn origin_lost_after(answers: usize, out: Option<ServiceFailure>) -> Arc<FakeForge> {
     Arc::new(FakeForge {
         remote_head: Some("abc".into()),
-        remote_error: Some(github_error(GithubFailure::Transient)),
+        remote_error: Some(github_error(ServiceFailure::Transient)),
         remote_answers: answers,
         out: out.map(github_error),
         ..FakeForge::at("abc")
@@ -657,7 +657,7 @@ fn creations(bridge: &FakeBridge) -> usize {
 
 #[test]
 fn a_task_whose_origin_cannot_be_read_waits_for_github_before_creating_anything() {
-    let forge = origin_lost_after(0, Some(GithubFailure::Transient));
+    let forge = origin_lost_after(0, Some(ServiceFailure::Transient));
     let bridge = Arc::new(tasks_bridge(Vec::new()));
     let run = triaged("");
     let effects = vec![Effect::TaskCreate(review())];
@@ -696,7 +696,7 @@ fn a_task_created_before_github_went_out_is_reused_when_it_is_back() {
     let run = triaged("");
     let effects = vec![Effect::TaskCreate(review())];
     let bridge = Arc::new(tasks_bridge(Vec::new()));
-    let forge = origin_lost_after(1, Some(GithubFailure::Transient));
+    let forge = origin_lost_after(1, Some(ServiceFailure::Transient));
 
     let (published, recorded) =
         run.try_publish(&mut publisher(&forge, &bridge), 1, effects.clone());
@@ -717,7 +717,7 @@ fn a_task_created_before_github_went_out_is_reused_when_it_is_back() {
 fn failed_creation(effect: TaskCreateEffect) -> Result<StepReport, AgentBlock> {
     let forge = Arc::new(FakeForge {
         remote_head: Some("abc".into()),
-        out: Some(github_error(GithubFailure::Transient)),
+        out: Some(github_error(ServiceFailure::Transient)),
         ..FakeForge::at("abc")
     });
     let bridge = Arc::new(FakeBridge::answering(|method, _| match method {

@@ -7,6 +7,7 @@ import { Operations, CreateTaskInput } from "./operations";
 import { openEditorForWorktree } from "./openEditor";
 import { archiveTaskNote, ensureTaskNote } from "./notes";
 import { LinearService } from "./linear";
+import { UnreachableError } from "./linearFailure";
 import { restorePinnedPlace, restoreTaskPin } from "./taskPins";
 import { compareTaskPins, normalizeTasks } from "../utils";
 import { taskNoteFileName } from "./notes";
@@ -1811,6 +1812,12 @@ describe("createIssue", () => {
     await expect(operations.createIssue("w1", attempt)).rejects.toMatchObject({
       code: "linear_failed",
       message: "Linear did not answer within 60s",
+      details: undefined,
+    });
+    create.mockRejectedValueOnce(new UnreachableError("Linear could not be reached: offline"));
+    await expect(operations.createIssue("w1", attempt)).rejects.toMatchObject({
+      code: "linear_failed",
+      details: { service: "linear", failure: "transient" },
     });
   });
 

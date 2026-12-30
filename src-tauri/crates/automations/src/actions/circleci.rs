@@ -1,7 +1,7 @@
 //! CircleCI workflows and jobs that fail or finish fire the automations whose `event` triggers
 //! match them, whatever started their pipeline: a pull request, a push to main or a schedule.
 //! Each CircleCI project an enabled automation listens to is polled with the owner's personal
-//! token once a minute, backing off after failures as the Linear triggers do. A poll reads the
+//! token once a minute, backing off as the Linear triggers do. A poll reads the
 //! pipelines of the last hours, skipping those already seen finished, with their workflows and the
 //! jobs of the workflows that need them. Each automation keeps the instant up to which it has
 //! seen workflows and jobs stop as its cursor: the first poll after it is enabled only records
@@ -22,10 +22,11 @@ use super::fire::{fire_trigger, Fired, FiredRun};
 use super::*;
 use crate::definition::{CircleciEventKind, CircleciEventTrigger, TargetRepo, CIRCLECI_OWNER};
 use crate::instants::{parse_rfc3339, rfc3339_millis};
-use crate::watchers::backoff_ms;
+use crate::watchers::retry_ms;
 pub use api::{CircleciApi, RestCircleci, TokenReader};
 use api::{CircleciReader, Job, Pipeline, Workflow};
 pub use token::{CircleciToken, SecretItem};
+use wtm_base::service::ServiceError;
 
 const INTERVAL_MS: u64 = 60 * 1000;
 const MAX_BACKOFF_MS: u64 = 15 * 60 * 1000;
@@ -178,8 +179,8 @@ impl CircleciTriggers {
                 Err(error) => {
                     let poll = self.polls.entry(slug.clone()).or_default();
                     poll.failures += 1;
-                    poll.due_at_ms =
-                        now_ms + backoff_ms(INTERVAL_MS, poll.failures, MAX_BACKOFF_MS) as i64;
+                    poll.due_at_ms = now_ms
+                        + retry_ms(&error, INTERVAL_MS, poll.failures, MAX_BACKOFF_MS) as i64;
                     let failed = format!("Polling CircleCI for {slug} failed: {error}");
                     log::warn!("{failed}");
                 }
@@ -267,7 +268,7 @@ impl CircleciTriggers {
         watched: &[(Listener, Timestamp)],
         since: Timestamp,
         now: Timestamp,
-    ) -> Result<Activity, String> {
+    ) -> Result<Activity, ServiceError> {
         let triggers = || {
             watched
                 .iter()

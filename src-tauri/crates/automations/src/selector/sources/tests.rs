@@ -7,7 +7,7 @@ use serde_json::{json, Map, Value};
 use super::*;
 use crate::definition::{TargetRepo, TaskMode};
 use crate::selector::RunContext;
-use wtm_base::github::GithubError;
+use wtm_base::service::ServiceError;
 
 struct FakeGithub {
     answer: Result<Value, String>,
@@ -19,13 +19,13 @@ impl GithubActivity for FakeGithub {
         Err(format!("{checkout} is not read by selectors"))
     }
 
-    fn graphql(&self, query: &str, variables: Value) -> Result<Value, GithubError> {
+    fn graphql(&self, query: &str, variables: Value) -> Result<Value, ServiceError> {
         assert!(query.contains("search(query: $search"));
         self.asked.lock().unwrap().push(variables);
-        self.answer.clone().map_err(GithubError::from)
+        self.answer.clone().map_err(ServiceError::from)
     }
 
-    fn rest(&self, path: &str) -> Result<Value, GithubError> {
+    fn rest(&self, path: &str) -> Result<Value, ServiceError> {
         Err(format!("{path} is not read by selectors").into())
     }
 }
@@ -44,7 +44,7 @@ impl LinearSearch for FakeLinear {
         workspace_id: &str,
         filter: &Map<String, Value>,
         limit: u64,
-    ) -> Result<Vec<Issue>, String> {
+    ) -> Result<Vec<Issue>, ServiceError> {
         let asked = (workspace_id.to_string(), filter.clone(), limit);
         self.asked.lock().unwrap().push(asked);
         let issues = self.issues.clone()?;

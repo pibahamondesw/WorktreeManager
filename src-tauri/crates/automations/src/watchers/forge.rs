@@ -8,22 +8,23 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use wtm_base::git::git_command;
-use wtm_base::github::{run_gh_launch, run_process, GithubError};
+use wtm_base::github::{run_gh_launch, run_process};
 use wtm_base::login_shell::LoginShell;
+use wtm_base::service::ServiceError;
 
 const GH_TIMEOUT: Duration = Duration::from_secs(30);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub trait WatchForge: Send + Sync {
     /// GitHub's answer to a GraphQL query, partial data included.
-    fn graphql(&self, query: &str, variables: Value) -> Result<Value, GithubError>;
+    fn graphql(&self, query: &str, variables: Value) -> Result<Value, ServiceError>;
     /// The URL of the newest PR whose head is `branch`, in the repository of `worktree`.
     fn branch_pull_request(
         &self,
         worktree: &Path,
         branch: &str,
-    ) -> Result<Option<String>, GithubError>;
-    fn comment(&self, url: &str, body: &str) -> Result<(), GithubError>;
+    ) -> Result<Option<String>, ServiceError>;
+    fn comment(&self, url: &str, body: &str) -> Result<(), ServiceError>;
     /// Whether the changes of PR `number`, at `head`, are on `base` as `origin` has it now: its
     /// head is an ancestor of the base, or merging it into the base changes nothing.
     fn integrated(
@@ -56,7 +57,7 @@ impl CliWatchForge {
         args: &[&str],
         input: &[u8],
         worktree: Option<&Path>,
-    ) -> Result<Vec<u8>, GithubError> {
+    ) -> Result<Vec<u8>, ServiceError> {
         let mut shell = LoginShell::program(&self.gh, args);
         if let Some(worktree) = worktree {
             shell = shell.current_dir(worktree);
@@ -69,7 +70,7 @@ impl CliWatchForge {
 }
 
 impl WatchForge for CliWatchForge {
-    fn graphql(&self, query: &str, variables: Value) -> Result<Value, GithubError> {
+    fn graphql(&self, query: &str, variables: Value) -> Result<Value, ServiceError> {
         let payload = json!({ "query": query, "variables": variables });
         let args = ["api", "graphql", "--hostname", "github.com", "--input", "-"];
         let answer = self.gh(&args, payload.to_string().as_bytes(), None)?;
@@ -80,7 +81,7 @@ impl WatchForge for CliWatchForge {
         &self,
         worktree: &Path,
         branch: &str,
-    ) -> Result<Option<String>, GithubError> {
+    ) -> Result<Option<String>, ServiceError> {
         let args = [
             "pr", "list", "--head", branch, "--state", "all", "--limit", "1", "--json", "url",
         ];
@@ -89,7 +90,7 @@ impl WatchForge for CliWatchForge {
         Ok(listed[0]["url"].as_str().map(String::from))
     }
 
-    fn comment(&self, url: &str, body: &str) -> Result<(), GithubError> {
+    fn comment(&self, url: &str, body: &str) -> Result<(), ServiceError> {
         self.gh(&["pr", "comment", url, "--body", body], &[], None)
             .map(|_| ())
     }

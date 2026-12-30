@@ -11,6 +11,9 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::LinearEventTrigger;
+use wtm_base::service::{
+    send_for_json, JsonAnswer, RateLimits, Service, ServiceError, ServiceFailure,
+};
 
 const ENDPOINT: &str = "https://api.linear.app/graphql";
 const MAX_PAGES: usize = 10;
@@ -97,7 +100,7 @@ pub type SecretReader = Arc<dyn Fn() -> Result<Option<String>, String> + Send + 
 /// Issues a workspace's Linear key can see.
 pub trait LinearIssues: Send + Sync {
     /// The matching issues, newest pages first.
-    fn updated(&self, workspace_id: &str, filter: &Value) -> Result<UpdatedIssues, String>;
+    fn updated(&self, workspace_id: &str, filter: &Value) -> Result<UpdatedIssues, ServiceError>;
 }
 
 /// Issues matching a filter, for declarative selectors.
@@ -108,7 +111,7 @@ pub trait LinearSearch: Send + Sync {
         workspace_id: &str,
         filter: &Map<String, Value>,
         limit: u64,
-    ) -> Result<Vec<Issue>, String>;
+    ) -> Result<Vec<Issue>, ServiceError>;
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -241,6 +244,8 @@ pub struct GraphqlLinear {
     secrets: SecretReader,
     pub(super) endpoint: String,
     client: reqwest::blocking::Client,
+    /// The keys Linear is rate limiting.
+    limits: RateLimits<String>,
 }
 
 impl GraphqlLinear {
@@ -256,21 +261,25 @@ impl GraphqlLinear {
                 .timeout(TIMEOUT)
                 .build()
                 .unwrap_or_default(),
+            limits: RateLimits::default(),
         }
     }
 
-    fn key(&self, workspace_id: &str) -> Result<String, String> {
-        let bundle = (self.secrets)()?.ok_or("Keychain holds no Linear credentials")?;
+    fn key(&self, workspace_id: &str) -> Result<String, ServiceError> {
+        let missing =
+            |message| ServiceError::new(Service::Linear, ServiceFailure::Unauthenticated, message);
+        let bundle = (self.secrets)()?
+            .ok_or_else(|| missing("Keychain holds no Linear credentials".into()))?;
         workspace_key(&bundle, workspace_id)
-            .ok_or_else(|| format!("Workspace {workspace_id} has no Linear API key"))
+            .ok_or_else(|| missing(format!("Workspace {workspace_id} has no Linear API key")))
     }
 
-    fn page(&self, key: &str, filter: &Value, after: Option<&str>) -> Result<Page, String> {
+    fn page(&self, key: &str, filter: &Value, after: Option<&str>) -> Result<Page, ServiceError> {
         let body = json!({ "query": QUERY, "variables": { "filter": filter, "after": after } });
         self.post(key, &body)
     }
 
-    fn newest_update(&self, key: &str) -> Result<Option<String>, String> {
+    fn newest_update(&self, key: &str) -> Result<Option<String>, ServiceError> {
         let newest: Matching<IssueUpdate> = self.post(key, &json!({ "query": NEWEST_QUERY }))?;
         Ok(newest
             .issues
@@ -279,36 +288,36 @@ impl GraphqlLinear {
             .map(|issue| issue.updated_at))
     }
 
-    fn post<T: DeserializeOwned>(&self, key: &str, body: &Value) -> Result<T, String> {
-        let response = self
+    fn post<T: DeserializeOwned>(&self, key: &str, body: &Value) -> Result<T, ServiceError> {
+        let key = key.to_string();
+        if let Some(wait) = self.limits.remaining(&key) {
+            return Err(rate_limited(Some(wait)));
+        }
+        let request = self
             .client
             .post(&self.endpoint)
-            .header("Authorization", key)
-            .json(body)
-            .send()
-            .map_err(|error| format!("Linear could not be reached: {error}"))?;
-        let status = response.status();
-        let answer: Value = response
-            .json()
-            .map_err(|_| format!("Linear answered {status} without JSON"))?;
-        parse_data(status.is_success(), status.as_u16(), answer)
+            .header("Authorization", &key)
+            .json(body);
+        send_for_json(Service::Linear, request)
+            .and_then(parse_data)
+            .map_err(|error| {
+                let error = error.redacting(&key);
+                self.limits.remember(key, &error);
+                error
+            })
     }
 }
 
 impl LinearIssues for GraphqlLinear {
-    fn updated(&self, workspace_id: &str, filter: &Value) -> Result<UpdatedIssues, String> {
+    fn updated(&self, workspace_id: &str, filter: &Value) -> Result<UpdatedIssues, ServiceError> {
         let key = self.key(workspace_id)?;
         let mut updated = UpdatedIssues {
-            newest_update: self
-                .newest_update(&key)
-                .map_err(|error| redact(error, &key))?,
+            newest_update: self.newest_update(&key)?,
             ..UpdatedIssues::default()
         };
         let mut after = None;
         for _ in 0..MAX_PAGES {
-            let page = self
-                .page(&key, filter, after.as_deref())
-                .map_err(|error| redact(error, &key))?;
+            let page = self.page(&key, filter, after.as_deref())?;
             updated.viewer_id = page.viewer.id;
             updated.issues.extend(page.issues.nodes);
             after = page.issues.page_info.end_cursor;
@@ -329,13 +338,11 @@ impl LinearSearch for GraphqlLinear {
         workspace_id: &str,
         filter: &Map<String, Value>,
         limit: u64,
-    ) -> Result<Vec<Issue>, String> {
+    ) -> Result<Vec<Issue>, ServiceError> {
         let key = self.key(workspace_id)?;
         let body =
             json!({ "query": MATCHING_QUERY, "variables": { "filter": filter, "first": limit } });
-        let matching: Matching<Issue> = self
-            .post(&key, &body)
-            .map_err(|error| redact(error, &key))?;
+        let matching: Matching<Issue> = self.post(&key, &body)?;
         Ok(matching.issues)
     }
 }
@@ -349,24 +356,58 @@ fn workspace_key(bundle: &str, workspace_id: &str) -> Option<String> {
         .map(String::from)
 }
 
-fn parse_data<T: DeserializeOwned>(success: bool, status: u16, answer: Value) -> Result<T, String> {
-    if let Some(errors) = answer["errors"]
-        .as_array()
-        .filter(|errors| !errors.is_empty())
-    {
+fn rate_limited(retry_after: Option<Duration>) -> ServiceError {
+    ServiceError::rate_limited(Service::Linear, "requests", retry_after)
+}
+
+fn parse_data<T: DeserializeOwned>(answer: JsonAnswer) -> Result<T, ServiceError> {
+    let status = answer.status;
+    let failed = |failure, message| ServiceError::new(Service::Linear, failure, message);
+    let errors = answer.body["errors"].as_array().filter(|e| !e.is_empty());
+    let failure = errors
+        .and_then(|errors| typed_failure(&errors[0]["extensions"]))
+        .unwrap_or_else(|| ServiceFailure::of_status(status));
+    if failure == ServiceFailure::RateLimited {
+        return Err(rate_limited(answer.retry_after));
+    }
+    if answer.body.is_null() {
+        let message = format!("Linear answered {status} without JSON");
+        return Err(failed(failure, message));
+    }
+    if let Some(errors) = errors {
         let messages: Vec<&str> = errors
             .iter()
             .map(|error| error["message"].as_str().unwrap_or("unknown error"))
             .collect();
-        return Err(format!("Linear answered {status}: {}", messages.join("; ")));
+        let message = format!(
+            "Linear answered {}: {}",
+            status.as_u16(),
+            messages.join("; ")
+        );
+        return Err(failed(failure, message));
     }
-    if !success {
-        return Err(format!("Linear answered {status}"));
+    if !status.is_success() {
+        return Err(failed(
+            failure,
+            format!("Linear answered {}", status.as_u16()),
+        ));
     }
-    T::deserialize(&answer["data"]).map_err(|error| format!("Unexpected Linear answer: {error}"))
+    T::deserialize(&answer.body["data"]).map_err(|error| {
+        let message = format!("Unexpected Linear answer: {error}");
+        failed(ServiceFailure::Other, message)
+    })
 }
 
-/// `key` is never empty: blank keys count as missing.
-fn redact(error: String, key: &str) -> String {
-    error.replace(key, "<redacted>")
+/// The failure Linear names in an error's `extensions`, which its status may not tell.
+fn typed_failure(extensions: &Value) -> Option<ServiceFailure> {
+    match extensions["type"]
+        .as_str()
+        .or(extensions["code"].as_str())?
+    {
+        "ratelimited" | "RATELIMITED" => Some(ServiceFailure::RateLimited),
+        "authentication error" | "AUTHENTICATION_ERROR" => Some(ServiceFailure::Unauthenticated),
+        "forbidden" | "FORBIDDEN" | "feature not accessible" => Some(ServiceFailure::NoAccess),
+        "internal error" | "network error" | "lock timeout" => Some(ServiceFailure::Transient),
+        _ => None,
+    }
 }

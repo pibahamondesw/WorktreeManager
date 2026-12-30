@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 pub use forge::CliForge;
@@ -28,7 +29,7 @@ use super::store::events::{
     EffectStatus, LoggedEvent, ProcessEnd, RunEvent, StepOutcome, Verdict, ROUTINE_ITEM,
 };
 use wtm_base::agent_session::AgentBlock;
-use wtm_base::github::{GithubError, GithubFailure};
+use wtm_base::service::{Service, ServiceError, ServiceFailure};
 
 const DEFAULT_CAP: u64 = 20;
 const DEFAULT_ASSIGNEE: &str = "@me";
@@ -68,10 +69,10 @@ pub struct NewPullRequest {
 /// Git and GitHub, run in a worktree with the owner's identity.
 pub trait Forge: Send + Sync {
     /// Whether GitHub answers the owner now.
-    fn check(&self) -> Result<(), GithubError>;
+    fn check(&self) -> Result<(), ServiceError>;
     fn head(&self, worktree: &Path) -> Result<String, String>;
     /// The commit `branch` points at on `origin`, `None` when it does not exist there.
-    fn remote_head(&self, worktree: &Path, branch: &str) -> Result<Option<String>, GithubError>;
+    fn remote_head(&self, worktree: &Path, branch: &str) -> Result<Option<String>, ServiceError>;
     /// Pushes HEAD to `branch` on `origin`, hooks included, with `env` added to theirs. With
     /// `lease`, forces it as long as `origin` still has `branch` at that commit.
     fn push(
@@ -81,7 +82,7 @@ pub trait Forge: Send + Sync {
         lease: Option<&str>,
         env: &[(String, String)],
         timeout: Duration,
-    ) -> Result<(), GithubError>;
+    ) -> Result<(), ServiceError>;
     /// Fetches `branch` from `origin` and fast-forwards the worktree to it.
     fn fast_forward(&self, worktree: &Path, branch: &str) -> Result<(), String>;
     fn last_subject(&self, worktree: &Path) -> Result<String, String>;
@@ -91,22 +92,23 @@ pub trait Forge: Send + Sync {
         &self,
         worktree: &Path,
         branch: &str,
-    ) -> Result<Option<PullRequest>, GithubError>;
+    ) -> Result<Option<PullRequest>, ServiceError>;
     fn create_pull_request(
         &self,
         worktree: &Path,
         new: &NewPullRequest,
-    ) -> Result<PullRequest, GithubError>;
+    ) -> Result<PullRequest, ServiceError>;
     fn edit_pull_request(
         &self,
         worktree: &Path,
         number: u64,
         title: Option<&str>,
         body: Option<&str>,
-    ) -> Result<(), GithubError>;
-    fn set_draft(&self, worktree: &Path, number: u64, draft: bool) -> Result<(), GithubError>;
-    fn has_comment(&self, worktree: &Path, number: u64, marker: &str) -> Result<bool, GithubError>;
-    fn comment(&self, worktree: &Path, number: u64, body: &str) -> Result<(), GithubError>;
+    ) -> Result<(), ServiceError>;
+    fn set_draft(&self, worktree: &Path, number: u64, draft: bool) -> Result<(), ServiceError>;
+    fn has_comment(&self, worktree: &Path, number: u64, marker: &str)
+        -> Result<bool, ServiceError>;
+    fn comment(&self, worktree: &Path, number: u64, body: &str) -> Result<(), ServiceError>;
 }
 
 /// What a publish attempt acts on.
@@ -155,11 +157,11 @@ enum Stop {
 enum Unpublished {
     /// It had something to write, and its verb is at its cap.
     Capped,
-    Failed(GithubError),
+    Failed(ServiceError),
 }
 
-impl From<GithubError> for Unpublished {
-    fn from(error: GithubError) -> Self {
+impl From<ServiceError> for Unpublished {
+    fn from(error: ServiceError) -> Self {
         Self::Failed(error)
     }
 }
@@ -286,7 +288,7 @@ impl Publisher {
         Ok(report(StepOutcome::Success, None, None))
     }
 
-    fn failed(&self, error: GithubError) -> Outcome {
+    fn failed(&self, error: ServiceError) -> Outcome {
         match self.outage(&error) {
             Some(block) => {
                 Outcome::of(EffectStatus::Failed, block.message.clone()).stopping(Stop::Hold(block))
@@ -298,10 +300,13 @@ impl Publisher {
     /// Whether `error` came from GitHub being out of service. A rate limit says so by itself, as
     /// some only refuse writes; for the rest GitHub is asked, so an effect that fails on its own
     /// while GitHub works never waits.
-    fn outage(&self, error: &GithubError) -> Option<AgentBlock> {
+    fn outage(&self, error: &ServiceError) -> Option<AgentBlock> {
+        if error.service != Some(Service::Github) {
+            return None;
+        }
         match error.failure {
-            GithubFailure::RateLimited => github_block(error),
-            GithubFailure::Unauthenticated | GithubFailure::Transient => {
+            ServiceFailure::RateLimited => github_block(error),
+            ServiceFailure::Unauthenticated | ServiceFailure::Transient => {
                 github_block(&self.forge.check().err()?)
             }
             _ => None,
@@ -570,7 +575,7 @@ impl Publisher {
         &mut self,
         scope: &PublishScope,
         worktree: &Path,
-    ) -> Result<Option<PullRequest>, GithubError> {
+    ) -> Result<Option<PullRequest>, ServiceError> {
         let pr = self.forge.open_pull_request(worktree, &scope.task.branch)?;
         if let Some(pr) = &pr {
             self.values.insert("pr.number", pr.number.to_string());
@@ -583,7 +588,7 @@ impl Publisher {
         &mut self,
         scope: &PublishScope,
         worktree: &Path,
-    ) -> Result<PullRequest, GithubError> {
+    ) -> Result<PullRequest, ServiceError> {
         self.open_pull_request(scope, worktree)?
             .ok_or_else(|| format!("No open PR for {}", scope.task.branch).into())
     }
@@ -1067,16 +1072,25 @@ fn issue_warnings(issue: &Value) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn operation(response: Value) -> Result<Value, String> {
+/// Reads an Operations response; the failure of a service keeps its class.
+pub(super) fn operation(response: Value) -> Result<Value, ServiceError> {
     if response["ok"] == true {
         return Ok(response["data"].clone());
     }
     let error = &response["error"];
-    Err(error["message"]
+    let message = error["message"]
         .as_str()
         .or(error["code"].as_str())
-        .unwrap_or("The operation failed")
-        .to_string())
+        .unwrap_or("The operation failed");
+    Err(service_error(&error["details"], message).unwrap_or_else(|| message.into()))
+}
+
+fn service_error(details: &Value, message: &str) -> Option<ServiceError> {
+    let service = Service::deserialize(&details["service"]).ok()?;
+    let failure = ServiceFailure::deserialize(&details["failure"]).ok()?;
+    let mut error = ServiceError::new(service, failure, message.into());
+    error.retry_after = details["retryAfterMs"].as_u64().map(Duration::from_millis);
+    Some(error)
 }
 
 fn text(value: &Value, key: &str) -> Result<String, String> {

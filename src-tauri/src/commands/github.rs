@@ -7,7 +7,8 @@ use serde_json::{json, Value};
 use super::login_shell::LoginShell;
 
 use wtm_base::github::{current_checks, CheckContext, CheckState, CHECK_CONTEXT_FIELDS};
-pub use wtm_base::github::{repo_alias, run_gh_launch, run_process, GithubError, GithubFailure};
+pub use wtm_base::github::{repo_alias, run_gh_launch, run_process};
+use wtm_base::service::ServiceError;
 
 #[derive(serde::Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -51,11 +52,11 @@ fn validate_repo(slug: &str) -> Result<(&str, &str), String> {
     Ok((parts[0], parts[1]))
 }
 
-pub(super) fn run_gh(args: &[&str], input: &[u8]) -> Result<Vec<u8>, GithubError> {
+pub(super) fn run_gh(args: &[&str], input: &[u8]) -> Result<Vec<u8>, ServiceError> {
     run_logged("gh", args, input)
 }
 
-fn run_logged(program: &str, args: &[&str], input: &[u8]) -> Result<Vec<u8>, GithubError> {
+fn run_logged(program: &str, args: &[&str], input: &[u8]) -> Result<Vec<u8>, ServiceError> {
     let allow_partial = args.first() == Some(&"api");
     run_gh_launch(&LoginShell::program(program, args), |command| {
         run_process(command, input, Duration::from_secs(30), allow_partial)
@@ -374,7 +375,7 @@ fn parse_checks(bytes: &[u8]) -> Result<GithubPrChecks, String> {
     Ok(GithubPrChecks { checks, total })
 }
 
-pub(super) type GhRunner = fn(&[&str], &[u8]) -> Result<Vec<u8>, GithubError>;
+pub(super) type GhRunner = fn(&[&str], &[u8]) -> Result<Vec<u8>, ServiceError>;
 
 fn query_checks(repo_slug: &str, pr_number: u32, gh: GhRunner) -> Result<GithubPrChecks, String> {
     let payload = checks_payload(repo_slug, pr_number)?;
@@ -410,7 +411,7 @@ pub async fn github_pr_ready(repo_slug: String, pr_number: u32) -> Result<(), St
         .map_err(|_| "GitHub task failed".to_string())?
 }
 
-pub(super) fn authentication(gh: GhRunner) -> Result<(), GithubError> {
+pub(super) fn authentication(gh: GhRunner) -> Result<(), ServiceError> {
     let status = ["auth", "status", "--active", "--hostname", "github.com"];
     gh(&status, &[]).map(|_| ())
 }
@@ -418,11 +419,12 @@ pub(super) fn authentication(gh: GhRunner) -> Result<(), GithubError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wtm_base::service::ServiceFailure;
 
     #[test]
     fn a_program_the_shell_does_not_find_is_not_installed() {
         let error = run_logged("wtm-missing-gh", &["--version"], &[]).unwrap_err();
-        assert_eq!(error.failure, GithubFailure::NotInstalled);
+        assert_eq!(error.failure, ServiceFailure::NotInstalled);
     }
 
     #[test]
@@ -442,11 +444,11 @@ mod tests {
         assert_eq!(authentication(|_, _| Ok(Vec::new())), Ok(()));
         let rejected = authentication(|args, _| {
             assert_eq!(args[..2], ["auth", "status"]);
-            Err(GithubError::from_exit(Some(4), ""))
+            Err(ServiceError::from_gh_exit(Some(4), ""))
         });
         assert_eq!(
             rejected.unwrap_err().failure,
-            GithubFailure::Unauthenticated
+            ServiceFailure::Unauthenticated
         );
     }
 

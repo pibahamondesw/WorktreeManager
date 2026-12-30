@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use super::super::github::github_slug;
 use wtm_base::git::git_command;
+use wtm_base::service::{send_for_json, RateLimits, Service, ServiceError, ServiceFailure};
 
 const API: &str = "https://circleci.com/api";
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -29,9 +30,9 @@ pub trait CircleciApi: Send + Sync {
     /// The CircleCI project slug (`gh/<owner>/<name>`) of the GitHub `origin` of `checkout`.
     fn project_slug(&self, checkout: &str) -> Result<String, String>;
     /// CircleCI's answer to an authenticated `GET` of `path`, relative to the API root.
-    fn get(&self, path: &str) -> Result<Value, String>;
+    fn get(&self, path: &str) -> Result<Value, ServiceError>;
     /// The JSON at `url`, fetched without the token.
-    fn download(&self, url: &str) -> Result<Value, String>;
+    fn download(&self, url: &str) -> Result<Value, ServiceError>;
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -131,7 +132,7 @@ impl CircleciReader {
     }
 
     /// The pipelines of `slug` created after `since`, newest first, as far as a few pages go.
-    pub fn pipelines(&self, slug: &str, since: Timestamp) -> Result<Vec<Pipeline>, String> {
+    pub fn pipelines(&self, slug: &str, since: Timestamp) -> Result<Vec<Pipeline>, ServiceError> {
         let created_after = |pipeline: &Pipeline| {
             super::instant(&pipeline.created_at).is_some_and(|created| created > since)
         };
@@ -154,25 +155,25 @@ impl CircleciReader {
         Ok(pipelines)
     }
 
-    pub fn workflows(&self, pipeline_id: &str) -> Result<Vec<Workflow>, String> {
+    pub fn workflows(&self, pipeline_id: &str) -> Result<Vec<Workflow>, ServiceError> {
         self.all(&format!("/v2/pipeline/{pipeline_id}/workflow"))
     }
 
-    pub fn jobs(&self, workflow_id: &str) -> Result<Vec<Job>, String> {
+    pub fn jobs(&self, workflow_id: &str) -> Result<Vec<Job>, ServiceError> {
         self.all(&format!("/v2/workflow/{workflow_id}/job"))
     }
 
     /// The login of the token's owner.
-    pub fn me(&self) -> Result<String, String> {
+    pub fn me(&self) -> Result<String, ServiceError> {
         let me = self.api.get("/v2/me")?;
         me["login"]
             .as_str()
             .map(String::from)
-            .ok_or_else(|| "CircleCI answered /me without a login".to_string())
+            .ok_or_else(|| unreadable("CircleCI answered /me without a login".into()))
     }
 
     /// The end of the output of the first failed step of job `number`, if it has one.
-    pub fn failed_log(&self, slug: &str, number: u64) -> Result<Option<String>, String> {
+    pub fn failed_log(&self, slug: &str, number: u64) -> Result<Option<String>, ServiceError> {
         let job = self.api.get(&format!("/v1.1/project/{slug}/{number}"))?;
         let failed_output = job["steps"]
             .as_array()
@@ -194,7 +195,7 @@ impl CircleciReader {
         Ok(Some(tail(&text, MAX_LOG_CHARS)))
     }
 
-    fn all<T: DeserializeOwned>(&self, path: &str) -> Result<Vec<T>, String> {
+    fn all<T: DeserializeOwned>(&self, path: &str) -> Result<Vec<T>, ServiceError> {
         let mut items = Vec::new();
         let mut token = None;
         for _ in 0..MAX_PAGES {
@@ -212,14 +213,23 @@ impl CircleciReader {
         &self,
         path: &str,
         token: Option<&str>,
-    ) -> Result<Page<T>, String> {
+    ) -> Result<Page<T>, ServiceError> {
         let path = match token {
             Some(token) => format!("{path}?page-token={}", query_value(token)),
             None => path.to_string(),
         };
         let answer = self.api.get(&path)?;
-        Page::deserialize(answer).map_err(|error| format!("Unexpected CircleCI answer: {error}"))
+        Page::deserialize(answer)
+            .map_err(|error| unreadable(format!("Unexpected CircleCI answer: {error}")))
     }
+}
+
+fn unreadable(message: String) -> ServiceError {
+    ServiceError::new(Service::Circleci, ServiceFailure::Other, message)
+}
+
+fn rate_limited(retry_after: Option<Duration>) -> ServiceError {
+    ServiceError::rate_limited(Service::Circleci, "requests", retry_after)
 }
 
 fn query_value(text: &str) -> String {
@@ -244,6 +254,8 @@ pub struct RestCircleci {
     token: TokenReader,
     pub(super) root: String,
     client: reqwest::blocking::Client,
+    /// The tokens CircleCI is rate limiting.
+    limits: RateLimits<String>,
 }
 
 impl RestCircleci {
@@ -259,33 +271,42 @@ impl RestCircleci {
                 .timeout(TIMEOUT)
                 .build()
                 .unwrap_or_default(),
+            limits: RateLimits::default(),
         }
     }
 
-    fn token(&self) -> Result<String, String> {
+    fn token(&self) -> Result<String, ServiceError> {
         (self.token)()?
             .filter(|token| !token.trim().is_empty())
             .ok_or_else(|| {
-                "No CircleCI token is saved; add one in Settings > Integrations > CircleCI".into()
+                let missing =
+                    "No CircleCI token is saved; add one in Settings > Integrations > CircleCI";
+                ServiceError::new(
+                    Service::Circleci,
+                    ServiceFailure::Unauthenticated,
+                    missing.into(),
+                )
             })
     }
 
-    fn fetch(&self, request: reqwest::blocking::RequestBuilder) -> Result<Value, String> {
-        let response = request
-            .header("Accept", "application/json")
-            .send()
-            .map_err(|error| format!("CircleCI could not be reached: {error}"))?;
-        let status = response.status();
-        let body = response.text().unwrap_or_default();
-        let answer: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-        if !status.is_success() {
-            let message = answer["message"].as_str().unwrap_or("no details");
-            return Err(format!("CircleCI answered {status}: {message}"));
+    fn fetch(&self, request: reqwest::blocking::RequestBuilder) -> Result<Value, ServiceError> {
+        let answer = send_for_json(
+            Service::Circleci,
+            request.header("Accept", "application/json"),
+        )?;
+        let status = answer.status;
+        match ServiceFailure::of_status(status) {
+            ServiceFailure::RateLimited => Err(rate_limited(answer.retry_after)),
+            failure if !status.is_success() => {
+                let message = answer.body["message"].as_str().unwrap_or("no details");
+                let message = format!("CircleCI answered {status}: {message}");
+                Err(ServiceError::new(Service::Circleci, failure, message))
+            }
+            _ if answer.body.is_null() => Err(unreadable(format!(
+                "CircleCI answered {status} without JSON"
+            ))),
+            _ => Ok(answer.body),
         }
-        if answer.is_null() {
-            return Err(format!("CircleCI answered {status} without JSON"));
-        }
-        Ok(answer)
     }
 }
 
@@ -301,21 +322,23 @@ impl CircleciApi for RestCircleci {
             .ok_or_else(|| format!("{checkout} has no GitHub origin"))
     }
 
-    fn get(&self, path: &str) -> Result<Value, String> {
+    fn get(&self, path: &str) -> Result<Value, ServiceError> {
         let token = self.token()?;
+        if let Some(wait) = self.limits.remaining(&token) {
+            return Err(rate_limited(Some(wait)));
+        }
         let request = self
             .client
             .get(format!("{}{path}", self.root))
             .header("Circle-Token", &token);
-        self.fetch(request).map_err(|error| redact(error, &token))
+        self.fetch(request).map_err(|error| {
+            let error = error.redacting(&token);
+            self.limits.remember(token, &error);
+            error
+        })
     }
 
-    fn download(&self, url: &str) -> Result<Value, String> {
+    fn download(&self, url: &str) -> Result<Value, ServiceError> {
         self.fetch(self.client.get(url))
     }
-}
-
-/// `token` is never empty: blank tokens count as missing.
-fn redact(error: String, token: &str) -> String {
-    error.replace(token, "<redacted>")
 }

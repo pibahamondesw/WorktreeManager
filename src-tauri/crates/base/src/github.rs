@@ -4,13 +4,13 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::process::output_within;
+use crate::service::ServiceError;
 
 mod checks;
 mod error;
 mod launch;
 
 pub use checks::{current_checks, Check, CheckContext, CheckState, CHECK_CONTEXT_FIELDS};
-pub use error::{GithubError, GithubFailure};
 pub use launch::run_gh_launch;
 
 pub fn repo_alias(index: usize) -> String {
@@ -28,13 +28,13 @@ pub fn run_process(
     input: &[u8],
     timeout: Duration,
     allow_partial: bool,
-) -> Result<Vec<u8>, GithubError> {
-    let output =
-        output_within(command, input, timeout).map_err(|error| GithubError::from_run(&error))?;
+) -> Result<Vec<u8>, ServiceError> {
+    let output = output_within(command, input, timeout)
+        .map_err(|error| ServiceError::from_gh_run(&error))?;
     if output.status.success() || (allow_partial && has_partial_data(&output.stdout)) {
         return Ok(output.stdout);
     }
-    Err(GithubError::from_exit(
+    Err(ServiceError::from_gh_exit(
         output.status.code(),
         &String::from_utf8_lossy(&output.stderr),
     ))
@@ -43,6 +43,7 @@ pub fn run_process(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::service::ServiceFailure;
 
     #[test]
     fn a_batch_of_only_inaccessible_repositories_is_an_answer() {
@@ -57,12 +58,12 @@ mod tests {
         slow.args(["-c", "sleep 10"]);
         assert_eq!(
             run_process(&mut slow, &[], Duration::from_millis(30), false).unwrap_err(),
-            GithubError::timed_out()
+            ServiceError::gh_timed_out()
         );
         let mut failed = Command::new("/bin/sh");
         failed.args(["-c", "echo 'gh: HTTP 502' >&2; exit 1"]);
         let error = run_process(&mut failed, &[], Duration::from_secs(5), false).unwrap_err();
-        assert_eq!(error.failure, GithubFailure::Transient);
+        assert_eq!(error.failure, ServiceFailure::Transient);
     }
     #[test]
     fn process_preserves_graphql_data_on_nonzero_exit_and_passes_stdin() {

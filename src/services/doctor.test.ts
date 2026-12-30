@@ -397,7 +397,7 @@ describe("runDoctor — Linear keys", () => {
           Promise.resolve(
             key === "good"
               ? { valid: true, name: "Ada" }
-              : { valid: false, error: "Authentication required" }
+              : { valid: false, error: "Authentication required", failure: "unauthenticated" }
           ),
         online: () => true,
       }
@@ -442,20 +442,23 @@ describe("runDoctor — Linear keys", () => {
     expect(validateKey).not.toHaveBeenCalled();
     expect(linear?.status).toBe("unknown");
     expect(linear?.severity).toBe("warning");
-    expect(linear?.detail).toBe("Could not reach Linear to verify Acme");
+    expect(linear?.detail).toBe("Could not verify the key for Acme");
   });
 
-  it("does not blame the key for a transport failure", async () => {
-    const report = await runDoctor(config({ linearKeys: [{ label: "Acme", key: "lin_abc" }] }), {
-      probe: () => Promise.resolve(healthyProbe()),
-      validateKey: () => Promise.resolve({ valid: false, error: "fetch failed: ENOTFOUND" }),
-      online: () => true,
-    });
+  it.each(["transient", "rate_limited", undefined] as const)(
+    "does not blame the key for a %s failure",
+    async (failure) => {
+      const report = await runDoctor(config({ linearKeys: [{ label: "Acme", key: "lin_abc" }] }), {
+        probe: () => Promise.resolve(healthyProbe()),
+        validateKey: () => Promise.resolve({ valid: false, error: "Load failed", failure }),
+        online: () => true,
+      });
 
-    const linear = check(report, "linear-api-key");
-    expect(linear?.status).toBe("unknown");
-    expect(linear?.severity).toBe("warning");
-  });
+      const linear = check(report, "linear-api-key");
+      expect(linear?.status).toBe("unknown");
+      expect(linear?.severity).toBe("warning");
+    }
+  );
 });
 
 it.each([true, false])(

@@ -3,24 +3,24 @@
 
 use std::process::Command;
 
-use super::{GithubError, GithubFailure};
 use crate::login_shell::LoginShell;
 use crate::profile_environment::{profile_environments, ProfileEnvironments};
+use crate::service::{ServiceError, ServiceFailure};
 
 /// `run` starts the prepared command and reads its result. A `gh` that is missing or signed out
 /// may only need a newer environment, so the environment is read again and the call retried once.
 pub fn run_gh_launch<T>(
     launch: &LoginShell,
-    run: impl Fn(&mut Command) -> Result<T, GithubError>,
-) -> Result<T, GithubError> {
+    run: impl Fn(&mut Command) -> Result<T, ServiceError>,
+) -> Result<T, ServiceError> {
     run_gh_launch_in(profile_environments(), launch, run)
 }
 
 fn run_gh_launch_in<T>(
     environments: &ProfileEnvironments,
     launch: &LoginShell,
-    run: impl Fn(&mut Command) -> Result<T, GithubError>,
-) -> Result<T, GithubError> {
+    run: impl Fn(&mut Command) -> Result<T, ServiceError>,
+) -> Result<T, ServiceError> {
     let environment = environments.current();
     match run(&mut launch.command_in(&environment)) {
         Err(error) if newer_environment_may_fix(&error) => {
@@ -35,10 +35,10 @@ fn run_gh_launch_in<T>(
 
 /// Neither failure reaches GitHub with a valid session, so the failed call changed nothing a
 /// retry could repeat.
-fn newer_environment_may_fix(error: &GithubError) -> bool {
+fn newer_environment_may_fix(error: &ServiceError) -> bool {
     matches!(
         error.failure,
-        GithubFailure::NotInstalled | GithubFailure::Unauthenticated
+        ServiceFailure::NotInstalled | ServiceFailure::Unauthenticated
     )
 }
 

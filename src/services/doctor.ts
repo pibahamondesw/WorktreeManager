@@ -258,14 +258,6 @@ const LINEAR_CHECK_ID = "linear-api-key";
 const LINEAR_REASON =
   "Lists your assigned issues and moves one to started when its worktree is created.";
 
-/**
- * A Linear request that never reached Linear must not read as a revoked key, so failures are
- * split on the error text. The SDK surfaces transport failures through `fetch`, which is why
- * that word is in here.
- */
-const NETWORK_ERROR =
-  /network|fetch|socket|dns|enotfound|econnrefused|econnreset|etimedout|timeout|offline/i;
-
 // ---- Composition ----
 
 interface DoctorDeps {
@@ -532,8 +524,9 @@ async function checkLinearKeys(
     for (const source of configured) {
       const result = results.get(source.key!.trim())!;
       if (result.valid) viewer = result.name ?? viewer;
-      else if (NETWORK_ERROR.test(result.error ?? "")) unverified.push(source.label);
-      else rejected.push(source.label);
+      else if (result.failure === "unauthenticated" || result.failure === "no_access")
+        rejected.push(source.label);
+      else unverified.push(source.label);
     }
   }
 
@@ -548,7 +541,7 @@ async function checkLinearKeys(
   const notes = [
     rejected.length ? `rejected for ${rejected.join(", ")}` : null,
     unset.length ? `no key set for ${unset.join(", ")}` : null,
-    unverified.length ? `could not reach Linear to verify ${unverified.join(", ")}` : null,
+    unverified.length ? `could not verify the key for ${unverified.join(", ")}` : null,
   ].filter((n): n is string => n !== null);
 
   return {

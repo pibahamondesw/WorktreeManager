@@ -13,6 +13,7 @@ use super::*;
 use crate::agent_catalog::{fixtures::missing_agents, AgentCatalog};
 use crate::definition::AutomationEntry;
 use crate::store::AutomationState;
+use wtm_base::service::{Service, ServiceError, ServiceFailure};
 
 const KEY: &str = "lin_api_secret123";
 const T0: &str = "2026-11-10T12:00:00.000Z";
@@ -102,12 +103,12 @@ impl Executor for FakeExecutor {
 
 #[derive(Default)]
 struct FakeLinear {
-    answers: Mutex<VecDeque<Result<UpdatedIssues, String>>>,
+    answers: Mutex<VecDeque<Result<UpdatedIssues, ServiceError>>>,
     asked: Mutex<Vec<(String, Value)>>,
 }
 
 impl FakeLinear {
-    fn answer(&self, answer: Result<UpdatedIssues, String>) {
+    fn answer(&self, answer: Result<UpdatedIssues, ServiceError>) {
         self.answers.lock().unwrap().push_back(answer);
     }
 
@@ -117,7 +118,7 @@ impl FakeLinear {
 }
 
 impl LinearIssues for FakeLinear {
-    fn updated(&self, workspace_id: &str, filter: &Value) -> Result<UpdatedIssues, String> {
+    fn updated(&self, workspace_id: &str, filter: &Value) -> Result<UpdatedIssues, ServiceError> {
         self.asked
             .lock()
             .unwrap()
@@ -454,16 +455,24 @@ struct Server {
 
 /// Answers one request per response, in order, then stops listening.
 fn serve(responses: Vec<(u16, String)>) -> Server {
+    let without_headers = responses
+        .into_iter()
+        .map(|(status, body)| (status, "", body))
+        .collect();
+    serve_with_headers(without_headers)
+}
+
+fn serve_with_headers(responses: Vec<(u16, &'static str, String)>) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/graphql", listener.local_addr().unwrap());
     let requests = Arc::new(Mutex::new(Vec::new()));
     let seen = requests.clone();
     thread::spawn(move || {
-        for (status, body) in responses {
+        for (status, headers, body) in responses {
             let (mut stream, _) = listener.accept().unwrap();
             seen.lock().unwrap().push(read_request(&mut stream));
             let answer = format!(
-                "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} Answer\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             stream.write_all(answer.as_bytes()).unwrap();
@@ -600,6 +609,7 @@ fn query_failures_never_carry_the_key() {
             linear
                 .updated("w1", &json!({"updatedAt":{"gt":T0}}))
                 .unwrap_err()
+                .to_string()
         })
         .collect();
     assert_eq!(
@@ -615,7 +625,8 @@ fn query_failures_never_carry_the_key() {
     let unreachable = GraphqlLinear::at(keychain(Ok(Some(BUNDLE))), "http://127.0.0.1:9/graphql");
     let failure = unreachable
         .updated("w1", &json!({"updatedAt":{"gt":T0}}))
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
     assert!(
         failure.starts_with("Linear could not be reached: "),
         "{failure}"
@@ -640,7 +651,8 @@ fn query_failures_never_carry_the_key() {
         assert_eq!(
             linear
                 .updated(workspace, &json!({"updatedAt":{"gt":T0}}))
-                .unwrap_err(),
+                .unwrap_err()
+                .to_string(),
             expected
         );
     }
@@ -677,11 +689,17 @@ fn a_filter_query_reads_the_matching_issues_with_the_workspace_key() {
         .contains("authorization: lin_api_secret123\r\n"));
     assert!(requests[0].contains(r#""filter":{"team":{"key":{"eq":"ENG"}}}"#));
     assert!(requests[0].contains(r#""first":25"#));
-    let failure = linear.issues_matching("w1", filter, 25).unwrap_err();
+    let failure = linear
+        .issues_matching("w1", filter, 25)
+        .unwrap_err()
+        .to_string();
     assert_eq!(failure, "Linear answered 400: Bad filter for <redacted>");
     let missing = GraphqlLinear::at(keychain(Ok(None)), &server.url);
     assert_eq!(
-        missing.issues_matching("w1", filter, 25).unwrap_err(),
+        missing
+            .issues_matching("w1", filter, 25)
+            .unwrap_err()
+            .to_string(),
         "Keychain holds no Linear credentials"
     );
 }
@@ -765,4 +783,85 @@ trigger:
         harness.linear.asked(),
         vec![("w2".into(), json!({"updatedAt":{"gt":T0}}))]
     );
+}
+
+#[test]
+fn a_rate_limited_key_is_not_used_again_until_linear_allows_it() {
+    let limited = json!({ "errors": [
+        { "message": "Too many", "extensions": { "type": "ratelimited", "code": "RATELIMITED" } }
+    ]});
+    let server = serve_with_headers(vec![
+        (400, "Retry-After: 0\r\n", limited.to_string()),
+        (429, "Retry-After: 3000\r\n", String::new()),
+        (200, "", page(&["a1"], None).1),
+    ]);
+    let bundle = r#"{"workspaces":{"w1":"lin_api_one","w2":"lin_api_two"}}"#;
+    let linear = GraphqlLinear::at(keychain(Ok(Some(bundle))), &server.url);
+    let filter = serde_json::Map::new();
+    let refused = || linear.issues_matching("w1", &filter, 1).unwrap_err();
+
+    let first = refused();
+    assert_eq!(first.failure, ServiceFailure::RateLimited);
+    assert_eq!(
+        first.to_string(),
+        "Linear is rate limiting requests for 0 s"
+    );
+    let second = refused();
+    assert_eq!(second.retry_after.unwrap().as_secs(), 3000);
+    let waiting = refused();
+    assert_eq!(waiting.failure, ServiceFailure::RateLimited);
+    assert!(waiting.retry_after.unwrap().as_secs() > 2900);
+    assert_eq!(server.requests.lock().unwrap().len(), 2);
+
+    assert_eq!(linear.issues_matching("w2", &filter, 1).unwrap().len(), 1);
+}
+
+#[test]
+fn a_failed_query_tells_its_kind() {
+    let typed = |kind: &str| {
+        json!({ "errors": [{ "message": "No", "extensions": { "type": kind } }] }).to_string()
+    };
+    let cases = vec![
+        (
+            400,
+            typed("authentication error"),
+            ServiceFailure::Unauthenticated,
+        ),
+        (401, "{}".into(), ServiceFailure::Unauthenticated),
+        (400, typed("forbidden"), ServiceFailure::NoAccess),
+        (200, typed("internal error"), ServiceFailure::Transient),
+        (502, "<html>".into(), ServiceFailure::Transient),
+        (400, typed("invalid input"), ServiceFailure::Other),
+        (200, "<html>".into(), ServiceFailure::Other),
+    ];
+    let answers = cases
+        .iter()
+        .map(|(status, body, _)| (*status, body.clone()))
+        .collect();
+    let server = serve(answers);
+    let linear = GraphqlLinear::at(keychain(Ok(Some(BUNDLE))), &server.url);
+    for (status, body, failure) in cases {
+        let error = linear
+            .issues_matching("w1", &serde_json::Map::new(), 1)
+            .unwrap_err();
+        assert_eq!(error.service, Some(Service::Linear));
+        assert_eq!(error.failure, failure, "{status} {body}");
+    }
+}
+
+#[test]
+fn a_rate_limited_poll_waits_as_long_as_linear_asks() {
+    let mut harness = Harness::new();
+    harness.scratch.define("listener", LISTENER);
+    harness.scratch.set_state("listener", true, Some(T0));
+    let wait = std::time::Duration::from_secs(1800);
+    let limited = ServiceError::rate_limited(Service::Linear, "requests", Some(wait));
+    harness.linear.answer(Err(limited));
+
+    harness.poll(0);
+    assert_eq!(harness.linear.asked().len(), 1);
+    harness.poll(1799);
+    assert_eq!(harness.linear.asked().len(), 0);
+    harness.poll(1800);
+    assert_eq!(harness.linear.asked().len(), 1);
 }

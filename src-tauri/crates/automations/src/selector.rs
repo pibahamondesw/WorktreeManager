@@ -20,7 +20,7 @@ use super::store::events::{
     RunSource, RunState, RunStatus, SkipReason, ROUTINE_ITEM,
 };
 use super::store::{Actor, AutomationState, PauseReason, RunStore, Toggle};
-use wtm_base::github::{GithubError, GithubFailure};
+use wtm_base::service::{ServiceError, ServiceFailure};
 
 const MAX_ITEM_ID_CHARS: usize = 200;
 const MAX_ITEM_DATA_BYTES: usize = 64 * 1024;
@@ -86,7 +86,7 @@ pub struct OpenPullRequest {
 /// GitHub, asked which of the automation's PRs are still open.
 pub trait OpenPullRequests: Send + Sync {
     /// The PRs among `urls` that are open, with the files each touches.
-    fn open(&self, urls: &[String]) -> Result<Vec<OpenPullRequest>, GithubError>;
+    fn open(&self, urls: &[String]) -> Result<Vec<OpenPullRequest>, ServiceError>;
 }
 
 pub struct SelectionPolicy {
@@ -267,10 +267,10 @@ fn end_failed(pass: &SelectionPass, reason: FailureReason) -> Result<(), String>
 
 /// A GitHub failure that may pass by itself: the next selection asks again, and the automation
 /// does not pause over it.
-fn is_temporary(error: &GithubError) -> bool {
+fn is_temporary(error: &ServiceError) -> bool {
     matches!(
         error.failure,
-        GithubFailure::Transient | GithubFailure::RateLimited
+        ServiceFailure::Transient | ServiceFailure::RateLimited
     )
 }
 

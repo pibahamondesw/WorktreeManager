@@ -20,7 +20,7 @@ impl Paged {
 }
 
 impl WatchForge for Paged {
-    fn graphql(&self, query: &str, _: Value) -> Result<Value, GithubError> {
+    fn graphql(&self, query: &str, _: Value) -> Result<Value, ServiceError> {
         self.queries.lock().unwrap().push(query.to_string());
         let mut answers = self.answers.lock().unwrap();
         let answer = match answers.len() {
@@ -30,11 +30,11 @@ impl WatchForge for Paged {
         Ok(json!({ "data": { "repo0": { "pr7": answer } } }))
     }
 
-    fn branch_pull_request(&self, _: &Path, _: &str) -> Result<Option<String>, GithubError> {
+    fn branch_pull_request(&self, _: &Path, _: &str) -> Result<Option<String>, ServiceError> {
         unreachable!("the PR was published")
     }
 
-    fn comment(&self, _: &str, _: &str) -> Result<(), GithubError> {
+    fn comment(&self, _: &str, _: &str) -> Result<(), ServiceError> {
         unreachable!("no review is requested")
     }
 

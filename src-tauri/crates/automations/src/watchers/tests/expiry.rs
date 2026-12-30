@@ -84,7 +84,7 @@ fn a_branch_without_a_pr_expires_since_github_answered() {
 
 #[test]
 fn only_a_denied_or_missing_resource_is_an_answer_among_failures() {
-    let fetch_error = |stderr: &str| FetchError::from(GithubError::from_exit(Some(1), stderr));
+    let fetch_error = |stderr: &str| FetchError::from(ServiceError::from_gh_exit(Some(1), stderr));
     let absent = |stderr: &str| matches!(fetch_error(stderr), FetchError::Absent(_));
 
     assert!(absent("gh: Not Found (HTTP 404)"));
@@ -142,8 +142,9 @@ fn pr_integrated_times_out_only_after_a_later_answer() {
 fn a_branch_that_can_never_be_looked_up_lets_the_wait_expire() {
     let worktree = TempDir::new("lookup");
     let gone = Path::new("/gone/app");
-    let lookup =
-        |stderr: &str, worktree: &Path| unlisted(GithubError::from_exit(Some(1), stderr), worktree);
+    let lookup = |stderr: &str, worktree: &Path| {
+        unlisted(ServiceError::from_gh_exit(Some(1), stderr), worktree)
+    };
     let absent = |error: FetchError| matches!(error, FetchError::Absent(_));
 
     assert!(absent(lookup(
@@ -152,7 +153,7 @@ fn a_branch_that_can_never_be_looked_up_lets_the_wait_expire() {
     )));
     assert!(absent(lookup("", gone)));
     assert!(absent(unlisted(
-        GithubError::from_run(&std::io::ErrorKind::NotFound.into()),
+        ServiceError::from_gh_run(&std::io::ErrorKind::NotFound.into()),
         gone
     )));
     assert!(!absent(lookup("dial tcp: no such host", &worktree.0)));

@@ -32,6 +32,7 @@ use super::{
     bases, render, run_variables, ItemDrive, LinkedIssue, NewTask, ResolvedTask, RoutineExecutor,
     TaskFailure, WriterLog,
 };
+use wtm_base::service::ServiceError;
 
 const SCRIPTS_DIR: &str = "scripts/";
 /// The branch of a `per-item` task whose issue a Test run does not create.
@@ -422,6 +423,7 @@ impl RoutineExecutor {
             &LinearOverrides::default(),
             &render,
         )
+        .map_err(ServiceError::from)
         .and_then(|params| operation(self.bridge.call("linear.issue-upsert", params)))
         .map_err(|error| TaskFailure::new(format!("tracker issue: {error}")))?;
         let branch = issue["branchName"]

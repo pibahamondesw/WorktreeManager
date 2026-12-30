@@ -67,14 +67,14 @@ impl Drop for Home {
     }
 }
 
-fn call(environments: &ProfileEnvironments, launch: &LoginShell) -> Result<String, GithubError> {
+fn call(environments: &ProfileEnvironments, launch: &LoginShell) -> Result<String, ServiceError> {
     run_gh_launch_in(environments, launch, |command| {
         let output = command
             .output()
-            .map_err(|error| GithubError::from_run(&error))?;
+            .map_err(|error| ServiceError::from_gh_run(&error))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(GithubError::from_exit(output.status.code(), &stderr));
+            return Err(ServiceError::from_gh_exit(output.status.code(), &stderr));
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     })
@@ -109,7 +109,7 @@ fn a_renewed_credential_is_read_again_and_the_call_retried_once() {
     home.sign_in("expired");
     let environments = home.environments(Duration::ZERO);
     let error = call(&environments, &gh(&home.work_dir())).unwrap_err();
-    assert_eq!(error.failure, GithubFailure::Unauthenticated);
+    assert_eq!(error.failure, ServiceFailure::Unauthenticated);
     assert_eq!((home.count("reads"), home.count("calls")), (2, 2));
 
     home.sign_in("valid");
@@ -135,7 +135,7 @@ fn a_newly_installed_gh_is_found_by_reading_the_environment_again() {
     let environments = home.environments(Duration::ZERO);
     let launch = LoginShell::program("wtm-later-gh", ["api"]);
     let error = call(&environments, &launch).unwrap_err();
-    assert_eq!(error.failure, GithubFailure::NotInstalled);
+    assert_eq!(error.failure, ServiceFailure::NotInstalled);
 
     home.install_gh("later");
     fs::rename(
@@ -154,7 +154,7 @@ fn other_failures_are_not_retried_so_writes_never_repeat() {
     let environments = home.environments(Duration::ZERO);
     let launch = LoginShell::program(GH, ["fail"]);
     let error = call(&environments, &launch).unwrap_err();
-    assert_eq!(error.failure, GithubFailure::Other);
+    assert_eq!(error.failure, ServiceFailure::Other);
     assert_eq!((home.count("reads"), home.count("calls")), (1, 1));
 }
 

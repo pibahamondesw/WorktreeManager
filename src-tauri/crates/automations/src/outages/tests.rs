@@ -200,7 +200,7 @@ fn each_provider_of_an_agent_has_its_own_outage() {
 }
 
 fn refused_by_github(stderr: &str) -> AgentBlock {
-    github_block(&GithubError::from_exit(Some(1), stderr)).unwrap()
+    github_block(&ServiceError::from_gh_exit(Some(1), stderr)).unwrap()
 }
 
 #[test]
@@ -242,9 +242,15 @@ fn an_unreachable_github_is_always_checked_soon() {
 #[test]
 fn a_failure_that_is_not_githubs_blocks_nothing() {
     for stderr in ["HTTP 404", "No commits between main and x"] {
-        assert_eq!(github_block(&GithubError::from_exit(Some(1), stderr)), None);
+        assert_eq!(
+            github_block(&ServiceError::from_gh_exit(Some(1), stderr)),
+            None
+        );
     }
-    assert_eq!(github_block(&GithubError::from_exit(Some(127), "")), None);
+    assert_eq!(
+        github_block(&ServiceError::from_gh_exit(Some(127), "")),
+        None
+    );
 }
 
 #[test]

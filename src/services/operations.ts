@@ -25,6 +25,7 @@ import {
 import { isAbsolutePath, joinPath } from "../platform";
 import { compareTaskPins, linearIssueUrl } from "../utils";
 import { LinearService, MarkedIssueInput, NewIssueInput } from "./linear";
+import { linearFailureOf } from "./linearFailure";
 import { taskLinearStore } from "./taskLinear";
 import { canAutoShelve } from "./taskShelf";
 import { emitAppEvent, taskAppEvent } from "./automationEvents";
@@ -343,12 +344,16 @@ function tokenUsageFailure(error: unknown): never {
   throw new OperationError("token_usage_failed", String(error));
 }
 
-/** Linear's own messages say what failed; they never carry the credential. */
+/**
+ * Linear's own messages say what failed; they never carry the credential. The details keep the
+ * kind of failure for the automations.
+ */
 function linearFailure<T>(request: Promise<T>): Promise<T> {
   return request.catch((error: unknown) => {
     throw new OperationError(
       "linear_failed",
-      error instanceof Error ? error.message : "The Linear request failed."
+      error instanceof Error ? error.message : "The Linear request failed.",
+      linearFailureOf(error)
     );
   });
 }

@@ -18,7 +18,7 @@ use super::store::events::SkipReason;
 use super::store::{lock_file, write_atomically, RunStore};
 use wtm_base::agent_session::{truncate_to, AgentBlock, BlockKind};
 use wtm_base::agents::permission::UnattendedPolicy;
-use wtm_base::github::{GithubError, GithubFailure};
+use wtm_base::service::{ServiceError, ServiceFailure};
 
 const OUTAGES_FILE: &str = "agent-outages.json";
 const LOCK_FILE: &str = ".agent-outages.lock";
@@ -304,12 +304,12 @@ pub fn github() -> AgentSettings {
 }
 
 /// How `error` says GitHub is out of service, `None` when it is about something else.
-pub fn github_block(error: &GithubError) -> Option<AgentBlock> {
+pub fn github_block(error: &ServiceError) -> Option<AgentBlock> {
     let kind = match error.failure {
-        GithubFailure::Unauthenticated => BlockKind::SignedOut,
-        GithubFailure::RateLimited => BlockKind::UsageLimit,
-        GithubFailure::Transient => BlockKind::Unreachable,
-        GithubFailure::NotInstalled | GithubFailure::NoAccess | GithubFailure::Other => {
+        ServiceFailure::Unauthenticated => BlockKind::SignedOut,
+        ServiceFailure::RateLimited => BlockKind::UsageLimit,
+        ServiceFailure::Transient => BlockKind::Unreachable,
+        ServiceFailure::NotInstalled | ServiceFailure::NoAccess | ServiceFailure::Other => {
             return None
         }
     };

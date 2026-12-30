@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use super::super::watchers::{GroupedQuery, PullRequestRef, WatchForge};
 use super::{OpenPullRequest, OpenPullRequests};
-use wtm_base::github::{GithubError, GithubFailure};
+use wtm_base::service::{ServiceError, ServiceFailure};
 
 /// PRs per query, and files per page, GitHub answers well within its limits.
 const BATCH: usize = 100;
@@ -20,7 +20,7 @@ const STATE: &str = "state";
 mod tests;
 
 /// GitHub's answer to a GraphQL query and its variables, partial data included.
-type Graphql = Box<dyn Fn(&str, Value) -> Result<Value, GithubError> + Send + Sync>;
+type Graphql = Box<dyn Fn(&str, Value) -> Result<Value, ServiceError> + Send + Sync>;
 
 pub struct GithubPullRequests {
     graphql: Graphql,
@@ -42,11 +42,11 @@ impl GithubPullRequests {
     }
 
     /// Each PR's node with `fields`, in order; `None` for a PR GitHub no longer has.
-    fn nodes(&self, prs: &[Created], fields: &str) -> Result<Vec<Option<Value>>, GithubError> {
+    fn nodes(&self, prs: &[Created], fields: &str) -> Result<Vec<Option<Value>>, ServiceError> {
         let mut attempt = 0;
         loop {
             match self.nodes_once(prs, fields) {
-                Err(error) if error.failure == GithubFailure::Transient => {
+                Err(error) if error.failure == ServiceFailure::Transient => {
                     let Some(delay) = self.retry_delays.get(attempt) else {
                         return Err(error);
                     };
@@ -60,7 +60,11 @@ impl GithubPullRequests {
         }
     }
 
-    fn nodes_once(&self, prs: &[Created], fields: &str) -> Result<Vec<Option<Value>>, GithubError> {
+    fn nodes_once(
+        &self,
+        prs: &[Created],
+        fields: &str,
+    ) -> Result<Vec<Option<Value>>, ServiceError> {
         let query = GroupedQuery::of(prs.iter().map(|created| &created.pr));
         let answer = (self.graphql)(&query.text(fields, ""), query.variables())?;
         prs.iter()
@@ -68,7 +72,7 @@ impl GithubPullRequests {
             .collect()
     }
 
-    fn files(&self, created: &Created, first: &Value) -> Result<Vec<String>, GithubError> {
+    fn files(&self, created: &Created, first: &Value) -> Result<Vec<String>, ServiceError> {
         let mut page = first.clone();
         let mut files = Vec::new();
         loop {
@@ -95,7 +99,7 @@ impl GithubPullRequests {
 }
 
 impl OpenPullRequests for GithubPullRequests {
-    fn open(&self, urls: &[String]) -> Result<Vec<OpenPullRequest>, GithubError> {
+    fn open(&self, urls: &[String]) -> Result<Vec<OpenPullRequest>, ServiceError> {
         let created = urls
             .iter()
             .map(|url| Created::parse(url))
@@ -131,7 +135,7 @@ struct Created {
 }
 
 impl Created {
-    fn parse(url: &str) -> Result<Self, GithubError> {
+    fn parse(url: &str) -> Result<Self, ServiceError> {
         let pr = PullRequestRef::parse(url).ok_or_else(|| format!("Not a GitHub PR: {url}"))?;
         Ok(Self {
             url: url.to_string(),

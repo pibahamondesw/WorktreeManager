@@ -271,12 +271,15 @@ fn github_failures_that_may_pass_take_nothing_and_the_others_fail() {
     let scratch = Scratch::new();
     let store = scratch.store();
     let run_id = routine_run(&store, false);
-    let answer = |error: GithubError| {
+    let answer = |error: ServiceError| {
         let failing = FakePullRequests::answering(Err(error));
         claim_in(&store, &run_id, &policy(), &queue(&["a"]), &failing)
     };
 
-    let passing = answer(GithubError::transient("rate limited".into()));
+    let passing = answer(ServiceError::unreachable(
+        Service::Github,
+        "rate limited".into(),
+    ));
     let lasting = answer("no such repository".to_string().into());
 
     assert_eq!(passing, Ok(Claimed::Nothing("rate limited".into())));
