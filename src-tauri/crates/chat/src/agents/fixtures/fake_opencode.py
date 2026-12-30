@@ -141,9 +141,9 @@ class Api(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-def serve_http(args):
+def serve_http(args, handler=Api):
     port = int(args[args.index("--port") + 1])
-    server = ThreadingHTTPServer(("127.0.0.1", port), Api)
+    server = ThreadingHTTPServer(("127.0.0.1", port), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
@@ -184,4 +184,5 @@ def main():
         threading.Event().wait()
 
 
-main()
+if __name__ == "__main__":
+    main()

@@ -174,7 +174,7 @@ impl Fixture {
             app.path().app_data_dir().unwrap(),
             repositories.dir.join("app-data")
         );
-        for agent in ["claude", "codex", "opencode"] {
+        for agent in ["claude", "codex", "opencode", "grok"] {
             conversation_store(app.handle())
                 .unwrap()
                 .remember(
