@@ -13,7 +13,7 @@ Keep changes small and follow nearby patterns. Prioritize user data, consistent 
 - Chat, the agent adapters and token usage live in [their own crate](src-tauri/crates/chat/src/lib.rs), Tauri commands included. It depends on the base crate and never on automations or the app; what joins it with automations stays in the app.
 - What automations and chat share lives in the [base crate](src-tauri/crates/base/src/lib.rs), which depends on neither the app nor Tauri. The app re-exports the modules of the three crates under their `commands::` paths; the Tauri commands and managed state around the base crate stay in the app.
 - Keep task presentation, generic terminal transport and agent launch/resume logic separate. Agent-specific behavior belongs in [agents](src-tauri/crates/chat/src/agents/).
-- Every agent feature covers all supported agents (Claude Code, Codex, OpenCode and Grok). Check how each one can support it before designing, make its [adapter](src-tauri/crates/chat/src/agents/mod.rs) method required when every agent can, and when one can't, say so and why instead of leaving it out silently.
+- Every agent feature covers all supported agents (Claude Code, Codex, OpenCode and Grok). Check how each one can support it before designing, make its [adapter](src-tauri/crates/chat/src/agents/mod.rs) method required when every agent can, and when one can't, say so and why instead of leaving it out silently. Cover what the chat promises for all of them with a scenario in the [conformance tests](src-tauri/crates/chat/src/chat/conformance_tests.rs).
 
 ## Invariants to preserve
 

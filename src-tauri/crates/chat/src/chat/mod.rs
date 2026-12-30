@@ -18,6 +18,8 @@ mod codex_hooks;
 mod elicitation_tests;
 
 pub use pastes::purge_stale_chat_pastes;
+#[cfg(test)]
+mod conformance_tests;
 mod conversations;
 mod detail;
 mod file_preview;
