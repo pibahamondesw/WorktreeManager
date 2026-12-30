@@ -345,6 +345,7 @@ fn an_item_whose_task_cannot_be_created_fails_and_counts() {
             message: "Worktrees exist".into(),
             worktrees: vec!["/w/a".into()],
             missing: false,
+            temporary: false,
         }),
         ..by_branch(None)
     };
@@ -694,6 +695,21 @@ fn tracked_items_work_on_their_issue_branch_and_fail_without_one() {
         Some("t-wtm/demo/a")
     );
     assert_eq!(staged.tasks.created.lock().unwrap()[0].linear_issue, None);
+}
+
+#[test]
+fn an_item_whose_issue_linear_cannot_make_yet_fails_without_counting() {
+    let tracked = "tracker: { linear: { team: ENG } }\n";
+    let harness = Harness::campaign(tracked, by_branch(None), FakeSessions::default());
+    harness.save(enabled_with_failures(2));
+    harness.selector_printing(r#"{"items":[{"id":"a","version":"1","title":"Unreachable"}]}"#);
+
+    let request = harness.claim(false, now());
+    harness.executor.run(&request, None);
+
+    let run = harness.state_of(&request);
+    assert_eq!(item(&run, "a").status, ItemStatus::Failed);
+    assert_eq!(harness.automation().consecutive_failures, 0);
 }
 
 #[test]

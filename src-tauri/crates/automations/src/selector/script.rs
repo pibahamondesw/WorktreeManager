@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use super::{parse_output, Selector, SelectorInput, SelectorOutput};
 use wtm_base::login_shell::LoginShell;
 use wtm_base::process::OwnedProcess;
+use wtm_base::service::ServiceError;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const STDERR_TAIL_CHARS: usize = 2000;
@@ -21,9 +22,9 @@ pub struct ScriptSelector {
 }
 
 impl Selector for ScriptSelector {
-    fn select(&self, input: &SelectorInput) -> Result<SelectorOutput, String> {
+    fn select(&self, input: &SelectorInput) -> Result<SelectorOutput, ServiceError> {
         let stdin = serde_json::to_vec(input).map_err(|e| e.to_string())?;
-        parse_output(&self.run(stdin)?)
+        Ok(parse_output(&self.run(stdin)?)?)
     }
 }
 

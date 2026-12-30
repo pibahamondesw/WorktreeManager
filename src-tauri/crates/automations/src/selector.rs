@@ -20,7 +20,7 @@ use super::store::events::{
     RunSource, RunState, RunStatus, SkipReason, ROUTINE_ITEM,
 };
 use super::store::{Actor, AutomationState, PauseReason, RunStore, Toggle};
-use wtm_base::service::{ServiceError, ServiceFailure};
+use wtm_base::service::ServiceError;
 
 const MAX_ITEM_ID_CHARS: usize = 200;
 const MAX_ITEM_DATA_BYTES: usize = 64 * 1024;
@@ -74,7 +74,7 @@ pub struct Candidate {
 }
 
 pub trait Selector {
-    fn select(&self, input: &SelectorInput) -> Result<SelectorOutput, String>;
+    fn select(&self, input: &SelectorInput) -> Result<SelectorOutput, ServiceError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,8 +133,7 @@ pub fn select(
     let cursor = pass.store.state(pass.automation)?.cursor;
     let mut free = free_slots(&runs, pass.policy.active_pool);
     let open = pull_requests.open(&created_pull_requests(&runs));
-    let counts_as_failure = !open.as_ref().is_err_and(is_temporary);
-    let output = open.map_err(String::from).and_then(|open| {
+    let output = open.and_then(|open| {
         free = free.min(pass.policy.open_prs.saturating_sub(open.len() as u64));
         selector.select(&selector_input(&runs, &run, free, open, cursor))
     });
@@ -145,17 +144,17 @@ pub fn select(
         Err(error) => {
             log::warn!("Selector of {} failed: {error}", pass.automation);
             let failed = RunEvent::SelectorFailed {
-                message: error.clone(),
+                message: error.to_string(),
             };
             pass.store
                 .writer(pass.automation)?
                 .append(pass.run_id, &failed)?;
-            if counts_as_failure {
-                fail(pass, FailureReason::SelectorFailed)?;
-            } else {
+            if error.is_temporary() {
                 end_failed(pass, FailureReason::SelectorFailed)?;
+            } else {
+                fail(pass, FailureReason::SelectorFailed)?;
             }
-            return Ok(Selection::Failed(error));
+            return Ok(Selection::Failed(error.into()));
         }
         Ok(SelectorOutput::AgentOut(reason)) => {
             let skipped = RunEvent::Skipped {
@@ -263,15 +262,6 @@ pub fn fail(pass: &SelectionPass, reason: FailureReason) -> Result<(), String> {
 fn end_failed(pass: &SelectionPass, reason: FailureReason) -> Result<(), String> {
     let writer = pass.store.writer(pass.automation)?;
     writer.append(pass.run_id, &RunEvent::Failed { reason })
-}
-
-/// A GitHub failure that may pass by itself: the next selection asks again, and the automation
-/// does not pause over it.
-fn is_temporary(error: &ServiceError) -> bool {
-    matches!(
-        error.failure,
-        ServiceFailure::Transient | ServiceFailure::RateLimited
-    )
 }
 
 fn record_selection(

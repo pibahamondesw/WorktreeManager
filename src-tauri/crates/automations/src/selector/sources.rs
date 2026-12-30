@@ -16,6 +16,7 @@ use crate::actions::linear::{GraphqlLinear, Issue, LinearSearch, SecretReader};
 use crate::definition::{
     FileSource, GithubSource, GithubVersion, ItemSource, LinearSource, Target,
 };
+use wtm_base::service::ServiceError;
 
 #[cfg(test)]
 mod tests;
@@ -71,7 +72,7 @@ pub struct SourceSelector<'a> {
 }
 
 impl Selector for SourceSelector<'_> {
-    fn select(&self, _: &SelectorInput) -> Result<SelectorOutput, String> {
+    fn select(&self, _: &SelectorInput) -> Result<SelectorOutput, ServiceError> {
         let items = match self.source {
             ItemSource::Github(github) => github_items(self.sources.github.as_ref(), github)?,
             ItemSource::Linear(linear) => linear_items(
@@ -149,7 +150,7 @@ struct Search {
 fn github_items(
     github: &dyn GithubActivity,
     source: &GithubSource,
-) -> Result<Vec<Candidate>, String> {
+) -> Result<Vec<Candidate>, ServiceError> {
     let variables = json!({ "search": source.search, "first": source.limit });
     let answer = github.graphql(SEARCH_QUERY, variables)?;
     if let Some(errors) = answer["errors"]
@@ -160,7 +161,7 @@ fn github_items(
             .iter()
             .map(|error| error["message"].as_str().unwrap_or("unknown error"))
             .collect();
-        return Err(format!("GitHub search failed: {}", messages.join("; ")));
+        return Err(format!("GitHub search failed: {}", messages.join("; ")).into());
     }
     let search = Search::deserialize(&answer["data"]["search"])
         .map_err(|error| format!("Unexpected GitHub answer: {error}"))?;
@@ -227,7 +228,7 @@ fn linear_items(
     linear: &dyn LinearSearch,
     workspace_id: &str,
     source: &LinearSource,
-) -> Result<Vec<Candidate>, String> {
+) -> Result<Vec<Candidate>, ServiceError> {
     let issues = linear.issues_matching(workspace_id, &source.filter, source.limit)?;
     Ok(issues.into_iter().map(linear_item).collect())
 }

@@ -131,6 +131,8 @@ pub struct TaskFailure {
     pub worktrees: Vec<String>,
     /// The app answered that the task does not exist.
     pub missing: bool,
+    /// A service failed in a way that may pass by itself.
+    pub temporary: bool,
 }
 
 impl TaskFailure {
@@ -139,6 +141,7 @@ impl TaskFailure {
             message: message.into(),
             worktrees: Vec::new(),
             missing: false,
+            temporary: false,
         }
     }
 }

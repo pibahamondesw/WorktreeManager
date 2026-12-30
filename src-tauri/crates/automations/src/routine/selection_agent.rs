@@ -20,6 +20,7 @@ use super::{
     SESSION_NAME_CHARS,
 };
 use wtm_base::agent_session::{truncate_to, TurnEnd};
+use wtm_base::service::ServiceError;
 
 /// The attempt of the run log the agent's turn belongs to.
 #[derive(Clone, Copy)]
@@ -46,7 +47,7 @@ pub(super) struct AgentSelector<'a> {
 }
 
 impl Selector for AgentSelector<'_> {
-    fn select(&self, input: &SelectorInput) -> Result<SelectorOutput, String> {
+    fn select(&self, input: &SelectorInput) -> Result<SelectorOutput, ServiceError> {
         let held = self
             .executor
             .held_by(&self.source.agent, &self.request.automation);
@@ -73,7 +74,7 @@ impl Selector for AgentSelector<'_> {
             .map_err(|error| format!("selector agent did not start: {error}"))?;
         let selected = self.turn(&session_id, &workplace.folders[0], input);
         sessions.close(&session_id);
-        selected
+        Ok(selected?)
     }
 }
 

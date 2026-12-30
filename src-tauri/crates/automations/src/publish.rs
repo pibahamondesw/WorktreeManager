@@ -1085,7 +1085,7 @@ pub(super) fn operation(response: Value) -> Result<Value, ServiceError> {
     Err(service_error(&error["details"], message).unwrap_or_else(|| message.into()))
 }
 
-fn service_error(details: &Value, message: &str) -> Option<ServiceError> {
+pub(super) fn service_error(details: &Value, message: &str) -> Option<ServiceError> {
     let service = Service::deserialize(&details["service"]).ok()?;
     let failure = ServiceFailure::deserialize(&details["failure"]).ok()?;
     let mut error = ServiceError::new(service, failure, message.into());

@@ -97,6 +97,14 @@ impl ServiceError {
         }
     }
 
+    /// Whether it may pass by itself, so the same call is worth making again later.
+    pub fn is_temporary(&self) -> bool {
+        matches!(
+            self.failure,
+            ServiceFailure::Transient | ServiceFailure::RateLimited
+        )
+    }
+
     /// Names the command that failed ahead of the cause.
     pub fn during(self, command: &str) -> Self {
         Self {

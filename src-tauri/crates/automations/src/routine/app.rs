@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use super::super::definition::{self, AutomationDefinition};
-use super::super::publish::CliForge;
+use super::super::publish::{service_error, CliForge};
 use super::super::store::RunStore;
 use super::{
     Definitions, NewTask, OperationsBridge, ResolvedTask, RoutineExecutor, Sessions, TaskFailure,
@@ -118,11 +118,12 @@ fn failure_of(response: &Value) -> TaskFailure {
     let members = details["completedMembers"]
         .as_array()
         .or_else(|| details["task"]["members"].as_array());
+    let message = error["message"]
+        .as_str()
+        .unwrap_or("The task could not be resolved");
     TaskFailure {
-        message: error["message"]
-            .as_str()
-            .unwrap_or("The task could not be resolved")
-            .to_string(),
+        message: message.to_string(),
+        temporary: service_error(details, message).is_some_and(|error| error.is_temporary()),
         worktrees: members.map(|members| paths(members)).unwrap_or_default(),
         missing: error["code"] == "not_found",
     }
