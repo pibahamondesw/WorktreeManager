@@ -5,7 +5,7 @@ Starting points for frequent loops. Copy the closest one into `~/.worktreemanage
 | The user wants                                                 | Template                                  |
 | -------------------------------------------------------------- | ----------------------------------------- |
 | A first-pass review whenever someone requests theirs           | [Review on request](#review-on-request)   |
-| To drain a linter's baseline in small PRs a human reviews      | [Lint campaign](#lint-campaign)           |
+| To drain a linter's baseline in small PRs a human reviews      | [Lint sweep](#lint-sweep)                 |
 | An agent that repairs failing CI on the PRs of their tasks     | [PR babysitter](#pr-babysitter)           |
 
 To plug in the user's own skills, set `skill:` on the agent step that does the work and keep its body as the rules every step shares; the template's verification, waits and publish steps stay.
@@ -14,9 +14,9 @@ To plug in the user's own skills, set `skill:` on the agent step that does the w
 
 - **Step prompts are not templated.** Only `{steps.<id>.result…}` is filled in; the item, its data and the trigger payload reach the agent as context blocks, so the body refers to them by name ("the files in the item data").
 - **Only agents see the trigger payload.** Commands and templated fields do not. To use a payload value in a command, a branch or an effect, an agent step returns it with a `result` schema and later steps read `{steps.<id>.result.<key>}`.
-- **Fixed tasks.** An `existing_task` id ties the automation to one task forever. Work in the event's task (`task: existing` with an app event), a new one (`per-run`, `per-item`) or the one `wtm.task_create` resolves from a step's output.
+- **Fixed tasks.** An `existing_task` id ties the automation to one task forever. Work in the event's task (`task: existing` with an app event), a new one (`per-run`) or the one `wtm.task_create` resolves from a step's output.
 - **Firings without a slot.** Over `concurrency.max_runs` or `pools.active` (default `1`), events queue and start one after another as slots free, while schedule, manual and CLI firings are skipped with `already_running` or `capped` and never fire again. Event runs count `max_runs` per PR or per task, so raise `pools.active` to the events worth attending at once.
-- **Races between automations.** Two automations that touch the same files or the same checks need a shared lease pool (`pools.toml` and `uses` on the step); inside one campaign `exclusive_on` keeps items apart.
+- **Races between automations.** Two automations that touch the same files or the same checks need a shared lease pool (`pools.toml` and `uses` on the step); inside one queue `exclusive_on` on the `select` step keeps items apart.
 - **Agents that publish.** Every granted verb also reaches the non-read-only agent steps as a tool rule, so an agent granted `push` could push itself. Agents commit; `publish` steps push and open PRs, idempotent and staged in Test runs. Deny the publishing commands on the steps that should not use them (`permission: { deny: [...] }`).
 - **Untested events.** Linear, GitHub, CircleCI and Slack event cursors start at enabling: activity before it never fires. Test event templates with a sample payload (`wtm automation run <name> --test --payload @payload.json`).
 - **Run deadlines.** A routine's run fails after `budgets.run_deadline` (default `2h`), waits and approvals included. Raise it above the longest approval or wait the routine holds.
@@ -66,38 +66,43 @@ Test it with a sample payload:
 
 **Variant:** to continue the review in a chat on the PR's branch, add an agent step with a `schemas/pr.json` result (`url`, `branch`), then a `publish` step with `wtm.task_create: { repos: api, branch: "{steps.pick.result.branch}", from_remote: api }` and `wtm.chat_open: { agent: claude, message: "/review-pr {steps.pick.result.url}" }`, granting `task_create` and `chat_open`.
 
-## Lint campaign
+## Lint sweep
 
-Drains a linter's baseline (the offenses tolerated so far) one rule at a time: each unit gets its own task, a fix, a check, a clean-context review and a PR that turns ready for human review once CI is green. The task is deleted after the PR lands.
+Drains a linter's baseline (the offenses tolerated so far) one rule at a time. Each run takes one unit and `trigger.capacity` starts the next while `pools` has room: each unit gets its own task, a fix, a check, a clean-context review and a PR that turns ready for human review once CI is green. The task is deleted after the PR lands.
 
-The baseline is a JSON list of `{"file", "rule"}` entries in the repository. `scripts/queue.sh <repo> <baseline> [files per unit]` is the selector: it fetches the repository's main checkout and reads the baseline from `origin/HEAD`, so merged units drop out without a pull, then makes one item per rule with up to five files that no open PR of the campaign touches. `scripts/verify.sh <baseline> <lint command…>` fails while the baseline still lists the unit's entries, then runs the repository's lint command, which fails on offenses the baseline does not tolerate. Both need `jq`.
+The baseline is a JSON list of `{"file", "rule"}` entries in the repository. `scripts/queue.sh <repo> <baseline> [files per unit]` is the queue: it fetches the repository's main checkout and reads the baseline from `origin/HEAD`, so merged units drop out without a pull, then makes one item per rule with up to five files that no open PR of the automation touches. `scripts/verify.sh <baseline> <lint command…>` fails while the baseline still lists the unit's entries, then runs the repository's lint command, which fails on offenses the baseline does not tolerate. Both need `jq`.
 
-**Adapt:** `target`; the selector's repository name and baseline path; the lint command in `verify`; `pools`, `max_new_items` and the schedule to the review capacity of the humans; the fixing rules in the body, or `skill:` on `fix` for a skill of the user's.
+**Adapt:** `target`; the queue's repository name and baseline path; the lint command in `verify`; `pools` and the schedule to the review capacity of the humans; the fixing rules in the body, or `skill:` on `fix` for a skill of the user's.
 
-**Traps:** the item id is the rule, so a rule has one unit in flight and its next files come after the PR lands. `verify` binds its receipt to the HEAD, so a push of anything it did not check fails and `publish` goes back to `verify`. The fixing steps cannot push or open PRs themselves. A conflict is solved by merging the base, so the campaign never needs `force_push`. `pr_ready` comes only after `ci`; merging is never automated.
+**Traps:** the item id is the rule, so a rule has one unit in flight and its next files come after the PR lands. `verify` binds its receipt to the HEAD, so a push of anything it did not check fails and `publish` goes back to `verify`. The fixing steps cannot push or open PRs themselves. A conflict is solved by merging the base, so the automation never needs `force_push`. `pr_ready` comes only after `ci`; merging is never automated. A run lasts until its PR lands, so `concurrency.max_runs` and `run_deadline` stay high and `pools.active` bounds the work. A Test run stages `create_task`, so use it to check the unit `take` chose: the steps after it work in a scratch directory without the repository.
 
 ```markdown
 ---
 schema: 1
-name: lint-campaign
+name: lint-sweep
 description: Drain api's lint baseline, one PR per rule for human review.
 trigger:
   manual: true
   schedule: { cron: "0 9-17 * * 1-5", tz: America/Santiago }
+  capacity: true
+concurrency: { max_runs: 1000 }
 target:
   workspace: Acme
   repos: [api]
-  task: per-item
+  task: none
 agent: { id: claude, effort: high }
-selector:
-  run: [scripts/queue.sh, api, lint-baseline.json]
-  max_new_items: 2
-  exclusive_on: [files]
 pools: { active: 2, open_prs: 3 }
-budgets: { active_time: 45m, repair_rounds: 3 }
+budgets: { active_time: 45m, repair_rounds: 3, run_deadline: 365d }
 authorization:
-  allow: [commit, push, pr_create, pr_ready, task_delete]
+  allow: [task_create, commit, push, pr_create, pr_ready, task_delete]
 steps:
+  - id: take
+    select:
+      run: [scripts/queue.sh, api, lint-baseline.json]
+      exclusive_on: [files]
+  - id: create_task
+    publish:
+      wtm.task_create: { repos: [api], branch: "lint/{item.branch}" }
   - id: fix
     agent:
       prompt: Fix the unit, or what the findings in the context report. Commit; do not push.

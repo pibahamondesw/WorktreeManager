@@ -19,8 +19,8 @@ Terms follow Compose's `CONTEXT.md` where both products have the concept. The ma
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | **Automation**                     | A definition file (`AUTOMATION.md`) plus its machine state: triggers, target, steps and policies that its owner wants WTM to carry out repeatedly on this Mac. Identified by `name`.              | Same concept; Compose stores it in the control plane.                                                                                   |
 | **Owner**                          | The local user. Every run acts as them, with their Git, GitHub and Linear identities, and every item is assigned to them.                                                                         | Same.                                                                                                                                   |
-| **Routine**                        | The simple shape: no `selector`. Each run has one implicit item and usually one agent step.                                                                                                       | Compose only has this shape. Compose avoids "routine" as a synonym of Automation; in WTM it names a shape, never the automation itself. |
-| **Campaign**                       | The pipeline shape: a `selector` emits items and every item runs the steps. Long-lived, bounded by pools and budgets, finished by `completion`.                                                   | No equivalent.                                                                                                                          |
+| **Routine**                        | The shape of every new automation: each run has one item, implicit or taken from a queue by a `select` step.                                                                                      | Compose only has this shape. Compose avoids "routine" as a synonym of Automation; in WTM it names a shape, never the automation itself. |
+| **Campaign**                       | Being retired (see [Selector](#selector)): a `selector` emits several items per run and every item runs the steps.                                                                                | No equivalent.                                                                                                                          |
 | **Trigger**                        | A condition that fires an automation on its own: `schedule`, `event` or `cli`.                                                                                                                    | Same. Compose has schedule, Slack, GitHub and Linear triggers.                                                                          |
 | **Run source**                     | What fired a run: `manual`, `schedule`, `event`, `cli`, `capacity` or `call`. Firing by hand is a run source, not a trigger.                                                                            | Same, plus `cli`.                                                                                                                       |
 | **Slot**                           | One time a schedule names.                                                                                                                                                                        | Same, but see catch-up below.                                                                                                           |
@@ -95,7 +95,7 @@ A newly discovered automation starts paused with reason `new`; the user enables 
 | `target`        | object  | required                   | See [Target](#target).                                                                                    |
 | `agent`         | object  | required if any agent step | Default agent for agent steps. See [Agent](#agent).                                                       |
 | `steps`         | list    | one implicit agent step    | See [Steps](#steps).                                                                                      |
-| `selector`      | object  | none                       | Present ⇒ campaign. See [Selector](#selector).                                                            |
+| `selector`      | object  | none                       | Present ⇒ campaign, being retired. See [Selector](#selector).                                             |
 | `tracker`       | object  | none                       | See [Tracker](#tracker).                                                                                  |
 | `pools`         | map     | `{active: 1, open_prs: 3}` | See [Pools](#pools).                                                                                      |
 | `budgets`       | object  | see below                  | See [Budgets](#budgets).                                                                                  |
@@ -459,7 +459,7 @@ A durable wait recorded in the run log: it survives app restarts and re-arms on 
 
 A waiting item holds no thread: the attempt records when it was armed (`wait_armed`, with when it is due and times out) and parks the item, and the scheduler's tick re-checks it once a minute; a signal wakes it at once. On start, a waiting item re-arms from the log with the same attempt, due time and timeout. When the definition of a completed campaign run, or of a routine's run whose item waits, changes (other than one a retry kept, or while an item handed back goes on), its waiting items adopt the current one on start or on the next tick, once none of the run's items is `active`, `paused` or about to start on the old one (until then they keep waiting): the run pins one definition, so it adopts per run. Each waiting item whose step the current definition still has with the same id and kind (`wait`, `approval` or `call`) stays on its attempt and re-arms it with that step, so its `time`, timeout, approval title, watcher params such as `expect` and budgets such as `wait_per_head_secs` apply and count from the adoption; `definition_adopted` records the new hash and those items, and the run pins it from then on, so a later change adopts again. The other waiting items, and all of them when the current definition is invalid, or is a campaign's and the run a routine's, fail with cause `definition_changed` on their wait step, and a routine's run fails with that reason, so `wtm automation retry <run_id> --item <id> --definition current` takes them from there. Items driving a step when the definition changes go on with the one they started with. A routine's run stays `running` while its item waits, so `run_deadline` still bounds it; campaign items wait without a deadline.
 
-**From campaign to routine.** **Migrate to routine** in the Definition tab, or `wtm automation migrate <name>`, writes the routine that does what a campaign does. It shows the change first; nothing is written until it is applied (`--apply` in the CLI), and applying it starts no run and leaves the automation paused or enabled as it was.
+**From campaign to routine.** **Migrate to routine** in the campaign's notice or its Definition tab, or `wtm automation migrate <name>`, writes the routine that does what a campaign does. It shows the change first; nothing is written until it is applied (`--apply` in the CLI), and applying it starts no run and leaves the automation paused or enabled as it was.
 
 - **What it writes.** The selector becomes a `select` step. With `target.task: per-item`, a `publish` step with `wtm.task_create` follows, on the branch `target.branch` or the issue gave the items (now as written, without the owner's prefix), and `authorization.allow` gains the verbs it needs. `trigger.capacity` is set, `concurrency.max_runs` is raised so only `pools.active` bounds the work, and `budgets.run_deadline` is `365d`, since a campaign's items have none. Limits set live move to `pools`. Comments and the rest of the file stay as written.
 - **What it refuses.** Without changing anything, it names what has no translation: `completion.max_runs`, the Next pace, a target that works in the event's task, an `authorization.deny` of a verb it needs, an invalid definition or result, and a selection pass in progress.
@@ -561,7 +561,7 @@ Routines only. Takes one item from a queue the engine reads, so several runs wor
 
 | Field                                        | Type             | Default                  | Rule                                                                                                             |
 | -------------------------------------------- | ---------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| `run`, `github`, `linear`, `file` or `agent` |                  | exactly one required     | The queue, with the fields and contract of a campaign's [selector](#selector). `free` is always 1.              |
+| `run`, `github`, `linear`, `file` or `agent` |                  | exactly one required     | The queue, as in [Item sources](#item-sources) and [Selector](#selector). `free` is always 1.                    |
 | `exclusive_on`                               | list of keys     | `[]`                     | As in a selector: an item that shares a value with one in progress or resting is left for later.                 |
 | `timeout`                                    | duration         | `5m`, `15m` with `agent` | Set on the step, only with `run` or `agent`.                                                                     |
 
@@ -663,6 +663,8 @@ steps:
 
 ### Selector
 
+**Campaigns are being retired.** They still work as described here, but a later version will reject `selector`. Until then, the app shows a notice with **Migrate to routine**, and `wtm automation list` and `get` give each one a warning of kind `deprecated` on `selector`, which changes nothing about how it runs. New automations work through a queue with a [`select`](#select) step, which reads the same sources; [From campaign to routine](#wait) tells how to migrate one.
+
 Present only in campaigns. A deterministic script decides what to work on, a declarative source lists the items without one (see [Item sources](#item-sources)), or an agent chooses them (see [Agent selector](#agent-selector)): a selector sets exactly one of `run`, `github`, `linear`, `file` or `agent`. The script's argv templates get the run variables, and it also sees `WTM_AUTOMATION` and `WTM_RUN_ID`.
 
 | Field           | Type              | Default        | Rule                                                                                                                                                                                              |
@@ -698,7 +700,7 @@ Each kept candidate becomes a `queued` item of the run, with its `title` and `da
 
 #### Item sources
 
-The frequent selections need no script. Each source is a map under `selector`, read once per selection pass, and lists its items in its own order. The items go through the same pass as a script's: `deduped` and `capped` skips, `max_new_items`, `exclusive_on` and the pools apply alike. Sources keep no cursor and do not read `active` or `busy_files`; `id` + `version` dedupe is what keeps an unchanged item from running again, and `exclusive_on` keeps overlapping items apart. A source that cannot be read, or that lists an invalid item, fails the run with `selector_failed`, as a failing script does.
+The frequent selections need no script. Each source is a map under a `select` step or a campaign's `selector`, read once per selection pass, and lists its items in its own order. The items go through the same pass as a script's: `deduped` and `capped` skips, `max_new_items`, `exclusive_on` and the pools apply alike. Sources keep no cursor and do not read `active` or `busy_files`; `id` + `version` dedupe is what keeps an unchanged item from running again, and `exclusive_on` keeps overlapping items apart. A source that cannot be read, or that lists an invalid item, fails the run with `selector_failed`, as a failing script does.
 
 | Field             | Type                 | Default                          | Rule                                                                                                                                                                                                                                                                     |
 | ----------------- | -------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -725,15 +727,16 @@ What each source makes of what it reads:
 The title is the issue's, the pull request's or the entry's. A pull request reviewer, for example, takes one item per open pull request awaiting the owner's review, and works on it again when the author pushes:
 
 ```yaml
-selector:
-  github:
-    search: "is:pr is:open review-requested:@me"
-  max_new_items: 2
+steps:
+  - id: take
+    select:
+      github:
+        search: "is:pr is:open review-requested:@me"
 ```
 
 #### Agent selector
 
-When choosing takes judgment, such as the next unblocked issues of a project within its constraints, or candidates found in alerts, metrics or the code, `selector.agent` asks an agent instead of a script. Each selection pass is one headless turn of the agent, outside any task: it works in a scratch directory of the run, as a step with `task: none` does, with no worktree, and gets no `authorization` verbs. Its structured result is the list of items, which goes through the same pass as a script's output: `deduped` and `capped` skips, `max_new_items`, `exclusive_on` and the pools apply alike.
+When choosing takes judgment, such as the next unblocked issues of a project within its constraints, or candidates found in alerts, metrics or the code, `select.agent`, or a campaign's `selector.agent`, asks an agent instead of a script. Each selection pass is one headless turn of the agent, outside any task: it works in a scratch directory of the run, as a step with `task: none` does, with no worktree, and gets no `authorization` verbs. Its structured result is the list of items, which goes through the same pass as a script's output: `deduped` and `capped` skips, `max_new_items`, `exclusive_on` and the pools apply alike.
 
 | Field                  | Type                       | Default               | Rule                                                                                       |
 | ---------------------- | -------------------------- | --------------------- | ------------------------------------------------------------------------------------------ |
@@ -757,16 +760,18 @@ The run detail (`wtm automation status <name> <run>`) shows the pass's conversat
 For example, starting the next unblocked issues of a Linear project, at most two at a time and never two of the same area:
 
 ```yaml
-selector:
-  agent:
-    model: sonnet
-    prompt: >
-      List the unstarted issues of the Linear project "Billing revamp" that no open issue
-      blocks, highest priority first. Skip issues whose area label is in an active item's
-      data. Each item's id is the issue identifier, its version the issue's updatedAt, and
-      its data {"area": "<area label>", "url": "<issue url>"}.
-  exclusive_on: [area]
 pools: { active: 2 }
+steps:
+  - id: take
+    select:
+      agent:
+        model: sonnet
+        prompt: >
+          List the unstarted issues of the Linear project "Billing revamp" that no open issue
+          blocks, highest priority first. Skip issues whose area label is in an active item's
+          data. Each item's id is the issue identifier, its version the issue's updatedAt, and
+          its data {"area": "<area label>", "url": "<issue url>"}.
+      exclusive_on: [area]
 ```
 
 **Pace.** By default a campaign is `continuous`: each selection pass takes new items as capacity allows. **Next** (Items tab or `wtm automation next <name>`) switches it to `next` and grants one more item: items already queued or active keep going, and selection passes take at most the items granted (`overrides.pace` in `state.json`, `{mode: next, remaining}`), each pass taking its new items off the grant. With nothing granted, a firing is recorded as skipped `capped` without running the selector. Next also starts a selection pass when `trigger.manual` allows it, even while paused, as Run now does. **Continuous** (`wtm automation continuous <name>`) goes back to taking items as capacity allows. Test runs ignore the grant and never take from it.
@@ -1000,7 +1005,7 @@ Run state writes are atomic, with one writer per automation.
 
 ### Routine: PR babysitter
 
-A weekday morning pass over the owner's open PRs. It works in a scratch task and only reports: fixes happen in each PR's own task, which the Inbox entry links. A variant that repairs PRs is a campaign whose selector lists open PRs and whose `task: per-item` reuses the task that owns each branch.
+A weekday morning pass over the owner's open PRs. It works in a scratch task and only reports: fixes happen in each PR's own task, which the Inbox entry links. A variant that repairs PRs takes them one per run with a `select` step that lists open PRs, and its `wtm.task_create` reuses the task that owns each branch.
 
 ```markdown
 ---
@@ -1032,7 +1037,7 @@ Return verdict `noop` when every PR is green and has nothing unresolved. Otherwi
 
 ### Routine: review on request
 
-Reacts within a minute when someone requests the owner's review on any pull request of the repository, instead of a campaign that searches for pending requests every few minutes.
+Reacts within a minute when someone requests the owner's review on any pull request of the repository, instead of a queue that searches for pending requests every few minutes.
 
 ```markdown
 ---
@@ -1062,7 +1067,7 @@ The payload names the pull request: `pr.url`, `pr.headRefName`, `pr.baseRefName`
 
 ### Routine: a queue inside a routine
 
-Works through a list of units one per run, as a small campaign without a selector: a schedule fires runs, `concurrency.max_runs` lets two work at once, and the first step picks the next unit and defines the run's item. `scripts/next.sh` reads the queue file, skips units another run holds (an open pull request on their branch) and writes the next one to `WTM_STEP_RESULT`, for example `{"id": "unit-12", "title": "Fix unit 12", "data": {"files": ["a.txt"]}}`, or `{"verdict": "noop"}` when none is left, so the run ends `noop`.
+Works through a list of units one per run with a script of its own instead of a `select` step: a schedule fires runs, `concurrency.max_runs` lets two work at once, and the first step picks the next unit and defines the run's item. `scripts/next.sh` reads the queue file, skips units another run holds (an open pull request on their branch) and writes the next one to `WTM_STEP_RESULT`, for example `{"id": "unit-12", "title": "Fix unit 12", "data": {"files": ["a.txt"]}}`, or `{"verdict": "noop"}` when none is left, so the run ends `noop`.
 
 ```markdown
 ---
@@ -1093,9 +1098,9 @@ steps:
 Fix one unit of the queue: only the files its data lists.
 ```
 
-### Campaign: lint sweep
+### Routine: lint sweep
 
-Drains a linter's baseline file (`lint/baseline.json`, the offenses tolerated so far) in small units. `scripts/queue.sh` implements the selector contract: it reads the request from stdin (busy files, active items and limit), groups baseline entries into units and prints `{items}` with `data.rules`, `data.files`, `data.label` and `data.milestone_name`, and `version` as a hash of the unit's baseline entries. Tightening the baseline is a separate routine.
+Drains a linter's baseline file (`lint/baseline.json`, the offenses tolerated so far) in small units. `scripts/queue.sh` implements the contract of `select.run`: it reads the request from stdin (busy files and active items), groups baseline entries into units and prints `{items}` with `data.rules`, `data.files`, `data.label` and `data.milestone_name`, and `version` as a hash of the unit's baseline entries. Tightening the baseline is a separate routine.
 
 ```markdown
 ---
@@ -1105,16 +1110,14 @@ description: Drain api's lint/baseline.json, one draft PR per unit.
 trigger:
   manual: true
   schedule: { cron: "*/30 9-19 * * 1-5", tz: America/Santiago }
+  capacity: true
+concurrency: { max_runs: 1000 }
 target:
   workspace: Acme
   repos: [api]
   base: origin/main
-  task: per-item
+  task: none
 agent: { id: codex, effort: high }
-selector:
-  run: [scripts/queue.sh]
-  max_new_items: 3
-  exclusive_on: [files, rules]
 tracker:
   linear:
     team: ENG
@@ -1129,7 +1132,7 @@ pools:
   open_prs: 3
   heavy_checks: 1
   test_slot: { values: [13, 14, 15, 16, 17], hold: active }
-budgets: { active_time: 45m, repair_rounds: 5, wait_per_head: 60m }
+budgets: { active_time: 45m, repair_rounds: 5, wait_per_head: 60m, run_deadline: 365d }
 authorization:
   allow:
     - commit
@@ -1145,6 +1148,14 @@ authorization:
     - task_log
   deny: [pr_ready]
 steps:
+  - id: take
+    select:
+      run: [scripts/queue.sh]
+      exclusive_on: [files, rules]
+  - id: create_task
+    publish:
+      - linear.upsert
+      - wtm.task_create: { repos: [api], linear_issue: "{tracker.issue}" }
   - id: implement
     agent: { skill: fix-lint }
   - id: verify
@@ -1202,7 +1213,7 @@ completion: { selector_empty: true }
 Fix the unit's offenses following the implementation skill and each rule's intent. Run scoped checks through `wtm lease run --pool heavy_checks -- <command>` using the test slot in `TEST_ENV_NUMBER`; never run the full suite. Commit in English Conventional Commits, one commit per rule. Do not push or open PRs: the pipeline does.
 ```
 
-Flow: the selector proposes units; each gets a Linear issue (marker) and a task on the issue's branch, then implement → verify (receipt bound to HEAD) → clean-context review → push and draft PR → CI and bot LGTM on the exact HEAD, looping through `repair` → `verify` → `review` → `publish` (which updates the existing PR) within five rounds → `awaiting_review` until the change is on `origin/main`, back to `repair` to rebase if the PR conflicts with it meanwhile → cleanup. A dependency-ordered migration campaign differs in its selector (the frontier of a dependency graph, dependencies unlocked by verified integration), ready PRs and `foreach` stages.
+Flow: each run takes one unit, and the next starts while `pools` has room; the unit gets a Linear issue (marker) and a task on the issue's branch, then implement → verify (receipt bound to HEAD) → clean-context review → push and draft PR → CI and bot LGTM on the exact HEAD, looping through `repair` → `verify` → `review` → `publish` (which updates the existing PR) within five rounds → `awaiting_review` until the change is on `origin/main`, back to `repair` to rebase if the PR conflicts with it meanwhile → cleanup. A dependency-ordered migration differs in its queue (the frontier of a dependency graph, dependencies unlocked by verified integration), ready PRs and `foreach` stages.
 
 ## Deferred
 
