@@ -24,12 +24,11 @@ Gather the following, propose it in one short message, and wait for agreement:
 ```bash
 wtm task create --input - <<'JSON'
 {"workspaceId":"<id>","branchName":"<Linear branchName>","repoIds":["<id>"],
- "linearIssue":{"id":"<uuid>","identifier":"<ISSUE-1>","title":"<title>"},
- "startIssue":true}
+ "linearIssue":{"id":"<uuid>","identifier":"<ISSUE-1>","title":"<title>"}}
 JSON
 ```
 
-`startIssue` moves the issue to In Progress; leave it out if the user's workflow does not expect it. It does nothing when the team has no state with that name.
+Creating the task moves an issue not started yet to In Progress; add `"startIssue":false` if the user's workflow does not expect it. It does nothing when the team has no state with that name.
 
 Creation waits for setup scripts. Report every `warnings` entry; setup warnings usually mean the repository needs `wtm-repo-setup`. After a connection error, check `wtm task list` before trying again.
 

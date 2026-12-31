@@ -170,7 +170,7 @@ export interface CreateTaskInput {
     projectId?: string;
     projectName?: string;
   };
-  /** Moves the linked issue to In Progress once the task exists. */
+  /** Moves the linked issue to In Progress once the task exists; by default, when the workspace has Linear. */
   startIssue?: boolean;
   /** The automation that creates the task. */
   automationId?: string;
@@ -889,7 +889,8 @@ export class Operations {
     }));
     const resolutions = new Map<string, RepoScriptsResolution>();
     const detectedPlans = new Map<string, DetectedSetupPlan | null>();
-    const issueStarted = input.startIssue ? this.startTaskIssue(task, warnings) : undefined;
+    const startsIssue = input.startIssue ?? !!(input.linearIssue && workspace.linearApiKey);
+    const issueStarted = startsIssue ? this.startTaskIssue(task, warnings) : undefined;
     try {
       progress("Copying local configuration…");
       await Promise.all([
