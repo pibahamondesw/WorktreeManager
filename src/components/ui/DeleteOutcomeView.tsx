@@ -1,6 +1,7 @@
 import { ReactNode } from "react";
 import { DeleteOutcome, DeleteRequest } from "../../services/deletion";
 import { SCRIPT_SOURCE_LABELS } from "../../services/repoScripts";
+import { Button } from "./Button";
 
 interface DeleteOutcomeViewProps {
   outcome: DeleteOutcome;
@@ -9,13 +10,6 @@ interface DeleteOutcomeViewProps {
   onDismiss: () => void;
   compact?: boolean;
 }
-
-const secondaryButton =
-  "px-3 py-1 text-xs rounded-md text-text-secondary hover:text-text-primary hover:bg-bg-hover border border-border transition-colors cursor-pointer disabled:opacity-40";
-const dangerGhostButton =
-  "px-3 py-1 text-xs rounded-md text-danger hover:bg-danger/10 border border-border transition-colors cursor-pointer disabled:opacity-40";
-const dangerButton =
-  "px-3 py-1 text-xs rounded-md text-white bg-danger hover:bg-danger-hover transition-colors cursor-pointer disabled:opacity-40";
 
 export function DeleteOutcomeView({
   outcome,
@@ -27,9 +21,9 @@ export function DeleteOutcomeView({
   const textSize = compact ? "text-xs" : "text-sm";
   const detailSize = compact ? "text-[0.625rem]" : "text-xs";
   const cancel = (label = "Cancel") => (
-    <button onClick={onDismiss} disabled={deleting} className={secondaryButton}>
+    <Button onClick={onDismiss} disabled={deleting} variant="ghost" size="sm">
       {label}
-    </button>
+    </Button>
   );
 
   if (outcome.kind === "deleted")
@@ -60,13 +54,14 @@ export function DeleteOutcomeView({
           <Actions>
             {cancel()}
             {outcome.canRemoveFromApp && (
-              <button
+              <Button
                 onClick={() => onRetry({ deleteWorktrees: false })}
                 disabled={deleting}
-                className={dangerButton}
+                variant="danger"
+                size="sm"
               >
                 Remove
-              </button>
+              </Button>
             )}
           </Actions>
         </div>
@@ -94,21 +89,23 @@ export function DeleteOutcomeView({
       ))}
       <Actions>
         {cancel()}
-        <button
+        <Button
           onClick={() => onRetry({ deleteWorktrees: true, teardown: { skipTeardown: true } })}
           disabled={deleting}
-          className={dangerGhostButton}
+          variant="danger-ghost"
+          size="sm"
         >
           Delete without teardown
-        </button>
+        </Button>
         {outcome.teardown === "approval" && (
-          <button
+          <Button
             onClick={() => onRetry({ deleteWorktrees: true, teardown: { approveTeardown: true } })}
             disabled={deleting}
-            className={dangerButton}
+            variant="danger"
+            size="sm"
           >
             Run and delete
-          </button>
+          </Button>
         )}
       </Actions>
     </div>
