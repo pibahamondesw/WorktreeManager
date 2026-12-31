@@ -8,7 +8,7 @@ use crate::definition::TargetRepo;
 use crate::routine::ResolvedTask;
 use crate::store::events::LoggedEvent;
 use wtm_base::git::git_command;
-use wtm_base::service::ServiceError;
+use wtm_base::service::{Service, ServiceError};
 
 mod batched;
 mod command;
@@ -1058,9 +1058,11 @@ fn a_nearly_spent_rate_limit_pauses_github_until_it_resets() {
     let missing = github.pull_requests("url", &[pr], 1, reset_ms + 2);
     assert_eq!(
         missing,
-        [Err(FetchError::Unanswered(
+        [Err(FetchError::Unanswered(ServiceError::new(
+            Service::Github,
+            ServiceFailure::Other,
             "PR o/r#7: GitHub command failed: GitHub did not answer".into()
-        ))]
+        )))]
     );
 }
 

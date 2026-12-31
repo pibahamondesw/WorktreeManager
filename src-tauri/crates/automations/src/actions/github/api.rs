@@ -433,7 +433,7 @@ impl ActivityReader {
     }
 
     /// The snapshot of each of `slugs`, in order, or why it has none.
-    pub fn snapshots(&self, slugs: &[&str], now_ms: u64) -> Vec<Result<Snapshot, String>> {
+    pub fn snapshots(&self, slugs: &[&str], now_ms: u64) -> Vec<Result<Snapshot, ServiceError>> {
         slugs
             .chunks(SNAPSHOT_BATCH)
             .flat_map(|batch| {
@@ -447,7 +447,7 @@ impl ActivityReader {
         &self,
         slugs: &[&str],
         now_ms: u64,
-    ) -> Result<Vec<Result<Snapshot, String>>, String> {
+    ) -> Result<Vec<Result<Snapshot, ServiceError>>, ServiceError> {
         self.rate_limit.check(now_ms)?;
         let (query, variables) = snapshot_query(slugs);
         let answer = self.github.graphql(&query, variables)?;
@@ -459,7 +459,7 @@ impl ActivityReader {
             Option::<Repository<PullRequestSnapshot>>::deserialize(repository)
                 .map_err(unexpected)?
                 .map(|found| Snapshot::of(&viewer.login, found.pull_requests.into_iter()))
-                .ok_or_else(|| no_repository(slug))
+                .ok_or_else(|| no_repository(slug).into())
         };
         Ok(slugs.iter().enumerate().map(snapshot).collect())
     }
@@ -473,7 +473,7 @@ impl ActivityReader {
         now_ms: u64,
         fields: super::ActivityFields,
         from: Option<Timestamp>,
-    ) -> Result<Activity, String> {
+    ) -> Result<Activity, ServiceError> {
         let first = self.first_page(slug, now_ms, fields)?;
         self.catch_up(slug, now_ms, fields, from, first)
     }
@@ -483,7 +483,7 @@ impl ActivityReader {
         slug: &str,
         now_ms: u64,
         fields: super::ActivityFields,
-    ) -> Result<Page, String> {
+    ) -> Result<Page, ServiceError> {
         let first = self.read(slug, slug, now_ms, fields, None)?;
         // Searches, unlike `repository`, find nothing under the former name of a renamed one.
         let current_name = &first.repository.name_with_owner;
@@ -500,7 +500,7 @@ impl ActivityReader {
         fields: super::ActivityFields,
         from: Option<Timestamp>,
         first: Page,
-    ) -> Result<Activity, String> {
+    ) -> Result<Activity, ServiceError> {
         let without_search = super::ActivityFields {
             awaiting_review: false,
             ..fields
@@ -538,7 +538,7 @@ impl ActivityReader {
         now_ms: u64,
         fields: super::ActivityFields,
         after: Option<&str>,
-    ) -> Result<Page, String> {
+    ) -> Result<Page, ServiceError> {
         let (owner, name) = slug
             .split_once('/')
             .ok_or_else(|| format!("{slug} is not owner/name"))?;
@@ -557,7 +557,7 @@ impl ActivityReader {
         let data = Data::deserialize(&answer["data"]).map_err(unexpected)?;
         let repository = data.repository.ok_or_else(|| no_repository(slug))?;
         if fields.awaiting_review && data.search.is_none() {
-            return Err(format!("GitHub could not search review requests of {slug}"));
+            return Err(format!("GitHub could not search review requests of {slug}").into());
         }
         Ok(Page {
             viewer: data.viewer.login,
@@ -573,7 +573,7 @@ impl ActivityReader {
         slug: &str,
         now_ms: u64,
         from: Option<Timestamp>,
-    ) -> Result<FailedRuns, String> {
+    ) -> Result<FailedRuns, ServiceError> {
         let latest = self.runs_page(slug, now_ms, &format!("per_page={LATEST_RUNS}"))?;
         let read = FailedRuns::of(latest, LATEST_RUNS);
         match from {
@@ -589,7 +589,7 @@ impl ActivityReader {
         slug: &str,
         now_ms: u64,
         from: Timestamp,
-    ) -> Result<FailedRuns, String> {
+    ) -> Result<FailedRuns, ServiceError> {
         let created = from.strftime("%Y-%m-%dT%H:%M:%SZ");
         let mut runs = Vec::new();
         for page in 1..=MAX_CATCH_UP_RUN_PAGES {
@@ -606,7 +606,12 @@ impl ActivityReader {
         ))
     }
 
-    fn runs_page(&self, slug: &str, now_ms: u64, filter: &str) -> Result<Vec<WorkflowRun>, String> {
+    fn runs_page(
+        &self,
+        slug: &str,
+        now_ms: u64,
+        filter: &str,
+    ) -> Result<Vec<WorkflowRun>, ServiceError> {
         self.rate_limit.check(now_ms)?;
         let path = format!("repos/{slug}/actions/runs?status=failure&{filter}");
         let page = Runs::deserialize(&self.github.rest(&path)?).map_err(unexpected)?;
