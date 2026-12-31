@@ -2,7 +2,7 @@
 //! first, on the current definition, when a run ends, another event fires or the scheduler ticks.
 
 use jiff::SignedDuration;
-use serde_json::json;
+use wtm_base::service::Service;
 
 use super::*;
 use crate::selector::claim;
@@ -167,18 +167,15 @@ fn expired(
 
 fn listens(definition: &AutomationDefinition, payload: &Value) -> bool {
     let trigger = &definition.trigger;
-    let kinds: Vec<&str> = match payload["source"].as_str() {
-        Some("app") => names(&trigger.events, |on| on.kind.name()),
-        Some("linear") => names(&trigger.linear_events, |on| on.kind.name()),
-        Some("github") => names(&trigger.github_events, |on| on.kind.name()),
-        Some("circleci") => names(&trigger.circleci_events, |on| on.kind.name()),
-        _ => names(&trigger.slack_events, |on| on.kind.name()),
+    let source = &payload["source"];
+    let types = if source == "app" {
+        trigger.events.iter().map(|on| on.kind.name()).collect()
+    } else {
+        Service::deserialize(source)
+            .map(|service| trigger.event_types(service))
+            .unwrap_or_default()
     };
-    kinds.iter().any(|kind| payload["type"] == *kind)
-}
-
-fn names<T>(triggers: &[T], name: impl Fn(&T) -> &'static str) -> Vec<&'static str> {
-    triggers.iter().map(name).collect()
+    types.iter().any(|kind| payload["type"] == *kind)
 }
 
 fn queued_runs(store: &RunStore, name: &str) -> Result<Vec<(RunState, RunTrigger)>, String> {

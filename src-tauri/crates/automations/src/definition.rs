@@ -43,6 +43,7 @@ use variables::Variable;
 use wtm_base::agents::permission::{Grant, UnattendedPolicy};
 use wtm_base::agents::AgentDescriptor;
 use wtm_base::app_data::AppData;
+use wtm_base::service::Service;
 
 const DEFINITION_FILE: &str = "AUTOMATION.md";
 const DIRECTORY_PREFERENCE: &str = "automationsDir";
@@ -160,6 +161,22 @@ pub struct Trigger {
     pub cli: bool,
     /// Routines only: a run that ends and frees a `concurrency` slot starts another.
     pub capacity: bool,
+}
+
+impl Trigger {
+    /// The types of the events of `service` that fire the automation.
+    pub fn event_types(&self, service: Service) -> Vec<&'static str> {
+        match service {
+            Service::Linear => self.linear_events.iter().map(|on| on.kind.name()).collect(),
+            Service::Github => self.github_events.iter().map(|on| on.kind.name()).collect(),
+            Service::Circleci => self
+                .circleci_events
+                .iter()
+                .map(|on| on.kind.name())
+                .collect(),
+            Service::Slack => self.slack_events.iter().map(|on| on.kind.name()).collect(),
+        }
+    }
 }
 
 /// An app event that fires the automation when every condition matches.

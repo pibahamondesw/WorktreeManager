@@ -320,3 +320,22 @@ fn a_routine_keeps_an_event_while_items_of_the_campaign_it_was_fill_the_pool() {
     harness.start_queued_at(now());
     assert_eq!(harness.started_ids(), [queued]);
 }
+
+#[test]
+fn a_queued_event_of_an_unknown_source_is_filtered_out() {
+    let harness = Harness::on_turns("");
+    let (first, ..) = harness.turn("t1", 1);
+    let (second, ..) = harness.turn("t2", 2);
+    let writer = harness.scratch.store().writer("demo").unwrap();
+    let unknown = json!({ "source": "elsewhere", "type": "agent.done" });
+    writer.save_payload(&second, &unknown).unwrap();
+    drop(writer);
+    harness.reported(&first);
+
+    harness.start_queued_at(now());
+
+    assert_eq!(
+        harness.status(&second),
+        (RunStatus::Skipped, Some(SkipReason::Filtered))
+    );
+}
