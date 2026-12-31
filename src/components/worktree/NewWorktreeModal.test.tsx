@@ -168,7 +168,6 @@ it("creates the Linear issue first and uses its branch name for the task", async
   expect(onCreated.mock.calls[0][0]).toMatchObject({
     branchName: "me/wor-1-new-thing",
     linearIssue: { id: "issue-1", identifier: "WOR-1" },
-    startIssue: true,
   });
   expect(linearMock.current.forgetSuggestions).toHaveBeenCalledOnce();
 });

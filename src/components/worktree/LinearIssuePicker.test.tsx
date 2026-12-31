@@ -203,7 +203,6 @@ describe("shared Linear issue picker", () => {
           title: assigned.title,
           projectName: assigned.projectName,
         },
-        startIssue: true,
       },
       expect.any(Function),
       expect.any(Function)

@@ -73,6 +73,7 @@ impl Tasks for BridgeTasks {
         }
         if let Some(issue) = &task.linear_issue {
             input["linearIssue"] = json!(issue);
+            input["startIssue"] = json!(false);
         }
         resolved(self.0.call("task.create", json!({ "input": input })))
     }

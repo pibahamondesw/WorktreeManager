@@ -268,6 +268,7 @@ fn bridge_tasks_link_the_linear_issue_as_the_cli_does() {
                 "repoIds": ["r1"],
                 "automationId": "demo",
                 "linearIssue": { "id": "i1", "identifier": "ENG-1", "title": "Lint: unit 1" },
+                "startIssue": false,
             } }),
             "task.link-issue" => json!({ "id": "t2", "issue": "ENG-1" }),
             _ => panic!("unexpected {method}"),

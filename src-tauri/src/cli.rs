@@ -257,11 +257,12 @@ Workspace update accepts name, repos (replacement list), linearOrgUrlKey (or nul
 firstPromptTemplate (or null; replaces the global first-prompt template).
 Task input: {"workspaceId":"...","branchName":"feature", "repoIds":["..."]}
 Optional linearIssue: {"id":"uuid","identifier":"WOR-80","title":"Local CLI"}.
-With it, "startIssue":true also moves the issue to In Progress, as the app does.
+With it, an issue not started yet moves to In Progress, as in the app;
+"startIssue":false leaves it as is.
 Use Linear's exact branchName alongside linearIssue. Without it, branch names
 are namespaced under the Git username and get a suffix on collision.
 Omit repoIds to include all repositories. Creation waits for setup and does not
-open editors, or modify Linear without startIssue. Warnings indicate setup steps needing attention.
+open editors. Warnings indicate setup steps needing attention.
 Repositories declare setup and teardown scripts in .worktreemanager.toml (or
 Conductor, Superset or Cursor config); without one the app detects Doppler, Node
 and Python and installs without lifecycle scripts once its commands are approved.

@@ -65,7 +65,7 @@ wtm automation runs <name> [--before <run_id>] [--limit <n>]   # newest first; p
 wtm automation status <name> <run_id>    # one run: status, items and step attempts
 ```
 
-Task input: `{"workspaceId":"…","branchName":"…","repoIds":["…"],"linearIssue":{"id":"<uuid>","identifier":"WOR-80","title":"…"}}`. Omit `repoIds` to include every repository. With `linearIssue`, pass Linear's exact `branchName`, and add `"startIssue":true` to move the issue to In Progress as the app does.
+Task input: `{"workspaceId":"…","branchName":"…","repoIds":["…"],"linearIssue":{"id":"<uuid>","identifier":"WOR-80","title":"…"}}`. Omit `repoIds` to include every repository. With `linearIssue`, pass Linear's exact `branchName`; an issue not started yet moves to In Progress as in the app, unless you add `"startIssue":false`.
 
 `wtm task chat` sends `--message` without a prefix by default. Include the context the agent needs in the message, or pass `--with-template` to prepend the user's configured first-prompt template. Add that flag to callers that relied on the previous default. With `--tab`, the template is never prepended, even with `--with-template`. Manual UI chats still prefill the composer.
 

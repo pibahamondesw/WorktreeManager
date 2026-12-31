@@ -140,7 +140,6 @@ export function NewWorktreeModal({
                   projectId: linearIssue.projectId,
                   projectName: linearIssue.projectName,
                 },
-                startIssue: true,
               }
             : {}),
         },

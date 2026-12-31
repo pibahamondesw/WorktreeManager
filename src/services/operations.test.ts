@@ -2081,20 +2081,26 @@ describe("createIssue", () => {
 });
 
 describe("starting the issue of a new task", () => {
-  it("leaves the issue alone unless asked", async () => {
+  it("moves the linked issue unless told not to", async () => {
     const start = vi.spyOn(LinearService.prototype, "startIssue").mockResolvedValue(true);
     start.mockClear();
     const { operations } = await configured([]);
-    await operations.createTask(input);
+    await operations.createTask({ ...input, startIssue: false });
+    await operations.createTask({ ...input, branchName: "unlinked", linearIssue: undefined });
     expect(start).not.toHaveBeenCalled();
-    await operations.createTask({ ...input, branchName: "other", startIssue: true });
+    await operations.createTask({ ...input, branchName: "other" });
     expect(start).toHaveBeenCalledExactlyOnceWith("issue-id");
+  });
+
+  it("creates the task without warnings when the workspace has no Linear", async () => {
+    const { operations } = fixture([]);
+    expect((await operations.createTask(input)).warnings).toEqual([]);
   });
 
   it("keeps the task and warns when Linear fails", async () => {
     vi.spyOn(LinearService.prototype, "startIssue").mockRejectedValue(new Error("offline"));
     const { operations } = await configured([]);
-    const { data, warnings } = await operations.createTask({ ...input, startIssue: true });
+    const { data, warnings } = await operations.createTask(input);
     expect(operations.task(data.id)).toMatchObject({ linearIssueIdentifier: "WOR-80" });
     expect(warnings).toContainEqual({
       stage: "linear",
