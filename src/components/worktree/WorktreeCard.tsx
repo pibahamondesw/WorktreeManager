@@ -1,5 +1,5 @@
 import { useShortcutLabels } from "../../shortcuts/runtime";
-import { useState, useEffect, useRef, useContext, memo, KeyboardEvent } from "react";
+import { useState, useEffect, useContext, memo, KeyboardEvent } from "react";
 import { Badge } from "../ui/Badge";
 import {
   SpinnerIcon,
@@ -40,7 +40,8 @@ import { DeleteOptions, OperationResult } from "../../services/operations";
 import { DeleteRequest } from "../../services/deletion";
 import { useDeletion } from "../../hooks/useDeletion";
 import { DeleteOutcomeView } from "../ui/DeleteOutcomeView";
-import { Popover } from "../ui/Popover";
+import { Menu, MenuItem } from "../ui/Menu";
+import { usePopoverTrigger } from "../../hooks/usePopoverTrigger";
 import { tooltip } from "../ui/tooltip";
 import { useSetupReviewable } from "../../hooks/useSetupReviewable";
 import { useChangeCount } from "../../hooks/useChangeCount";
@@ -149,8 +150,7 @@ export const WorktreeCard = memo(function WorktreeCard({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const deletion = useDeletion(task.id, (options) => actions.delete(task.id, options));
   const setupReviewable = useSetupReviewable(task);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
+  const menu = usePopoverTrigger("menu");
 
   const folders = task.members.map((m) => m.path);
   const copyPathLabel = folders.length > 1 ? "Copy worktree paths" : "Copy worktree path";
@@ -166,17 +166,6 @@ export const WorktreeCard = memo(function WorktreeCard({
       actions.deleteRequestHandled();
     }
   }, [requestDelete, actions]);
-
-  useEffect(() => {
-    if (!menuOpen) return;
-    const handler = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [menuOpen]);
 
   const handleOpen = () => actions.open(task);
 
@@ -213,16 +202,10 @@ export const WorktreeCard = memo(function WorktreeCard({
     void runTaskAction(action, { task, workspace, vault }, (message) => onToast(message));
 
   const snoozeFromMenu = (daysAhead: number | null) => {
-    setMenuOpen(false);
     actions.snooze!(
       task,
       daysAhead === null ? null : startOfLocalDay(Date.now(), daysAhead).toISOString()
     );
-  };
-
-  const handleMenuAction = (action: TaskActionId) => {
-    setMenuOpen(false);
-    runAction(action);
   };
 
   const runActionFromClick = (event: React.MouseEvent, action: TaskActionId) => {
@@ -505,102 +488,62 @@ export const WorktreeCard = memo(function WorktreeCard({
 
         {/* Right side: action buttons */}
         <div className="flex flex-col items-center justify-between self-stretch flex-shrink-0 -my-1.5 -mr-1.5">
-          {/* Context menu */}
-          <div className="relative" ref={menuRef}>
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                setMenuOpen(!menuOpen);
-              }}
-              className="w-8 h-8 flex items-center justify-center rounded-lg text-text-muted hover:text-text-primary hover:bg-bg-hover transition-colors cursor-pointer"
-              {...tooltip("More actions")}
-            >
-              <MoreVerticalIcon />
-            </button>
+          <button
+            {...menu.trigger}
+            className="w-8 h-8 flex items-center justify-center rounded-lg text-text-muted hover:text-text-primary hover:bg-bg-hover transition-colors cursor-pointer"
+            {...tooltip("More actions")}
+          >
+            <MoreVerticalIcon />
+          </button>
 
-            {menuOpen && (
-              <Popover
-                data-overflows-row
-                className="absolute right-0 top-9 origin-top-right w-48 py-1"
+          {menu.isOpen && (
+            <Menu {...menu.popover} aria-label="Task actions" align="end" className="w-48">
+              <MenuItem
+                shortcut={shortcutLabel("list.branch")}
+                onPick={() => runAction("copy-branch")}
               >
-                <MenuButton
-                  label={shortcutLabel("list.branch")}
-                  onClick={() => handleMenuAction("copy-branch")}
+                Copy branch name
+              </MenuItem>
+              <MenuItem shortcut={shortcutLabel("list.path")} onPick={() => runAction("copy-path")}>
+                {copyPathLabel}
+              </MenuItem>
+              {setupReviewable && actions.reviewSetup && (
+                <MenuItem onPick={() => actions.reviewSetup!(task.id)}>Review setup</MenuItem>
+              )}
+              {actions.toggleShelved && (
+                <MenuItem onPick={() => actions.toggleShelved!(task)}>
+                  {task.shelvedAt === undefined ? "Move to Finished" : "Move to active"}
+                </MenuItem>
+              )}
+              {actions.toggleAutoShelve && (
+                <MenuItem onPick={() => actions.toggleAutoShelve!(task)}>
+                  {task.autoShelve === false
+                    ? "Move to Finished automatically"
+                    : "Never move to Finished automatically"}
+                </MenuItem>
+              )}
+              {actions.snooze &&
+                (snoozed ? (
+                  <MenuItem onPick={() => snoozeFromMenu(null)}>Unsnooze</MenuItem>
+                ) : (
+                  <>
+                    <MenuItem onPick={() => snoozeFromMenu(1)}>Snooze until tomorrow</MenuItem>
+                    <MenuItem onPick={() => snoozeFromMenu(7)}>Snooze until next week</MenuItem>
+                  </>
+                ))}
+              {actions.pickSnoozeDate && !snoozed && (
+                <MenuItem onPick={() => actions.pickSnoozeDate!(task)}>Snooze until…</MenuItem>
+              )}
+              {vault.enabled && (
+                <MenuItem
+                  shortcut={shortcutLabel("list.note")}
+                  onPick={() => runAction("open-note")}
                 >
-                  Copy branch name
-                </MenuButton>
-                <MenuButton
-                  label={shortcutLabel("list.path")}
-                  onClick={() => handleMenuAction("copy-path")}
-                >
-                  {copyPathLabel}
-                </MenuButton>
-                {setupReviewable && actions.reviewSetup && (
-                  <MenuButton
-                    onClick={() => {
-                      setMenuOpen(false);
-                      actions.reviewSetup!(task.id);
-                    }}
-                  >
-                    Review setup
-                  </MenuButton>
-                )}
-                {actions.toggleShelved && (
-                  <MenuButton
-                    onClick={() => {
-                      setMenuOpen(false);
-                      actions.toggleShelved!(task);
-                    }}
-                  >
-                    {task.shelvedAt === undefined ? "Move to Finished" : "Move to active"}
-                  </MenuButton>
-                )}
-                {actions.toggleAutoShelve && (
-                  <MenuButton
-                    onClick={() => {
-                      setMenuOpen(false);
-                      actions.toggleAutoShelve!(task);
-                    }}
-                  >
-                    {task.autoShelve === false
-                      ? "Move to Finished automatically"
-                      : "Never move to Finished automatically"}
-                  </MenuButton>
-                )}
-                {actions.snooze &&
-                  (snoozed ? (
-                    <MenuButton onClick={() => snoozeFromMenu(null)}>Unsnooze</MenuButton>
-                  ) : (
-                    <>
-                      <MenuButton onClick={() => snoozeFromMenu(1)}>
-                        Snooze until tomorrow
-                      </MenuButton>
-                      <MenuButton onClick={() => snoozeFromMenu(7)}>
-                        Snooze until next week
-                      </MenuButton>
-                    </>
-                  ))}
-                {actions.pickSnoozeDate && !snoozed && (
-                  <MenuButton
-                    onClick={() => {
-                      setMenuOpen(false);
-                      actions.pickSnoozeDate!(task);
-                    }}
-                  >
-                    Snooze until…
-                  </MenuButton>
-                )}
-                {vault.enabled && (
-                  <MenuButton
-                    label={shortcutLabel("list.note")}
-                    onClick={() => handleMenuAction("open-note")}
-                  >
-                    Open task note
-                  </MenuButton>
-                )}
-              </Popover>
-            )}
-          </div>
+                  Open task note
+                </MenuItem>
+              )}
+            </Menu>
+          )}
 
           {/* Delete button */}
           <button
@@ -679,26 +622,3 @@ export const WorktreeCard = memo(function WorktreeCard({
     </div>
   );
 }, sameCardProps);
-
-function MenuButton({
-  onClick,
-  children,
-  label,
-}: {
-  onClick: () => void;
-  children: React.ReactNode;
-  label?: string;
-}) {
-  return (
-    <button
-      onClick={(e) => {
-        e.stopPropagation();
-        onClick();
-      }}
-      className="w-full flex items-center justify-between px-3 py-1.5 text-xs text-left text-text-secondary hover:text-text-primary hover:bg-bg-hover transition-colors cursor-pointer"
-    >
-      <span>{children}</span>
-      {label && <span className="text-text-muted font-mono text-[0.625rem]">{label}</span>}
-    </button>
-  );
-}

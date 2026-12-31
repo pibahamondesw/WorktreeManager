@@ -144,6 +144,22 @@ describe("focus", () => {
     expect(button("Opener")).toHaveFocus();
   });
 
+  it("returns to what opened the menu when one of its items opened the dialog", () => {
+    const dialog = (
+      <Dialog key="dialog" name="Dialog">
+        <input autoFocus aria-label="Date" />
+      </Dialog>
+    );
+    const { rerender } = render(withOpener(false, null), { wrapper: StrictMode });
+    button("Opener").focus();
+    rerender(withOpener(true, <Layer key="menu" name="Menu" />));
+    button("Close Menu").focus();
+    rerender(withOpener(true, dialog));
+    expect(screen.getByLabelText("Date")).toHaveFocus();
+    rerender(withOpener(false, null));
+    expect(button("Opener")).toHaveFocus();
+  });
+
   it("stays where the user moved it before the layer closed", () => {
     const { close } = openFromButton(<Layer name="Panel" />);
     const elsewhere = document.body.appendChild(document.createElement("button"));

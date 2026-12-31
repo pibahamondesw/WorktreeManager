@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useEditorOcclusion } from "../../hooks/useEditorOcclusion";
+import { usePopoverTrigger } from "../../hooks/usePopoverTrigger";
 import { PlanUsage, UsageWindow, usageTone, UsageTone } from "../../services/usage";
 import { CloseIcon } from "../ui/Icons";
 import { Popover } from "../ui/Popover";
@@ -45,17 +46,13 @@ export function UsageIndicator({
   onRefresh,
 }: UsageIndicatorProps) {
   const [refreshError, setRefreshError] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const closeRef = useRef<HTMLButtonElement>(null);
+  const { isOpen, trigger, popover } = usePopoverTrigger("dialog");
   const windows = usage?.windows ?? [];
   const tone = usageTone(Math.max(0, ...windows.map((window) => window.usedPercent)));
-  useEditorOcclusion(open);
+  useEditorOcclusion(isOpen);
 
   useEffect(() => {
-    if (!open) return;
+    if (!isOpen) return;
     let disposed = false;
     setRefreshError(null);
     void onRefresh().catch((e: unknown) => {
@@ -64,49 +61,13 @@ export function UsageIndicator({
     return () => {
       disposed = true;
     };
-  }, [open, onRefresh]);
-
-  useEffect(() => {
-    if (!open) return;
-    closeRef.current?.focus();
-    const outside = (event: MouseEvent) => {
-      if (event.target instanceof Node && !containerRef.current?.contains(event.target)) {
-        setOpen(false);
-      }
-    };
-    const keyboard = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        setOpen(false);
-        triggerRef.current?.focus();
-      } else if (event.key === "Tab") {
-        event.preventDefault();
-        const controls = Array.from(
-          dialogRef.current?.querySelectorAll<HTMLElement>("button, a[href]") ?? []
-        );
-        const current = controls.findIndex((control) => control === document.activeElement);
-        const next = (current + (event.shiftKey ? -1 : 1) + controls.length) % controls.length;
-        controls[next]?.focus();
-      }
-    };
-    document.addEventListener("mousedown", outside);
-    document.addEventListener("keydown", keyboard);
-    return () => {
-      document.removeEventListener("mousedown", outside);
-      document.removeEventListener("keydown", keyboard);
-    };
-  }, [open]);
+  }, [isOpen, onRefresh]);
 
   return (
-    <div ref={containerRef} className="relative" data-no-drag>
+    <div data-no-drag>
       <button
-        ref={triggerRef}
-        type="button"
+        {...trigger}
         aria-label={`${agentLabel} usage and limits`}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
         className={`flex items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-bg-hover cursor-pointer ${TONE[tone]}`}
       >
         <span>{label}</span>
@@ -125,24 +86,21 @@ export function UsageIndicator({
           </span>
         )}
       </button>
-      {open && (
+      {isOpen && (
         <Popover
-          ref={dialogRef}
+          {...popover}
           size="panel"
-          role="dialog"
+          align="end"
           aria-label={`${agentLabel} usage`}
-          className="absolute right-0 top-full origin-top-right mt-2 w-80 max-w-[calc(100vw-2rem)] p-4"
+          className="w-80 p-4"
         >
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-sm font-medium text-text-primary">{agentLabel} usage</h2>
             <button
-              ref={closeRef}
+              autoFocus
               type="button"
               aria-label={`Close ${agentLabel} usage`}
-              onClick={() => {
-                setOpen(false);
-                triggerRef.current?.focus();
-              }}
+              onClick={popover.onClose}
               className="text-text-muted hover:text-text-primary cursor-pointer"
             >
               <CloseIcon size={14} />

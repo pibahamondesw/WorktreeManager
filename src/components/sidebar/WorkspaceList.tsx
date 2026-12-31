@@ -7,7 +7,8 @@ import { EditWorkspaceModal } from "./EditWorkspaceModal";
 import { RemoveWorkspaceModal } from "./RemoveWorkspaceModal";
 import { PlusIcon, GearIcon, GripIcon, SidebarIcon, AutomationIcon } from "../ui/Icons";
 import { ResourceMonitor } from "./ResourceMonitor";
-import { ContextMenu, MenuPosition } from "../ui/ContextMenu";
+import { Menu, MenuItem } from "../ui/Menu";
+import { Point } from "../ui/popoverPlacement";
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, useSidebarWidth } from "../../hooks/useSidebarWidth";
 import { DeleteOptions, OperationResult } from "../../services/operations";
 import { CheckSeverity } from "../../services/doctor";
@@ -36,7 +37,7 @@ interface TaskDot {
 
 interface WorkspaceMenu {
   workspace: Workspace;
-  position: MenuPosition;
+  position: Point;
 }
 
 interface WorkspaceListProps {
@@ -349,17 +350,9 @@ export function WorkspaceList({
       </div>
 
       {menu && (
-        <ContextMenu
-          label={menu.workspace.name}
-          position={menu.position}
-          actions={[{ label: "Edit workspace", run: () => setEditWorkspace(menu.workspace) }]}
-          onPick={({ run }) => {
-            setMenu(null);
-            run();
-          }}
-          onDismiss={dismissMenu}
-          onClose={dismissMenu}
-        />
+        <Menu aria-label={menu.workspace.name} anchor={menu.position} onClose={dismissMenu}>
+          <MenuItem onPick={() => setEditWorkspace(menu.workspace)}>Edit workspace</MenuItem>
+        </Menu>
       )}
 
       <AddWorkspaceModal

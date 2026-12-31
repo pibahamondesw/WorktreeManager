@@ -12,6 +12,7 @@ import {
 import "@testing-library/jest-dom/vitest";
 import { WorktreeList, TaskActions } from "./WorktreeList";
 import type { ReactNode } from "react";
+import { Menu, MenuItem } from "../ui/Menu";
 import { Task } from "../../types";
 import { startOfLocalDay } from "../../utils";
 import type { TaskCardActions } from "./WorktreeCard";
@@ -386,6 +387,23 @@ it("renders every card of a long list and focuses a revealed one past the first 
   expect(screen.getByText("task-0")).toBeInTheDocument();
   expect(screen.getByText("task-39")).toBeInTheDocument();
   await waitFor(() => expect(screen.getByText("task-39")).toHaveFocus());
+});
+
+it("leaves the focus in an open menu when the tasks refresh behind it", async () => {
+  const { setTasks } = fixture({ revealTaskId: "unpinned" });
+  await waitFor(() => expect(screen.getByText("unpinned")).toHaveFocus());
+  const onClose = vi.fn();
+  render(
+    <Menu aria-label="Actions" anchor={{ top: 0, left: 0 }} onClose={onClose}>
+      <MenuItem onPick={vi.fn()}>Copy</MenuItem>
+    </Menu>
+  );
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  setTasks([...TASKS]);
+  act(() => void vi.runOnlyPendingTimers());
+  expect(screen.getByRole("menuitem", { name: "Copy" })).toHaveFocus();
+  expect(onClose).not.toHaveBeenCalled();
 });
 
 it("scrolls a revealed card back into view when rows above it change height", async () => {

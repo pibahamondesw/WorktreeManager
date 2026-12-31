@@ -97,5 +97,5 @@ it("opens above messages near the bottom of the viewport", () => {
     toJSON: () => ({}),
   });
   fireEvent.click(button);
-  expect(screen.getByRole("menu")).toHaveStyle({ top: `${top - 166}px` });
+  expect(screen.getByRole("menu")).toHaveStyle({ bottom: "18px" });
 });

@@ -9,7 +9,7 @@ import { Task, Workspace } from "../../types";
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), suppress: vi.fn(), restore: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("../../services/codeEditor", () => ({
-  editorPresentation: { suppress: mocks.suppress },
+  editorPresentation: { suppress: mocks.suppress, covers: () => false },
 }));
 
 const GB = 1024 ** 3;
@@ -148,7 +148,7 @@ describe("ResourceMonitor", () => {
     openMonitor();
     await screen.findByRole("dialog");
     fireEvent.keyDown(document, { key: "Tab" });
-    fireEvent.mouseDown(document.body);
+    fireEvent.pointerDown(document.body);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 });
