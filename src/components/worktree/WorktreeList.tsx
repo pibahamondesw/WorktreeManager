@@ -476,12 +476,16 @@ export function WorktreeList({
   // rendered instead). Retries on a timer rather than rAF, which is throttled to nothing while
   // the window sits behind a just-opened editor. Off-screen rows above it take their real height
   // once scrolled near, which can push it out of view again, so it re-checks after each scroll.
+  const lastFocusedTaskId = useRef<string | null>(null);
   useEffect(() => {
     if (selectedIndex < 0) return;
     let attempts = 0;
     const focusSelectedCard = () => {
-      if (focusIsInPanel()) return;
       const container = listRef.current;
+      const selectionLeavesCard =
+        lastFocusedTaskId.current !== selectedTaskId &&
+        !!container?.contains(document.activeElement);
+      if (focusIsInPanel() && !selectionLeavesCard) return;
       const card = container?.querySelector<HTMLElement>('[data-selected="true"]');
       if (!container || !card) {
         if (attempts++ < SELECTED_CARD_SCROLL_ATTEMPTS) timer = setTimeout(focusSelectedCard, 32);
@@ -497,12 +501,13 @@ export function WorktreeList({
       );
       container.scrollTop += delta;
       card.focus({ preventScroll: true });
+      lastFocusedTaskId.current = selectedTaskId;
       if (delta !== 0 && attempts++ < SELECTED_CARD_SCROLL_ATTEMPTS)
         timer = setTimeout(focusSelectedCard, 32);
     };
     let timer = setTimeout(focusSelectedCard, 0);
     return () => clearTimeout(timer);
-  }, [selectedIndex, revealNonce, tasks, workspaceSwitching]);
+  }, [selectedIndex, selectedTaskId, revealNonce, tasks, workspaceSwitching]);
 
   const selectableTask = selectedIndex >= 0 ? tasks[selectedIndex] : null;
   const selectedTask = selectableTask && !exits.has(selectableTask.id) ? selectableTask : null;

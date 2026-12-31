@@ -1,6 +1,7 @@
 import { Button } from "../ui/Button";
+import { InlineConfirmation } from "../ui/InlineConfirmation";
 import { ShortcutKeys, ShortcutTable } from "./ShortcutTable";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   bindings,
   conflicts,
@@ -65,6 +66,7 @@ export function KeyboardShortcutsSettings({
   );
   const [resetting, setResetting] = useState(false);
   const captureRef = useRef<HTMLDivElement>(null);
+  const isAskingToReassign = useEffectEvent(() => pending !== null);
   useEffect(() => {
     if (!editing) return;
     let mounted = true;
@@ -88,10 +90,10 @@ export function KeyboardShortcutsSettings({
         !event.altKey &&
         !event.shiftKey
       ) {
+        if (isAskingToReassign()) return;
         event.preventDefault();
         event.stopImmediatePropagation();
         setEditing(null);
-        setPending(null);
         return;
       }
       if (event.target !== captureRef.current) return;
@@ -146,6 +148,7 @@ export function KeyboardShortcutsSettings({
     }
     if (collisions.length) {
       setSelected(entry);
+      setError("");
       setPending({ entry, values });
       return;
     }
@@ -187,6 +190,10 @@ export function KeyboardShortcutsSettings({
     setPending(null);
     setError("");
   };
+  const askToRestoreAll = () => {
+    setError("");
+    setResetting(true);
+  };
   const startRecording = (entry: Binding, index?: number) => {
     setEditing({ entry, index });
     setCandidate(null);
@@ -196,7 +203,7 @@ export function KeyboardShortcutsSettings({
   };
   const editor = selected && (
     <div className="space-y-3">
-      {error && (
+      {error && !pending && !resetting && (
         <p role="alert" className="text-danger text-sm select-text">
           {error}
         </p>
@@ -299,10 +306,21 @@ export function KeyboardShortcutsSettings({
         </div>
       )}
       {pending && (
-        <div
-          role="alertdialog"
-          aria-label="Reassign shortcut"
-          className="border border-warning rounded p-3 space-y-2"
+        <InlineConfirmation
+          label="Reassign shortcut"
+          confirmLabel="Reassign"
+          cancelLabel="Cancel reassignment"
+          tone="primary"
+          className="border border-warning rounded p-3"
+          busy={busy}
+          onConfirm={() =>
+            void run(() => operations.updateShortcut(pending.entry.id, pending.values, true))
+          }
+          error={error}
+          onCancel={() => {
+            setPending(null);
+            setError("");
+          }}
         >
           <p>This assignment affects:</p>
           <ul>
@@ -317,19 +335,7 @@ export function KeyboardShortcutsSettings({
               </li>
             ))}
           </ul>
-          <button
-            className={control}
-            disabled={busy}
-            onClick={() =>
-              void run(() => operations.updateShortcut(pending.entry.id, pending.values, true))
-            }
-          >
-            Reassign
-          </button>{" "}
-          <button className={control} disabled={busy} onClick={() => setPending(null)}>
-            Cancel reassignment
-          </button>
-        </div>
+        </InlineConfirmation>
       )}
     </div>
   );
@@ -359,29 +365,30 @@ export function KeyboardShortcutsSettings({
           <option value="custom">Customized</option>
           <option value="unassigned">Unassigned</option>
         </select>
-        <button className={control} disabled={busy || !!editing} onClick={() => setResetting(true)}>
+        <button className={control} disabled={busy || !!editing} onClick={askToRestoreAll}>
           Restore all
         </button>
       </div>
-      {error && !selected && (
+      {error && !selected && !resetting && (
         <p role="alert" className="text-danger text-sm select-text">
           {error}
         </p>
       )}
       {resetting && (
-        <div className="border border-border rounded p-3 space-y-2">
-          <p>Restore all default shortcuts? This removes all personal assignments.</p>
-          <button
-            className={control}
-            disabled={busy}
-            onClick={() => void run(() => operations.resetShortcuts())}
-          >
-            Confirm restore
-          </button>{" "}
-          <button className={control} disabled={busy} onClick={() => setResetting(false)}>
-            Cancel
-          </button>
-        </div>
+        <InlineConfirmation
+          label="Restore all shortcuts"
+          confirmLabel="Restore all"
+          className="border border-border rounded p-3"
+          busy={busy}
+          onConfirm={() => void run(() => operations.resetShortcuts())}
+          error={error}
+          onCancel={() => {
+            setResetting(false);
+            setError("");
+          }}
+        >
+          Restore all default shortcuts? This removes all personal assignments.
+        </InlineConfirmation>
       )}
       <ShortcutTable
         entries={visible}

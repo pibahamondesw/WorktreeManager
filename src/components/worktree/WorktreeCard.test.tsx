@@ -446,6 +446,31 @@ it("shows repository teardown scripts for approval and deletes with the chosen o
   );
 });
 
+it("asks before deleting without opening the task, and returns the focus when canceled", () => {
+  const onDelete = vi.fn();
+  const onOpen = vi.fn();
+  render(
+    <Card
+      task={task}
+      workspace={workspace}
+      vault={vault}
+      onDelete={onDelete}
+      onOpen={onOpen}
+      repoSlugs={{}}
+    />
+  );
+  const trigger = screen.getByLabelText("Delete task", { selector: "button" });
+  trigger.focus();
+  fireEvent.click(trigger);
+  expect(screen.getByRole("alertdialog", { name: "Delete task" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  expect(trigger).toHaveFocus();
+  expect(onDelete).not.toHaveBeenCalled();
+  expect(onOpen).not.toHaveBeenCalled();
+});
+
 it("offers deleting without teardown after a teardown failure", async () => {
   const failure = new OperationError("teardown_failed", "Teardown failed for api.");
   const onDelete = vi
