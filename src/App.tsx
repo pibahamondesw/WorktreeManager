@@ -102,6 +102,8 @@ function App() {
     updateKeepRunningInBackground,
     compactIdleChats,
     updateCompactIdleChats,
+    suspendIdleChatsAfterMinutes,
+    updateSuspendIdleChatsAfterMinutes,
     cloneCheckouts,
     updateCloneCheckouts,
     autoShelve,
@@ -888,6 +890,10 @@ function App() {
         }
         compactIdleChats={compactIdleChats}
         onCompactIdleChatsChange={(compact) => void updateCompactIdleChats(compact)}
+        suspendIdleChatsAfterMinutes={suspendIdleChatsAfterMinutes}
+        onSuspendIdleChatsAfterMinutesChange={(minutes) =>
+          void updateSuspendIdleChatsAfterMinutes(minutes)
+        }
         cloneCheckouts={cloneCheckouts}
         onCloneCheckoutsChange={(clone) => void updateCloneCheckouts(clone)}
         autoShelveInactiveDays={autoShelve.inactiveDays}

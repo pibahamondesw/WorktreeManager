@@ -68,6 +68,8 @@ function renderSettings(initial: { section?: SettingsSection; revealShortcuts?: 
         onKeepRunningInBackgroundChange={onKeepRunningInBackgroundChange}
         compactIdleChats
         onCompactIdleChatsChange={onCompactIdleChatsChange}
+        suspendIdleChatsAfterMinutes={60}
+        onSuspendIdleChatsAfterMinutesChange={vi.fn()}
         cloneCheckouts
         onCloneCheckoutsChange={onCloneCheckoutsChange}
         autoShelveInactiveDays={30}
