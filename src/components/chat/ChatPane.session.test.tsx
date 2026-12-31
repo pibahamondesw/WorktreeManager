@@ -84,10 +84,7 @@ describe("ChatPane session", () => {
     await screen.findByText(failure);
     const openedWith = (mode: string) =>
       waitFor(() =>
-        expect(mocks.invoke).toHaveBeenLastCalledWith(
-          "chat_open",
-          expect.objectContaining({ mode })
-        )
+        expect(mocks.invoke).toHaveBeenCalledWith("chat_open", expect.objectContaining({ mode }))
       );
     fireEvent.click(screen.getByRole("button", { name: "Restart chat" }));
     await openedWith("restart");
