@@ -10,6 +10,7 @@ use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 use tauri::Manager;
 
 mod events_off;
+mod listening;
 mod pushed;
 
 use super::super::circleci::SecretItem;
@@ -68,13 +69,17 @@ impl Scratch {
         .unwrap();
     }
 
-    fn entries(&self) -> Vec<AutomationEntry> {
+    fn app(&self) -> tauri::App<MockRuntime> {
         let mut context = mock_context(noop_assets());
         context.config_mut().identifier = self.0.to_string_lossy().into_owned();
-        let app: tauri::App<MockRuntime> = mock_builder()
+        mock_builder()
             .manage(AgentCatalog::new(missing_agents))
             .build(context)
-            .unwrap();
+            .unwrap()
+    }
+
+    fn entries(&self) -> Vec<AutomationEntry> {
+        let app = self.app();
         let entries = definition::load_current(app.handle()).unwrap();
         for entry in &entries {
             assert_eq!(entry.errors, Vec::new(), "{}", entry.name);
@@ -234,7 +239,7 @@ struct Harness {
     executor: FakeExecutor,
     slack: Arc<FakeSlack>,
     socket: Arc<SocketState>,
-    triggers: SlackTriggers,
+    triggers: PolledTriggers<SlackTriggers>,
 }
 
 type Described = Vec<(String, String, bool, Option<SkipReason>)>;
@@ -246,7 +251,7 @@ impl Harness {
         Self {
             scratch: Scratch::new(),
             executor: FakeExecutor::default(),
-            triggers: SlackTriggers::new(slack.clone(), socket.clone()),
+            triggers: PolledTriggers::new(SlackTriggers::new(slack.clone(), socket.clone())),
             socket,
             slack,
         }

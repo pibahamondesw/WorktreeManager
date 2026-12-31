@@ -7,6 +7,7 @@ use croner::parser::{CronParser, Seconds, Year};
 use croner::Cron;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp, Zoned};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::call::{call_step, check_output, inputs, Caller};
@@ -41,6 +42,7 @@ use wtm_base::agents::permission::{
     PendingDefault, PermissionMode, UnattendedMode, UnattendedPolicy, UnenforcedRules,
 };
 use wtm_base::agents::{AgentCapabilities, AgentDescriptor};
+use wtm_base::service::Service;
 
 const SUPPORTED_SCHEMA: u64 = 1;
 const MAX_DESCRIPTION_CHARS: usize = 500;
@@ -366,23 +368,20 @@ fn trigger(report: &mut Report, env: &Environment, value: &Value, field: &str) -
     let mut slack_events = Vec::new();
     let events = fields.or(report, "event", Vec::new(), |report, value, field| {
         each(report, value, field, |report, value, field| {
-            if value["source"] == "linear" {
-                linear_events.push(linear_event_trigger(report, value, field)?);
-                return Some(None);
+            let source = &value["source"];
+            let service = source.is_string().then(|| Service::deserialize(source));
+            let Some(Ok(service)) = service else {
+                return event_trigger(report, env, value, field).map(Some);
+            };
+            match service {
+                Service::Linear => linear_events.push(linear_event_trigger(report, value, field)?),
+                Service::Github => github_events.push(github_event_trigger(report, value, field)?),
+                Service::Circleci => {
+                    circleci_events.push(circleci_event_trigger(report, value, field)?);
+                }
+                Service::Slack => slack_events.push(slack_event_trigger(report, value, field)?),
             }
-            if value["source"] == "github" {
-                github_events.push(github_event_trigger(report, value, field)?);
-                return Some(None);
-            }
-            if value["source"] == "circleci" {
-                circleci_events.push(circleci_event_trigger(report, value, field)?);
-                return Some(None);
-            }
-            if value["source"] == "slack" {
-                slack_events.push(slack_event_trigger(report, value, field)?);
-                return Some(None);
-            }
-            event_trigger(report, env, value, field).map(Some)
+            Some(None)
         })
         .map(|events| events.into_iter().flatten().collect())
     });
@@ -401,10 +400,7 @@ fn trigger(report: &mut Report, env: &Environment, value: &Value, field: &str) -
         capacity: capacity?,
     };
     let no_events = trigger.events.is_empty()
-        && trigger.linear_events.is_empty()
-        && trigger.github_events.is_empty()
-        && trigger.circleci_events.is_empty()
-        && trigger.slack_events.is_empty();
+        && Service::all().all(|service| trigger.event_types(service).is_empty());
     if !trigger.manual && trigger.schedule.is_none() && no_events && !trigger.cli {
         report.error(
             IssueKind::Invalid,

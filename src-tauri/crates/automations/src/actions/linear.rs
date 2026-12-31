@@ -1,45 +1,28 @@
 //! Linear issue changes fire the automations whose `event` triggers match them: issues created,
 //! labels added and state changes. Each workspace an enabled automation listens to is polled with
-//! its Linear key once a minute, backing off after failures as the GitHub watchers do, or as long
-//! as Linear asks. Each automation keeps the `updatedAt` up to which it has seen changes as its
-//! cursor: the first poll after it is enabled only records one, and pausing it drops it, so
-//! changes made meanwhile never fire it. Issues that carry the automation's tracker marker are its
-//! own and never fire it.
+//! its Linear key once a minute. Each automation keeps the `updatedAt` up to which it has seen
+//! changes as its cursor: the first poll after it is enabled only records one, and pausing it
+//! drops it, so changes made meanwhile never fire it. Issues that carry the automation's tracker
+//! marker are its own and never fire it.
 
 mod graphql;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap};
-
-use serde_json::json;
+use wtm_base::service::{Service, ServiceError};
 
 use super::events::EventRun;
-use super::fire::{fire_trigger, Fired, FiredRun};
+use super::polling::{Enabled, Firing, Listening, PolledService};
 use super::*;
 use crate::definition::{Effect, LinearEventKind, LinearEventTrigger, StepKind};
 use crate::instants::{parse_rfc3339, rfc3339_millis};
-use crate::watchers::retry_ms;
 use graphql::UpdatedIssues;
 pub use graphql::{GraphqlLinear, Issue, LinearIssues, LinearSearch, SecretReader};
-
-const INTERVAL_MS: u64 = 60 * 1000;
-const MAX_BACKOFF_MS: u64 = 15 * 60 * 1000;
 
 /// Polls Linear for the automations listening to it, one workspace at a time.
 pub struct LinearTriggers {
     linear: Arc<dyn LinearIssues>,
-    polls: HashMap<String, Poll>,
 }
-
-#[derive(Default)]
-struct Poll {
-    due_at_ms: i64,
-    failures: u32,
-}
-
-/// An enabled automation and its cursor.
-type Listener<'a> = (&'a AutomationDefinition, Option<String>);
 
 /// One change of an issue, as event triggers match it.
 #[derive(Debug, PartialEq)]
@@ -54,118 +37,79 @@ struct Change<'a> {
 
 impl LinearTriggers {
     pub fn new(linear: Arc<dyn LinearIssues>) -> Self {
-        Self {
-            linear,
-            polls: HashMap::new(),
-        }
+        Self { linear }
     }
+}
 
-    /// Polls the workspaces that are due and fires the automations their changes match.
-    pub fn poll(
+impl PolledService for LinearTriggers {
+    const SERVICE: Service = Service::Linear;
+    type Listener<'a> = Enabled<'a>;
+
+    /// By the workspace whose key reads Linear for them.
+    fn listening<'a>(
         &mut self,
-        store: &RunStore,
-        executor: &dyn Executor,
-        definitions: &[&AutomationDefinition],
-        now: Timestamp,
-    ) -> Vec<EventRun> {
-        let now_ms = now.as_millisecond();
-        let mut runs = Vec::new();
-        for (workspace_id, listeners) in listening(store, definitions) {
-            let poll = self.polls.entry(workspace_id.clone()).or_default();
-            if now_ms < poll.due_at_ms {
-                continue;
-            }
-            poll.due_at_ms = now_ms + INTERVAL_MS as i64;
-            let watched = watched(store, listeners, now);
-            let Some(since) = watched.iter().map(|(_, cursor)| *cursor).min() else {
-                continue;
-            };
-            let filter = graphql::poll_filter(
-                &stamp(since),
-                watched
-                    .iter()
-                    .flat_map(|(definition, _)| &definition.trigger.linear_events),
-            );
-            match self.linear.updated(&workspace_id, &filter) {
-                Ok(updated) => {
-                    poll.failures = 0;
-                    let polled = format!(
-                        "Polled Linear for workspace {workspace_id}: {} issues updated after {}",
-                        updated.issues.len(),
-                        stamp(since)
-                    );
-                    log::info!("{polled}");
-                    for (definition, cursor) in watched {
-                        runs.extend(fire_changes(
-                            store, executor, definition, &updated, cursor, now,
-                        ));
-                        advance(store, definition, &updated, cursor);
-                    }
-                }
-                Err(error) => {
-                    poll.failures += 1;
-                    poll.due_at_ms = now_ms
-                        + retry_ms(&error, INTERVAL_MS, poll.failures, MAX_BACKOFF_MS) as i64;
-                    log::warn!("Polling Linear for workspace {workspace_id} failed: {error}");
-                }
-            }
-        }
-        runs
-    }
-}
-
-/// The enabled automations with Linear event triggers and their cursors, by the workspace whose
-/// key reads Linear for them. Paused ones drop their cursor.
-fn listening<'a>(
-    store: &RunStore,
-    definitions: &[&'a AutomationDefinition],
-) -> BTreeMap<String, Vec<Listener<'a>>> {
-    let mut listening: BTreeMap<String, Vec<Listener<'a>>> = BTreeMap::new();
-    for definition in definitions {
-        if definition.trigger.linear_events.is_empty() {
-            continue;
-        }
-        match store.state(&definition.name) {
-            Ok(state) if state.enabled => listening
+        _firing: &Firing,
+        enabled: Vec<Enabled<'a>>,
+    ) -> Listening<Enabled<'a>> {
+        let mut listening = Listening::new();
+        for (definition, state) in enabled {
+            listening
                 .entry(definition.target.workspace_id.clone())
-                .or_default()
-                .push((definition, state.linear_cursor)),
-            Ok(state) if state.linear_cursor.is_some() => save_cursor(store, definition, None),
-            Ok(_) => {}
-            Err(error) => log::warn!("Linear triggers of {}: {error}", definition.name),
+                .or_insert_with(Vec::new)
+                .push((definition, state));
         }
+        listening
     }
-    listening
-}
 
-/// The listeners that already have a cursor; the others get one now and start on the next poll.
-fn watched<'a>(
-    store: &RunStore,
-    listeners: Vec<Listener<'a>>,
-    now: Timestamp,
-) -> Vec<(&'a AutomationDefinition, Timestamp)> {
-    let mut watched = Vec::new();
-    for (definition, cursor) in listeners {
-        match cursor.as_deref().and_then(instant) {
-            Some(cursor) => watched.push((definition, cursor)),
-            None => {
-                let started = format!(
-                    "Linear triggers of {} start after {}",
-                    definition.name,
-                    stamp(now)
-                );
-                log::info!("{started}");
-                save_cursor(store, definition, Some(stamp(now)));
-            }
-        }
+    fn credential(&self, workspace_id: &str) -> Option<String> {
+        self.linear.key(workspace_id)
     }
-    watched
+
+    fn poll(
+        &mut self,
+        firing: &Firing,
+        workspace_id: &str,
+        listeners: Vec<Enabled>,
+    ) -> Result<Vec<EventRun>, ServiceError> {
+        let watched: Vec<(&AutomationDefinition, Timestamp)> = listeners
+            .iter()
+            .filter_map(|(definition, state)| {
+                let cursor = state.linear_cursor.as_deref();
+                let seen = firing.seen_until(definition, cursor, workspace_id, |state, now| {
+                    state.linear_cursor = Some(now);
+                })?;
+                Some((*definition, seen))
+            })
+            .collect();
+        let Some(since) = watched.iter().map(|(_, cursor)| *cursor).min() else {
+            return Ok(Vec::new());
+        };
+        let filter = graphql::poll_filter(
+            &stamp(since),
+            watched
+                .iter()
+                .flat_map(|(definition, _)| &definition.trigger.linear_events),
+        );
+        let updated = self.linear.updated(workspace_id, &filter)?;
+        let polled = format!(
+            "Polled Linear for workspace {workspace_id}: {} issues updated after {}",
+            updated.issues.len(),
+            stamp(since)
+        );
+        log::info!("{polled}");
+        let mut runs = Vec::new();
+        for (definition, cursor) in watched {
+            runs.extend(fire_changes(firing, definition, &updated, cursor));
+            advance(firing, definition, &updated, cursor);
+        }
+        Ok(runs)
+    }
 }
 
 /// Moves the cursor to the newest change of the workspace, whether or not its issue matched:
 /// otherwise an issue that starts matching the polled conditions would fire for its old changes.
 fn advance(
-    store: &RunStore,
+    firing: &Firing,
     definition: &AutomationDefinition,
     updated: &UpdatedIssues,
     cursor: Timestamp,
@@ -179,29 +123,18 @@ fn advance(
         .max()
         .filter(|newest| *newest > cursor);
     if let Some(newest) = newest {
-        save_cursor(store, definition, Some(stamp(newest)));
-    }
-}
-
-fn save_cursor(store: &RunStore, definition: &AutomationDefinition, cursor: Option<String>) {
-    let saved = store.writer(&definition.name).and_then(|writer| {
-        let mut state = store.state(&definition.name)?;
-        state.linear_cursor = cursor;
-        writer.save_state(&state)
-    });
-    if let Err(error) = saved {
-        log::warn!("Linear cursor of {} not saved: {error}", definition.name);
+        firing.save(definition, |state| {
+            state.linear_cursor = Some(stamp(newest))
+        });
     }
 }
 
 /// Fires `definition` once for each change its triggers match, except on its own issues.
 fn fire_changes(
-    store: &RunStore,
-    executor: &dyn Executor,
+    firing: &Firing,
     definition: &AutomationDefinition,
     updated: &UpdatedIssues,
     cursor: Timestamp,
-    now: Timestamp,
 ) -> Vec<EventRun> {
     let markers = own_markers(definition);
     let mut runs = Vec::new();
@@ -211,21 +144,11 @@ fn fire_changes(
         }
         for change in changes(issue, cursor) {
             let triggers = &definition.trigger.linear_events;
-            if !triggers
+            if triggers
                 .iter()
                 .any(|trigger| matches(trigger, &change, &updated.viewer_id))
             {
-                continue;
-            }
-            match fire(store, executor, definition, &change, now) {
-                Ok(fired) => runs.push(EventRun {
-                    automation: definition.name.clone(),
-                    fired,
-                }),
-                Err(error) => {
-                    let key = trigger_key(&change);
-                    log::warn!("{} could not fire on {key}: {error}", definition.name);
-                }
+                runs.extend(firing.fire(definition, trigger_key(&change), payload(&change)));
             }
         }
     }
@@ -353,31 +276,6 @@ fn is_own(issue: &Issue, markers: &[String]) -> bool {
         .any(|marker| description.contains(marker.as_str()))
 }
 
-fn fire(
-    store: &RunStore,
-    executor: &dyn Executor,
-    definition: &AutomationDefinition,
-    change: &Change,
-    now: Timestamp,
-) -> Result<FiredRun, String> {
-    let payload = payload(change);
-    check_payload(Some(&payload))?;
-    let trigger = RunTrigger {
-        source: RunSource::Event,
-        trigger_key: trigger_key(change),
-        scheduled_for: None,
-        definition_hash: Some(definition.hash.clone()),
-        test: false,
-        task_id: None,
-    };
-    let fired = Fired {
-        trigger,
-        payload: Some(payload),
-        now,
-    };
-    fire_trigger(store, executor, definition, fired)
-}
-
 /// `issue:<id>:<event>:<at>`, where `<at>` is the issue's `updatedAt` for that change: when it
 /// was created, or the history entry's instant.
 fn trigger_key(change: &Change) -> String {
@@ -393,7 +291,6 @@ fn trigger_key(change: &Change) -> String {
 fn payload(change: &Change) -> Value {
     let issue = change.issue;
     json!({
-        "source": "linear",
         "type": change.kind.name(),
         "issue": {
             "id": issue.id,

@@ -99,6 +99,8 @@ pub type SecretReader = Arc<dyn Fn() -> Result<Option<String>, String> + Send + 
 
 /// Issues a workspace's Linear key can see.
 pub trait LinearIssues: Send + Sync {
+    /// The workspace's key, to tell when it changes; `None` without a readable one.
+    fn key(&self, workspace_id: &str) -> Option<String>;
     /// The matching issues, newest pages first.
     fn updated(&self, workspace_id: &str, filter: &Value) -> Result<UpdatedIssues, ServiceError>;
 }
@@ -271,7 +273,7 @@ impl GraphqlLinear {
         }
     }
 
-    fn key(&self, workspace_id: &str) -> Result<String, ServiceError> {
+    fn saved_key(&self, workspace_id: &str) -> Result<String, ServiceError> {
         let missing =
             |message| ServiceError::new(Service::Linear, ServiceFailure::Unauthenticated, message);
         let bundle = (self.secrets)()?
@@ -315,8 +317,12 @@ impl GraphqlLinear {
 }
 
 impl LinearIssues for GraphqlLinear {
+    fn key(&self, workspace_id: &str) -> Option<String> {
+        self.saved_key(workspace_id).ok()
+    }
+
     fn updated(&self, workspace_id: &str, filter: &Value) -> Result<UpdatedIssues, ServiceError> {
-        let key = self.key(workspace_id)?;
+        let key = self.saved_key(workspace_id)?;
         let mut updated = UpdatedIssues {
             newest_update: self.newest_update(&key)?,
             ..UpdatedIssues::default()
@@ -345,7 +351,7 @@ impl LinearSearch for GraphqlLinear {
         filter: &Map<String, Value>,
         limit: u64,
     ) -> Result<Vec<Issue>, ServiceError> {
-        let key = self.key(workspace_id)?;
+        let key = self.saved_key(workspace_id)?;
         let body =
             json!({ "query": MATCHING_QUERY, "variables": { "filter": filter, "first": limit } });
         let matching: Matching<Issue> = self.post(&key, &body)?;
@@ -353,7 +359,7 @@ impl LinearSearch for GraphqlLinear {
     }
 
     fn check(&self, workspace_id: &str) -> Result<(), ServiceError> {
-        self.key(workspace_id).map_err(String::from)?;
+        self.saved_key(workspace_id).map_err(String::from)?;
         self.issues_matching(workspace_id, &Map::new(), 1).map(drop)
     }
 }

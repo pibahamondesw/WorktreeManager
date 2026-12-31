@@ -16,6 +16,7 @@ use jiff::Timestamp;
 use serde_json::{json, Value};
 use tungstenite::Message;
 
+use super::super::polling::guarded;
 use super::api::{RestSlack, TokenReader};
 use crate::watchers::backoff_ms;
 
@@ -107,14 +108,14 @@ impl SocketState {
     /// Polling fired on an event that happened at `at` while the socket was open. It is a miss
     /// only if no event arrives around or after it by the next [`Self::confirm_missed`], since its
     /// delivery may still be on its way.
-    pub(super) fn suspect(&self, at: Timestamp) {
+    pub(in crate::actions) fn suspect(&self, at: Timestamp) {
         self.update(|delivery| {
             delivery.suspected_at = delivery.suspected_at.max(Some(at));
         });
     }
 
     /// Slack turned the app's events off when no event arrived around or after the suspected one.
-    pub(super) fn confirm_missed(&self) {
+    pub(in crate::actions) fn confirm_missed(&self) {
         self.update(|delivery| {
             let Some(suspected_at) = delivery.suspected_at.take() else {
                 return;
@@ -306,9 +307,13 @@ impl SlackSocket {
             return IDLE;
         }
         let version = self.state.token_version();
-        let ended = match self.api.open() {
+        let connected = guarded(|| {
+            let connection = self.api.open()?;
+            Ok(connection.map(|mut open| self.session(open.as_mut(), version, deliver)))
+        });
+        let ended = match connected {
             Ok(None) => return IDLE,
-            Ok(Some(mut connection)) => self.session(connection.as_mut(), version, deliver),
+            Ok(Some(ended)) => ended,
             Err(error) => Ended::Lost(error),
         };
         self.state.set_live(false);

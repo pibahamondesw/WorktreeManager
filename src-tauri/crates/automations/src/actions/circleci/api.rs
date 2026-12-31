@@ -27,6 +27,8 @@ pub type TokenReader = Arc<dyn Fn() -> Result<Option<String>, String> + Send + S
 
 /// CircleCI and Git as CircleCI event triggers reach them.
 pub trait CircleciApi: Send + Sync {
+    /// The token calls are made with, to tell when it changes; `None` without a readable one.
+    fn token(&self) -> Option<String>;
     /// The CircleCI project slug (`gh/<owner>/<name>`) of the GitHub `origin` of `checkout`.
     fn project_slug(&self, checkout: &str) -> Result<String, String>;
     /// CircleCI's answer to an authenticated `GET` of `path`, relative to the API root.
@@ -125,6 +127,10 @@ pub struct CircleciReader {
 impl CircleciReader {
     pub fn new(api: Arc<dyn CircleciApi>) -> Self {
         Self { api }
+    }
+
+    pub fn token(&self) -> Option<String> {
+        self.api.token()
     }
 
     pub fn project_slug(&self, checkout: &str) -> Result<String, String> {
@@ -275,7 +281,7 @@ impl RestCircleci {
         }
     }
 
-    fn token(&self) -> Result<String, ServiceError> {
+    fn saved_token(&self) -> Result<String, ServiceError> {
         (self.token)()?
             .filter(|token| !token.trim().is_empty())
             .ok_or_else(|| {
@@ -311,6 +317,10 @@ impl RestCircleci {
 }
 
 impl CircleciApi for RestCircleci {
+    fn token(&self) -> Option<String> {
+        self.saved_token().ok()
+    }
+
     fn project_slug(&self, checkout: &str) -> Result<String, String> {
         let url = git_command()
             .args(["-C", checkout, "remote", "get-url", "origin"])
@@ -323,7 +333,7 @@ impl CircleciApi for RestCircleci {
     }
 
     fn get(&self, path: &str) -> Result<Value, ServiceError> {
-        let token = self.token()?;
+        let token = self.saved_token()?;
         if let Some(wait) = self.limits.remaining(&token) {
             return Err(rate_limited(Some(wait)));
         }

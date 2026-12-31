@@ -9,6 +9,7 @@ use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 
 use super::api::github_slug;
 use super::*;
+use crate::actions::polling::PolledTriggers;
 use crate::agent_catalog::{fixtures::missing_agents, AgentCatalog};
 use crate::definition::AutomationEntry;
 use crate::store::AutomationState;
@@ -136,6 +137,8 @@ struct FakeGithub {
     runs: Mutex<HashMap<String, VecDeque<Value>>>,
     unreachable: Mutex<Vec<String>>,
     snapshots_fail: Mutex<bool>,
+    snapshots_panic: Mutex<bool>,
+    runs_panic: Mutex<bool>,
     spent: Mutex<bool>,
     asked: Mutex<Vec<String>>,
     selections: Mutex<Vec<Value>>,
@@ -179,6 +182,8 @@ impl FakeGithub {
             })
             .collect();
         self.asked_snapshots.lock().unwrap().push(slugs.clone());
+        let panics = *self.snapshots_panic.lock().unwrap();
+        assert!(!panics, "unexpected snapshot");
         if *self.snapshots_fail.lock().unwrap() {
             return Err("GitHub command timed out".into());
         }
@@ -290,6 +295,8 @@ impl GithubActivity for FakeGithub {
             })
             .unwrap();
         self.asked_runs.lock().unwrap().push(slug.into());
+        let panics = *self.runs_panic.lock().unwrap();
+        assert!(!panics, "unexpected run");
         *self.runs_asked_after_snapshots.lock().unwrap() =
             !self.asked_snapshots.lock().unwrap().is_empty();
         let mut runs = self.runs.lock().unwrap();
@@ -375,7 +382,7 @@ struct Harness {
     scratch: Scratch,
     executor: FakeExecutor,
     github: Arc<FakeGithub>,
-    triggers: GithubTriggers,
+    triggers: PolledTriggers<GithubTriggers>,
 }
 
 impl Harness {
@@ -384,7 +391,7 @@ impl Harness {
         Self {
             scratch: Scratch::new(),
             executor: FakeExecutor::default(),
-            triggers: GithubTriggers::new(github.clone()),
+            triggers: PolledTriggers::new(GithubTriggers::new(github.clone())),
             github,
         }
     }
@@ -923,7 +930,11 @@ trigger:
     );
     harness.scratch.set_state("team", true, &[]);
     harness.poll(0);
-    assert!(!harness.triggers.polls["acme/api"].fields.awaiting_review);
+    assert!(
+        !harness.triggers.service.polls["acme/api"]
+            .fields
+            .awaiting_review
+    );
 }
 
 const LISTENER: &str = "target: { workspace: Acme, repos: [api] }
@@ -1175,6 +1186,42 @@ fn a_failed_run_query_keeps_the_changes_read_with_it_pending() {
 
     assert_eq!(harness.poll(120), Vec::new());
     assert_eq!(harness.poll(240), vec![fired("both", "pr:2:opened:h2")]);
+}
+
+#[test]
+fn a_panic_reading_the_failed_runs_of_a_repository_does_not_stop_the_others() {
+    let mut harness = settled(BOTH_WITH_API_RUNS);
+    *harness.github.runs_panic.lock().unwrap() = true;
+    let in_api = ada(3, "2026-11-10T12:01:30Z", "h3", "feat/c");
+    harness
+        .github
+        .answer("acme/api", Ok(answer(vec![in_api, old_pr()])));
+    harness
+        .github
+        .answer("acme/web", Ok(answer(vec![opened_pr(), old_pr()])));
+
+    assert_eq!(harness.poll(120), vec![fired("both", "pr:2:opened:h2")]);
+
+    *harness.github.runs_panic.lock().unwrap() = false;
+    assert_eq!(harness.poll(240), vec![fired("both", "pr:3:opened:h3")]);
+}
+
+#[test]
+fn a_panic_reading_the_snapshots_only_delays_the_changes() {
+    let mut harness = settled(BOTH);
+    *harness.github.snapshots_panic.lock().unwrap() = true;
+    harness
+        .github
+        .answer("acme/api", Ok(answer(vec![opened_pr(), old_pr()])));
+
+    let during = harness.poll(120);
+    *harness.github.snapshots_panic.lock().unwrap() = false;
+    let after = harness.poll(240);
+
+    assert_eq!(
+        [during, after].concat(),
+        vec![fired("both", "pr:2:opened:h2")]
+    );
 }
 
 #[test]
@@ -1602,7 +1649,7 @@ trigger:
         );
         harness.scratch.set_state("one", true, &[]);
         harness.poll(seconds);
-        let fields = harness.triggers.polls["acme/api"].fields;
+        let fields = harness.triggers.service.polls["acme/api"].fields;
         (fields.reviews, fields.comments, fields.timeline)
     };
     assert_eq!(requested("pr.opened", 0), (false, false, false));

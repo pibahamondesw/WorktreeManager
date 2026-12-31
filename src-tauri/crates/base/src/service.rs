@@ -11,16 +11,28 @@ use std::time::{Duration, SystemTime};
 use reqwest::blocking::RequestBuilder;
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::StatusCode;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Service {
     Github,
     Linear,
     Circleci,
     Slack,
+}
+
+impl Service {
+    /// Every service. The match makes a new one join the chain before it compiles.
+    pub fn all() -> impl Iterator<Item = Self> {
+        std::iter::successors(Some(Self::Github), |service| match service {
+            Self::Github => Some(Self::Linear),
+            Self::Linear => Some(Self::Circleci),
+            Self::Circleci => Some(Self::Slack),
+            Self::Slack => None,
+        })
+    }
 }
 
 impl fmt::Display for Service {
@@ -257,6 +269,17 @@ mod tests {
         assert_eq!(waiting.retry_after, Some(wait));
         let unknown = ServiceError::rate_limited(Service::Linear, "requests", None);
         assert_eq!(unknown.to_string(), "Linear is rate limiting requests");
+    }
+
+    #[test]
+    fn every_service_is_told_once_by_the_name_it_is_stored_with() {
+        let all: Vec<Service> = Service::all().collect();
+        let names = serde_json::to_value(&all).unwrap();
+        assert_eq!(
+            names,
+            serde_json::json!(["github", "linear", "circleci", "slack"])
+        );
+        assert_eq!(serde_json::from_value::<Vec<Service>>(names).unwrap(), all);
     }
 
     #[test]

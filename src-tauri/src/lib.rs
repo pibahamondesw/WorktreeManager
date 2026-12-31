@@ -299,85 +299,22 @@ fn start_automations(app: &tauri::AppHandle) -> Result<(), String> {
     let sessions = Arc::new(commands::automation_chat::ChatSessions(app.clone()));
     let spending = Arc::new(commands::automation_usage::AgentSpending(app.clone()));
     let leases = app.state::<cli_bridge::CliBridge>().leases();
-    let secrets = app.state::<commands::keychain::LinearKeys>().reader();
+    let linear_keys = app.state::<commands::keychain::LinearKeys>().reader();
     let executor: Arc<dyn scheduler::Executor> = Arc::new(
         routine::RoutineExecutor::of(app, operations, sessions)?
             .with_lease_pools(Arc::new(leases))
             .with_spending(spending)
-            .with_item_sources(selector::sources::ItemSources::new(secrets)),
+            .with_item_sources(selector::sources::ItemSources::new(linear_keys.clone())),
     );
     app.manage(actions::AutomationEngine(executor.clone()));
-    start_linear_triggers(app, executor.clone())?;
-    start_github_triggers(app, executor.clone())?;
-    start_circleci_triggers(app, executor.clone())?;
-    start_slack_triggers(app, executor.clone())?;
+    actions::polling::start(app, executor.clone(), linear_keys)?;
     scheduler::start_scheduler(app.clone(), executor)
-}
-
-/// Polls GitHub once a minute for the automations with GitHub event triggers.
-fn start_github_triggers(
-    app: &tauri::AppHandle,
-    executor: Arc<dyn commands::automations::scheduler::Executor>,
-) -> Result<(), String> {
-    use commands::automations::{actions::github, definition, store::RunStore};
-    let store = RunStore::of(app)?;
-    let mut triggers = github::GithubTriggers::new(Arc::new(github::CliGithub::default()));
-    let app = app.clone();
-    std::thread::spawn(move || {
-        log::info!("GitHub triggers poll every minute");
-        loop {
-            match definition::load_current(&app) {
-                Ok(entries) => {
-                    let definitions: Vec<_> = entries
-                        .iter()
-                        .filter_map(|e| e.definition.as_ref())
-                        .collect();
-                    let now = jiff::Timestamp::now();
-                    triggers.poll(&store, executor.as_ref(), &definitions, now);
-                }
-                Err(error) => log::warn!("GitHub triggers could not load the automations: {error}"),
-            }
-            std::thread::sleep(std::time::Duration::from_secs(60));
-        }
-    });
-    Ok(())
-}
-
-/// Polls Linear once a minute for the automations with Linear event triggers.
-fn start_linear_triggers(
-    app: &tauri::AppHandle,
-    executor: Arc<dyn commands::automations::scheduler::Executor>,
-) -> Result<(), String> {
-    use commands::automations::{actions::linear, definition, store::RunStore};
-    let store = RunStore::of(app)?;
-    let secrets = app.state::<commands::keychain::LinearKeys>().reader();
-    let mut triggers = linear::LinearTriggers::new(Arc::new(linear::GraphqlLinear::new(secrets)));
-    let app = app.clone();
-    std::thread::spawn(move || {
-        log::info!("Linear triggers poll every minute");
-        loop {
-            match definition::load_current(&app) {
-                Ok(entries) => {
-                    let definitions: Vec<_> = entries
-                        .iter()
-                        .filter_map(|e| e.definition.as_ref())
-                        .collect();
-                    let now = jiff::Timestamp::now();
-                    triggers.poll(&store, executor.as_ref(), &definitions, now);
-                }
-                Err(error) => log::warn!("Linear triggers could not load the automations: {error}"),
-            }
-            std::thread::sleep(std::time::Duration::from_secs(60));
-        }
-    });
-    Ok(())
 }
 
 const SHARED_ACCOUNT: &str = "automation-tokens";
 const CIRCLECI_TOKEN_ACCOUNT: &str = "circleci-token";
 const SLACK_TOKEN_ACCOUNT: &str = "slack-token";
 const SLACK_APP_TOKEN_ACCOUNT: &str = "slack-app-token";
-const SLACK_EVENTS_OFF_EVENT: &str = "slack-events-off";
 
 /// The Keychain item every credential shares. The account keeps the name it had when it only held
 /// the automation tokens, which older versions of the app still read from it.
@@ -434,153 +371,4 @@ impl circleci::SecretItem for KeychainItem {
         };
         written.map_err(|e| format!("Failed to write to keychain: {e}"))
     }
-}
-
-/// Polls CircleCI once a minute for the automations with CircleCI event triggers.
-fn start_circleci_triggers(
-    app: &tauri::AppHandle,
-    executor: Arc<dyn commands::automations::scheduler::Executor>,
-) -> Result<(), String> {
-    use commands::automations::{definition, store::RunStore};
-    let store = RunStore::of(app)?;
-    let saved = app.state::<circleci::CircleciToken>().inner().clone();
-    let token: circleci::TokenReader = Arc::new(move || saved.read());
-    let mut triggers =
-        circleci::CircleciTriggers::new(Arc::new(circleci::RestCircleci::new(token)));
-    let app = app.clone();
-    std::thread::spawn(move || {
-        log::info!("CircleCI triggers poll every minute");
-        loop {
-            match definition::load_current(&app) {
-                Ok(entries) => {
-                    let definitions: Vec<_> = entries
-                        .iter()
-                        .filter_map(|e| e.definition.as_ref())
-                        .collect();
-                    let now = jiff::Timestamp::now();
-                    triggers.poll(&store, executor.as_ref(), &definitions, now);
-                }
-                Err(error) => {
-                    log::warn!("CircleCI triggers could not load the automations: {error}")
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_secs(60));
-        }
-    });
-    Ok(())
-}
-
-/// Polls Slack for the automations with Slack event triggers, and fires them on the events its
-/// socket brings.
-fn start_slack_triggers(
-    app: &tauri::AppHandle,
-    executor: Arc<dyn commands::automations::scheduler::Executor>,
-) -> Result<(), String> {
-    use commands::automations::{definition, store::RunStore};
-    use std::sync::PoisonError;
-    use tauri::Emitter;
-    let store = RunStore::of(app)?;
-    let saved = app.state::<slack::SlackToken>().inner().clone();
-    let token: slack::TokenReader = Arc::new(move || saved.read());
-    let app_token = app.state::<slack::SlackAppToken>().inner().clone();
-    let socket_state = app_token.state();
-    let events_off_app = app.clone();
-    socket_state.on_events_off(move |off| {
-        let _ = events_off_app.emit_to("main", SLACK_EVENTS_OFF_EVENT, off);
-    });
-    let triggers = Arc::new(std::sync::Mutex::new(slack::SlackTriggers::new(
-        Arc::new(slack::RestSlack::new(token)),
-        socket_state.clone(),
-    )));
-    let (pushed, received) = std::sync::mpsc::channel::<serde_json::Value>();
-    let app_token: slack::TokenReader = Arc::new(move || app_token.read());
-    let mut socket = slack::socket::SlackSocket::new(
-        Arc::new(slack::socket::WssSocket::new(
-            app_token,
-            Arc::new(slack_tls),
-        )),
-        socket_state,
-    );
-    std::thread::spawn(move || loop {
-        let wait = socket.step(&|callback| {
-            let _ = pushed.send(callback);
-        });
-        std::thread::sleep(wait);
-    });
-    let (polled, poll_app, poll_store, poll_executor) = (
-        triggers.clone(),
-        app.clone(),
-        RunStore::of(app)?,
-        executor.clone(),
-    );
-    std::thread::spawn(move || {
-        log::info!(
-            "Slack triggers poll every minute, reactions every 15 while the socket brings events"
-        );
-        loop {
-            match definition::load_current(&poll_app) {
-                Ok(entries) => {
-                    let definitions: Vec<_> = entries
-                        .iter()
-                        .filter_map(|e| e.definition.as_ref())
-                        .collect();
-                    let now = jiff::Timestamp::now();
-                    let mut triggers = polled.lock().unwrap_or_else(PoisonError::into_inner);
-                    triggers.poll(&poll_store, poll_executor.as_ref(), &definitions, now);
-                }
-                Err(error) => log::warn!("Slack triggers could not load the automations: {error}"),
-            }
-            std::thread::sleep(std::time::Duration::from_secs(60));
-        }
-    });
-    let app = app.clone();
-    std::thread::spawn(move || {
-        let mut loaded: Option<(std::time::Instant, Vec<definition::AutomationEntry>)> = None;
-        for callback in received {
-            let stale = loaded.as_ref().map_or(true, |(at, _)| {
-                at.elapsed() > std::time::Duration::from_secs(5)
-            });
-            if stale {
-                match definition::load_current(&app) {
-                    Ok(entries) => loaded = Some((std::time::Instant::now(), entries)),
-                    Err(error) => {
-                        log::warn!("Slack triggers could not load the automations: {error}");
-                        continue;
-                    }
-                }
-            }
-            let Some((_, entries)) = &loaded else {
-                continue;
-            };
-            let definitions: Vec<_> = entries
-                .iter()
-                .filter_map(|e| e.definition.as_ref())
-                .collect();
-            let now = jiff::Timestamp::now();
-            let mut triggers = triggers.lock().unwrap_or_else(PoisonError::into_inner);
-            triggers.receive(&store, executor.as_ref(), &definitions, &callback, now);
-        }
-    });
-    Ok(())
-}
-
-/// TLS for Slack's socket, trusting what the operating system trusts.
-fn slack_tls(
-    host: &str,
-    tcp: std::net::TcpStream,
-) -> Result<Box<dyn slack::socket::Stream>, String> {
-    use rustls_platform_verifier::BuilderVerifierExt;
-    let failed =
-        |error: &dyn std::fmt::Display| format!("Slack's socket could not be secured: {error}");
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .and_then(|builder| builder.with_platform_verifier())
-        .map_err(|error| failed(&error))?
-        .with_no_client_auth();
-    let name = rustls::pki_types::ServerName::try_from(host.to_string())
-        .map_err(|error| failed(&error))?;
-    let connection =
-        rustls::ClientConnection::new(Arc::new(config), name).map_err(|error| failed(&error))?;
-    Ok(Box::new(rustls::StreamOwned::new(connection, tcp)))
 }
