@@ -1,4 +1,5 @@
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -93,14 +94,36 @@ fn session_directory(root: &Path, task_id: &str) -> PathBuf {
 /// Removes a task's workspace file and what the editor and its extensions stored for it in the
 /// server its workspace shares.
 pub fn forget_task(root: &Path, task_id: &str) -> Result<(), String> {
-    let session = format!("/sessions/{}/", key(task_id));
+    forget_sessions(root, &BTreeSet::from([key(task_id)]))
+}
+
+/// The same for the tasks with these keys.
+pub fn forget_sessions(root: &Path, keys: &BTreeSet<String>) -> Result<(), String> {
+    workspace_storages(root)
+        .filter(|(_, session)| keys.contains(session))
+        .map(|(storage, _)| storage)
+        .chain(keys.iter().map(|key| root.join("sessions").join(key)))
+        .try_for_each(|directory| remove_directory(&directory))
+}
+
+/// The keys of the tasks the editor stored something for.
+pub fn session_keys(root: &Path) -> BTreeSet<String> {
+    subfolders(&root.join("sessions"))
+        .filter_map(|session| Some(session.file_name()?.to_str()?.to_string()))
+        .chain(workspace_storages(root).map(|(_, session)| session))
+        .filter(|key| key.len() == 32 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .collect()
+}
+
+/// What the editor stored for each workspace file, with the key of its task.
+fn workspace_storages(root: &Path) -> impl Iterator<Item = (PathBuf, String)> {
     subfolders(&root.join("workspaces"))
         .flat_map(|server| subfolders(&server.join("data/User/workspaceStorage")))
-        .filter(|storage| {
-            fs::read_to_string(storage.join("meta.json")).is_ok_and(|meta| meta.contains(&session))
+        .filter_map(|storage| {
+            let meta = fs::read_to_string(storage.join("meta.json")).ok()?;
+            let session = meta.split_once("/sessions/")?.1.split_once('/')?.0;
+            Some((storage, session.to_string()))
         })
-        .chain([session_directory(root, task_id)])
-        .try_for_each(|directory| remove_directory(&directory))
 }
 
 fn subfolders(directory: &Path) -> impl Iterator<Item = PathBuf> {
