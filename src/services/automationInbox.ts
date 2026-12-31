@@ -164,28 +164,46 @@ function outageLabel(outage: AgentOutage, workspaces: NamedWorkspace[]): string 
   return workspace ? `${label} (${workspace.name})` : label;
 }
 
+const SIGN_IN_AGAIN: Record<string, string> = {
+  linear: "Update the workspace's Linear API key",
+  circleci: "Update the token in Settings > Integrations > CircleCI",
+  slack: "Update the user token in Settings > Integrations > Slack",
+};
+
+/** The automations an outage affects, each with its items that wait on the service. */
+function affectedAutomations({ automations, readers = [] }: AgentOutage): Map<string, string[]> {
+  const affected = new Map<string, string[]>(automations.map((name) => [name, []]));
+  for (const { automation, item } of readers) {
+    const items = affected.get(automation) ?? [];
+    affected.set(automation, item ? [...items, item] : items);
+  }
+  return affected;
+}
+
 /**
- * One entry per agent, GitHub or workspace's Linear out of service, however many runs wait for it,
- * until it is back.
+ * One entry per agent, service or workspace's Linear out of service, however many runs wait for it
+ * or triggers read it, until it is back.
  */
 function outageEntry(outage: AgentOutage, workspaces: NamedWorkspace[]): InboxEntry {
-  const { agent, automations, message } = outage;
+  const { agent, message } = outage;
+  const affected = [...affectedAutomations(outage)];
+  const heldBack = affected.map(([name, items]) =>
+    items.length > 0 ? `${name} (${items.join(", ")})` : name
+  );
   const at = (ms: number) => new Date(ms).toLocaleString();
   const remedy =
     outage.kind === "signed_out"
-      ? agent === "linear"
-        ? "Update the workspace's Linear API key"
-        : "Sign in again"
+      ? (SIGN_IN_AGAIN[agent] ?? "Sign in again")
       : outage.renews_at_ms
         ? `Its limit renews ${at(outage.renews_at_ms)}`
         : `Checked again ${at(outage.next_check_ms)}`;
   return {
     key: `agent_out:${agent}:${outage.since_ms}`,
-    automation: automations[0],
+    automation: affected[0][0],
     runId: outage.run_id,
     kind: "agent_out",
     title: `${outageLabel(outage, workspaces)} ${OUTAGE_TITLES[outage.kind]}`,
-    detail: clip(`${remedy}; held back until then: ${automations.join(", ")} · ${message}`),
+    detail: clip(`${remedy}; held back until then: ${heldBack.join(", ")} · ${message}`),
     at: outage.since_ms,
     test: false,
     target: null,
@@ -579,7 +597,8 @@ export const badgeCount = (items: InboxItem[]) =>
 
 /**
  * Unread entries to notify about, remembered in `known` by automation. The entries of an
- * automation loaded for the first time are only remembered, so its history never notifies.
+ * automation loaded for the first time are only remembered, so its history never notifies. An outage
+ * keeps its key when another automation comes first among those it affects.
  */
 export function freshEntries(
   items: InboxItem[],
@@ -590,7 +609,7 @@ export function freshEntries(
   firstSeen.forEach((automation) => known.set(automation, new Set()));
   return items.filter((item) => {
     const keys = known.get(item.automation);
-    if (!keys || keys.has(item.key)) return false;
+    if (!keys || [...known.values()].some((seen) => seen.has(item.key))) return false;
     keys.add(item.key);
     return !firstSeen.has(item.automation) && isPending(item) && item.notify;
   });

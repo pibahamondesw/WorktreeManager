@@ -21,6 +21,7 @@ use super::routine::ResolvedTask;
 use super::scheduler::{is_active, Executor};
 use super::store::events::{ArmedWait, LoggedEvent, RunEvent, StepOutcome, StepStatus, Verdict};
 use super::store::{Actor, RunStore};
+use wtm_base::service::ServiceError;
 
 const TIMEOUT: &str = "timeout";
 const REJECTED: &str = "rejected";
@@ -84,6 +85,11 @@ pub struct WatchScripts<'a> {
 pub trait Watcher: Send + Sync {
     fn check(&self, params: &Map<String, Value>, watch: &Watch) -> WatchVerdict;
 
+    /// Why the attempt's service could not be read the last time, and how many times in a row.
+    fn unread(&self, _params: &Map<String, Value>, _watch: &Watch) -> Option<(u32, ServiceError)> {
+        None
+    }
+
     /// Starts together the fetches the checks since the last flush found due.
     fn flush(&self) {}
 }
@@ -108,6 +114,14 @@ impl Watchers {
             Some(watcher) => watcher.check(params, watch),
             None => WatchVerdict::Failed(format!("unknown_watcher:{name}"), None),
         }
+    }
+
+    /// As [`Watcher::unread`], for the watcher `step` waits on, if it does.
+    pub(super) fn unread(&self, step: &Step, watch: &Watch) -> Option<(u32, ServiceError)> {
+        let StepKind::Wait(WaitStep::Event { watcher, params }) = &step.kind else {
+            return None;
+        };
+        self.0.get(watcher)?.unread(params, watch)
     }
 
     pub(super) fn flush(&self) {

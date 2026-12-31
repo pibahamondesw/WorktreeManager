@@ -1424,6 +1424,8 @@ fn the_token_is_saved_once_slack_accepts_it_and_never_read_back() {
 fn tokens_are_checked_with_slack_itself() {
     let token = SlackToken::new(Arc::new(MemoryItem(Mutex::new(Ok(None)))));
     assert_eq!(token.root, "https://slack.com/api");
+    let missing = token.check().unwrap_err();
+    assert_eq!(missing.failure, ServiceFailure::Unauthenticated);
 }
 
 #[test]

@@ -49,8 +49,8 @@ pub struct GithubTriggers {
     /// `owner/name` of each target repository, by id, or why it has none.
     repositories: HashMap<String, Result<String, String>>,
     /// Read at once for the repositories about to be polled, by `owner/name`.
-    snapshots: HashMap<String, Result<Snapshot, String>>,
-    failed_runs: HashMap<String, Result<FailedRuns, String>>,
+    snapshots: HashMap<String, Result<Snapshot, ServiceError>>,
+    failed_runs: HashMap<String, Result<FailedRuns, ServiceError>>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -116,11 +116,11 @@ impl Poll {
         &mut self,
         reader: &ActivityReader,
         slug: &str,
-        snapshot: Option<Result<Snapshot, String>>,
-        failed_runs: Option<Result<FailedRuns, String>>,
+        snapshot: Option<Result<Snapshot, ServiceError>>,
+        failed_runs: Option<Result<FailedRuns, ServiceError>>,
         from: Option<Timestamp>,
         now_ms: u64,
-    ) -> Result<&Activity, String> {
+    ) -> Result<&Activity, ServiceError> {
         self.settled = false;
         let failed_runs = failed_runs.transpose()?.unwrap_or_default();
         let known = self.activity.as_ref().map(Activity::snapshot);
@@ -210,7 +210,7 @@ impl GithubTriggers {
         &self,
         listening: &Listening<Listener>,
         now_ms: u64,
-    ) -> HashMap<String, Result<FailedRuns, String>> {
+    ) -> HashMap<String, Result<FailedRuns, ServiceError>> {
         listening
             .iter()
             .filter(|(_, listeners)| listeners.iter().any(|listener| listener.wants_runs))
@@ -228,13 +228,14 @@ impl GithubTriggers {
         &self,
         slugs: impl Iterator<Item = &'a String>,
         now_ms: u64,
-    ) -> HashMap<String, Result<Snapshot, String>> {
+    ) -> HashMap<String, Result<Snapshot, ServiceError>> {
         let trusting: Vec<&str> = slugs
             .filter(|slug| self.polls.get(*slug).is_some_and(|poll| poll.settled))
             .map(String::as_str)
             .collect();
-        let snapshots = guarded(|| Ok(self.reader.snapshots(&trusting, now_ms)))
-            .unwrap_or_else(|error: String| trusting.iter().map(|_| Err(error.clone())).collect());
+        let snapshots = guarded(|| Ok(self.reader.snapshots(&trusting, now_ms))).unwrap_or_else(
+            |error: ServiceError| trusting.iter().map(|_| Err(error.clone())).collect(),
+        );
         trusting
             .into_iter()
             .map(String::from)
@@ -296,6 +297,10 @@ impl PolledService for GithubTriggers {
             }
         }
         listening
+    }
+
+    fn automation<'a>(listener: &'a Listener<'_>) -> &'a str {
+        &listener.definition.name
     }
 
     /// `gh` keeps its own credential.

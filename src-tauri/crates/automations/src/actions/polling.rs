@@ -1,14 +1,14 @@
 //! The cycle the triggers of every polled service share: once a minute it finds the enabled
 //! automations listening, polls what is due, backs off after failures or as long as the service
 //! asks, and fires on the changes found. Each service only tells what to poll, how to read it and
-//! which events it brings. A panic while polling a resource backs off like any other failure of it,
-//! so it stops neither its service nor the others, and another credential does not wait for what
-//! the previous one could not read.
+//! which events it brings. One that keeps failing is told to the executor, for the Inbox. A panic
+//! while polling a resource backs off like any other failure of it, so it stops neither its service
+//! nor the others, and another credential does not wait for what the previous one could not read.
 
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -25,6 +25,7 @@ use super::linear::{GraphqlLinear, LinearTriggers, SecretReader};
 use super::*;
 use crate::definition::AutomationEntry;
 use crate::instants::{parse_rfc3339, rfc3339_millis};
+use crate::outages::{out_of, service_settings, Reader, Unread};
 use crate::watchers::retry_ms;
 
 const TICK: Duration = Duration::from_secs(60);
@@ -47,6 +48,8 @@ pub(super) trait PolledService: Send {
         firing: &Firing,
         enabled: Vec<Enabled<'a>>,
     ) -> Listening<Self::Listener<'a>>;
+
+    fn automation<'a>(listener: &'a Self::Listener<'_>) -> &'a str;
 
     /// What `resource` is read with; `None` when there is none or the app cannot tell.
     fn credential(&self, resource: &str) -> Option<String>;
@@ -131,6 +134,7 @@ impl<S: PolledService> PolledTriggers<S> {
         self.service.prepare(&due, now);
         let mut runs = Vec::new();
         for (resource, listeners) in due {
+            let readers = readers(listeners.iter().map(S::automation));
             let polled = guarded(|| self.service.poll(&firing, &resource, listeners));
             let schedule = self.schedules.entry(resource.clone()).or_default();
             match polled {
@@ -140,6 +144,13 @@ impl<S: PolledService> PolledTriggers<S> {
                 }
                 Err(error) => {
                     schedule.failed(&error, now_ms);
+                    if let Some(service) = out_of(&error, schedule.failures) {
+                        executor.service_unread(Unread {
+                            service: service_settings(service, &resource),
+                            readers,
+                            run_id: String::new(),
+                        });
+                    }
                     let failed = format!("Polling {} {resource} failed: {error}", S::SERVICE);
                     log::warn!("{failed}");
                 }
@@ -159,6 +170,17 @@ impl<S: PolledService> PolledTriggers<S> {
         }
         schedule.is_due(now_ms, self.service.interval_ms(resource))
     }
+}
+
+/// The automations whose triggers read a resource, once each.
+fn readers<'a>(automations: impl Iterator<Item = &'a str>) -> Vec<Reader> {
+    let automations: BTreeSet<&str> = automations.collect();
+    let reader = |automation: &str| Reader {
+        automation: automation.to_string(),
+        item: None,
+        waiting: None,
+    };
+    automations.into_iter().map(reader).collect()
 }
 
 /// What firing automations on the events of `service` takes.

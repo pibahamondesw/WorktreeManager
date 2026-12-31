@@ -72,7 +72,7 @@ pub fn run() {
             commands::chat::resume::start_resume_timer(app.handle().clone());
             let tokens = shared_tokens(&app.config().identifier);
             app.manage(commands::keychain::LinearKeys(tokens.clone()));
-            app.manage(circleci::CircleciToken(
+            app.manage(circleci::CircleciToken::new(
                 tokens.token(CIRCLECI_TOKEN_ACCOUNT),
             ));
             app.manage(slack::SlackToken::new(tokens.token(SLACK_TOKEN_ACCOUNT)));
@@ -300,11 +300,18 @@ fn start_automations(app: &tauri::AppHandle) -> Result<(), String> {
     let spending = Arc::new(commands::automation_usage::AgentSpending(app.clone()));
     let leases = app.state::<cli_bridge::CliBridge>().leases();
     let linear_keys = app.state::<commands::keychain::LinearKeys>().reader();
+    let circleci = app.state::<circleci::CircleciToken>().inner().clone();
+    let slack = app.state::<slack::SlackToken>().inner().clone();
+    let token_checks = routine::TokenChecks {
+        circleci: Arc::new(move || circleci.check()),
+        slack: Arc::new(move || slack.check()),
+    };
     let executor: Arc<dyn scheduler::Executor> = Arc::new(
         routine::RoutineExecutor::of(app, operations, sessions)?
             .with_lease_pools(Arc::new(leases))
             .with_spending(spending)
-            .with_item_sources(selector::sources::ItemSources::new(linear_keys.clone())),
+            .with_item_sources(selector::sources::ItemSources::new(linear_keys.clone()))
+            .with_token_checks(token_checks),
     );
     app.manage(actions::AutomationEngine(executor.clone()));
     actions::polling::start(app, executor.clone(), linear_keys)?;

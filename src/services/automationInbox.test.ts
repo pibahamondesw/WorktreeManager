@@ -464,6 +464,34 @@ describe("agents out of service", () => {
     expect(entry.detail).toContain("Update the workspace's Linear API key");
   });
 
+  it.each([
+    ["circleci", "CircleCI"],
+    ["slack", "Slack"],
+  ])("say where to update the token %s refuses", (agent, agent_label) => {
+    const [entry] = inboxEntries([], [outage({ agent, agent_label, kind: "signed_out" })]);
+    expect(entry.title).toBe(`${agent_label} is signed out`);
+    expect(entry.detail).toContain(`token in Settings > Integrations > ${agent_label}`);
+  });
+
+  it("name the triggers and the waiting items that cannot read the service", () => {
+    const readers = [
+      { automation: "ci-watch", item: null },
+      { automation: "babysitter", item: "Lint api" },
+      { automation: "babysitter", item: "Lint web" },
+    ];
+    const [entry] = inboxEntries([], [outage({ automations: [], readers, run_id: "" })]);
+    expect(entry).toMatchObject({ automation: "ci-watch", runId: "" });
+    expect(entry.detail).toContain(
+      "held back until then: ci-watch, babysitter (Lint api, Lint web) ·"
+    );
+  });
+
+  it("name an automation once when its steps wait and its triggers cannot read", () => {
+    const readers = [{ automation: "nightly", item: null }];
+    const [entry] = inboxEntries([], [outage({ readers })]);
+    expect(entry.detail).toContain("held back until then: babysitter, nightly ·");
+  });
+
   it("name the workspace whose Linear is out", () => {
     const linear = { agent: "linear", agent_label: "Linear", provider: "w1" } as const;
     const workspaces = [
@@ -527,6 +555,15 @@ describe("freshEntries", () => {
     ];
     expect(keys(freshEntries(next, ["babysitter"], known))).toEqual(["new"]);
     expect(freshEntries(next, ["babysitter"], known)).toEqual([]);
+  });
+
+  it("notifies an outage once though another automation comes first in it", () => {
+    const known = new Map<string, Set<string>>();
+    freshEntries([], ["babysitter", "nightly"], known);
+    const loaded = ["babysitter", "nightly"];
+    expect(keys(freshEntries([item("outage")], loaded, known))).toEqual(["outage"]);
+    const moved = item("outage", { automation: "nightly" });
+    expect(freshEntries([moved], loaded, known)).toEqual([]);
   });
 
   it("notifies the first entry of an automation that had none when first loaded", () => {

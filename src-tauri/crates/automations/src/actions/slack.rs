@@ -698,6 +698,10 @@ impl PolledService for SlackTriggers {
         listening
     }
 
+    fn automation<'a>(listener: &'a Listener<'_>) -> &'a str {
+        &listener.definition.name
+    }
+
     fn credential(&self, _resource: &str) -> Option<String> {
         self.token.clone()
     }

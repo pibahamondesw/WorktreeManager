@@ -1425,7 +1425,7 @@ fn the_reader_reports_unexpected_answers() {
         reader
             .activity("acme", 0, ActivityFields::default(), None)
             .unwrap_err(),
-        "acme is not owner/name"
+        "acme is not owner/name".into()
     );
     github.answer(
         "acme/api",
@@ -1435,17 +1435,19 @@ fn the_reader_reports_unexpected_answers() {
         reader
             .activity("acme/api", 0, ActivityFields::default(), None)
             .unwrap_err(),
-        "GitHub has no repository acme/api"
+        "GitHub has no repository acme/api".into()
     );
     github.answer("acme/api", Ok(json!({ "errors": [{ "message": "Bad" }] })));
     assert!(reader
         .activity("acme/api", 0, ActivityFields::default(), None)
         .unwrap_err()
+        .to_string()
         .starts_with("Unexpected GitHub answer"));
     github.answer_runs("acme/api", json!({ "message": "Not Found" }));
     assert!(reader
         .failed_runs("acme/api", 0, None)
         .unwrap_err()
+        .to_string()
         .starts_with("Unexpected GitHub answer"));
     github.answer_runs(
         "acme/api",

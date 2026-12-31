@@ -10,6 +10,7 @@ use super::super::slack::{token::slack_app_token_remove, SlackAppToken, SlackTok
 use super::*;
 use crate::agent_catalog::{fixtures::missing_agents, AgentCatalog};
 use crate::store::{GithubCursor, SlackCursor};
+use wtm_base::service::ServiceFailure;
 
 const EVENTS: &str = "    - { source: linear, type: issue.created }
     - { source: github, type: pr.opened }
@@ -62,11 +63,15 @@ impl Drop for Scratch {
 }
 
 #[derive(Default)]
-struct FakeExecutor(Mutex<Vec<Option<Value>>>);
+struct FakeExecutor(Mutex<Vec<Option<Value>>>, Mutex<Vec<Unread>>);
 
 impl Executor for FakeExecutor {
     fn execute(&self, _request: RunRequest, payload: Option<Value>) {
         self.0.lock().unwrap().push(payload);
+    }
+
+    fn service_unread(&self, unread: Unread) {
+        self.1.lock().unwrap().push(unread);
     }
 }
 
@@ -75,6 +80,8 @@ impl Executor for FakeExecutor {
 struct FakeService {
     panics_listening: bool,
     fixed: bool,
+    /// What reading `broken` answers instead of panicking.
+    error: Option<ServiceError>,
     polled: Vec<String>,
 }
 
@@ -93,6 +100,10 @@ impl PolledService for FakeService {
             .into()
     }
 
+    fn automation<'a>((definition, _): &'a Enabled<'_>) -> &'a str {
+        &definition.name
+    }
+
     fn credential(&self, _resource: &str) -> Option<String> {
         None
     }
@@ -104,6 +115,9 @@ impl PolledService for FakeService {
         listeners: Vec<Enabled>,
     ) -> Result<Vec<EventRun>, ServiceError> {
         self.polled.push(resource.into());
+        if let Some(error) = self.error.clone().filter(|_| resource == "broken") {
+            return Err(error);
+        }
         assert!(self.fixed || resource != "broken", "a bug");
         let key = format!("{resource}:{}", firing.now);
         let payload = json!({ "type": "issue.created" });
@@ -143,6 +157,71 @@ fn a_resource_that_panics_backs_off_without_stopping_the_others() {
         executor.0.lock().unwrap()[0],
         Some(json!({ "source": "linear", "type": "issue.created" }))
     );
+}
+
+/// What the executor is told while `broken` fails with `error` on 3 polls in a row.
+fn told_after_each_failure(error: ServiceError) -> Vec<Vec<Unread>> {
+    let scratch = Scratch::new();
+    scratch.save(&AutomationState {
+        enabled: true,
+        ..AutomationState::default()
+    });
+    let app = scratch.app();
+    let entries = definition::load_current(app.handle()).unwrap();
+    let executor = FakeExecutor::default();
+    let mut triggers = PolledTriggers::new(FakeService {
+        error: Some(error),
+        ..FakeService::default()
+    });
+    let start = now();
+    (0..3)
+        .map(|poll| {
+            let at = start + jiff::SignedDuration::from_hours(poll);
+            triggers.poll(&scratch.store(), &executor, &valid(&entries), at);
+            std::mem::take(&mut *executor.1.lock().unwrap())
+        })
+        .collect()
+}
+
+fn unread_by_listener(service: Service) -> Vec<Unread> {
+    vec![Unread {
+        service: service_settings(service, "broken"),
+        readers: vec![Reader {
+            automation: "listener".into(),
+            item: None,
+            waiting: None,
+        }],
+        run_id: String::new(),
+    }]
+}
+
+#[test]
+fn a_refused_credential_is_told_at_once_with_the_automations_listening() {
+    let refused = ServiceError::new(
+        Service::Linear,
+        ServiceFailure::Unauthenticated,
+        "Linear refused the key".into(),
+    );
+    let told = told_after_each_failure(refused);
+    assert_eq!(told[0], unread_by_listener(Service::Linear));
+}
+
+#[test]
+fn a_failure_that_may_pass_is_told_after_three_in_a_row() {
+    let unreachable = ServiceError::unreachable(Service::Slack, "Slack answered 503".into());
+    let told = told_after_each_failure(unreachable);
+    assert_eq!(told, [vec![], vec![], unread_by_listener(Service::Slack)]);
+}
+
+#[test]
+fn a_failure_that_does_not_say_its_service_is_out_is_not_told() {
+    let missing = ServiceError::new(
+        Service::Github,
+        ServiceFailure::NoAccess,
+        "No such repository".into(),
+    );
+    let told = told_after_each_failure(missing);
+    assert_eq!(told, [vec![], vec![], vec![]]);
 }
 
 #[test]
@@ -214,7 +293,7 @@ fn every_service_is_polled_once_started_and_slack_tells_its_events_are_off() {
     let app = scratch.app();
     let app_token = SlackAppToken::new(Arc::new(NoSecret), Arc::default());
     let socket = app_token.state();
-    app.manage(CircleciToken(Arc::new(NoSecret)));
+    app.manage(CircleciToken::new(Arc::new(NoSecret)));
     app.manage(SlackToken::new(Arc::new(NoSecret)));
     app.manage(app_token);
     tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())

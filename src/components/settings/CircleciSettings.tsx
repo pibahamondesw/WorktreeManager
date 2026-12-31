@@ -36,7 +36,7 @@ export function CircleciSettings() {
     <form onSubmit={handleSubmit} className="px-6 pt-3 pb-6 space-y-3">
       <p className="text-xs text-text-muted">
         Automations with CircleCI event triggers poll CircleCI with your personal API token. It is
-        stored in Keychain and never shown again.
+        checked with CircleCI, stored in Keychain and never shown again.
       </p>
       <Input
         type="password"

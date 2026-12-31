@@ -116,7 +116,7 @@ impl CommandWatcher {
         }
         if let Some((errors, error)) = self.polls.failures(&key) {
             if errors >= MAX_ERRORS {
-                return Ok(errored(evidence, errors, &error));
+                return Ok(errored(evidence, errors, &error.to_string()));
             }
         }
         Ok(judge_pending(&head, &polled, evidence, watch))

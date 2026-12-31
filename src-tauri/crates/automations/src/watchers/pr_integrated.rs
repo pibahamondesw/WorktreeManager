@@ -12,6 +12,7 @@ use super::{
     Mergeability, PrJob, Spawn, Target, WatchForge, WatchParams, NO_CHECKOUT, PR_INTEGRATED,
 };
 use crate::wait::{Watch, WatchVerdict, Watcher};
+use wtm_base::service::ServiceError;
 
 /// What `pr_integrated` reads of a PR; `pr_checks` reads it too.
 pub(super) const FIELDS: &str = "url number state mergedAt headRefOid baseRefName mergeable";
@@ -85,6 +86,13 @@ impl Watcher for PrIntegrated {
         WatchParams::of(params)
             .and_then(|params| self.watch(&params, watch))
             .unwrap_or_else(|verdict| verdict)
+    }
+
+    fn unread(&self, params: &Map<String, Value>, watch: &Watch) -> Option<(u32, ServiceError)> {
+        let params = WatchParams::of(params).ok()?;
+        self.polls
+            .polls
+            .failures(&Target::of(watch, &params).ok()?.key())
     }
 
     fn flush(&self) {

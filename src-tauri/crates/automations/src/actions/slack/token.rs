@@ -10,6 +10,7 @@ use super::super::blocking;
 use super::super::circleci::SecretItem;
 use super::api::{RestSlack, SlackAccount, SlackReader, API};
 use super::socket::{socket_url, SocketState};
+use wtm_base::service::ServiceError;
 
 const USER_TOKEN_PREFIX: &str = "xoxp-";
 const APP_TOKEN_PREFIX: &str = "xapp-";
@@ -41,10 +42,15 @@ impl SlackToken {
         Ok(present(self.item.read()?))
     }
 
+    /// Whether Slack accepts the saved token now.
+    pub fn check(&self) -> Result<(), ServiceError> {
+        self.account_of(self.read()?).map(drop)
+    }
+
     /// Whose the saved token is, as Slack tells; `None` without one.
     fn account(&self) -> Result<Option<SlackAccount>, String> {
         match present(self.item.retry()?) {
-            Some(token) => self.check(token).map(Some),
+            Some(token) => Ok(Some(self.account_of(Some(token))?)),
             None => Ok(None),
         }
     }
@@ -55,7 +61,7 @@ impl SlackToken {
         if !token.starts_with(USER_TOKEN_PREFIX) {
             return Err("Paste the User OAuth Token, which starts with xoxp-".into());
         }
-        let account = self.check(token.to_string())?;
+        let account = self.account_of(Some(token.to_string()))?;
         self.item.write(Some(token))?;
         Ok(account)
     }
@@ -64,9 +70,9 @@ impl SlackToken {
         self.item.write(None)
     }
 
-    fn check(&self, token: String) -> Result<SlackAccount, String> {
-        let api = RestSlack::at(Arc::new(move || Ok(Some(token.clone()))), &self.root);
-        Ok(SlackReader::new(Arc::new(api)).account()?)
+    fn account_of(&self, token: Option<String>) -> Result<SlackAccount, ServiceError> {
+        let api = RestSlack::at(Arc::new(move || Ok(token.clone())), &self.root);
+        SlackReader::new(Arc::new(api)).account()
     }
 }
 

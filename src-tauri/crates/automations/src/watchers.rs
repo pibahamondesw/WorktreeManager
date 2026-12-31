@@ -338,19 +338,21 @@ enum FetchError {
     /// The answer is that there is nothing to read, such as a branch without a PR.
     Absent(String),
     /// Nothing usable was answered, so what is awaited may have happened already.
-    Unanswered(String),
+    Unanswered(ServiceError),
 }
 
 impl fmt::Display for FetchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (Self::Absent(message) | Self::Unanswered(message)) = self;
-        f.write_str(message)
+        match self {
+            Self::Absent(message) => f.write_str(message),
+            Self::Unanswered(error) => error.fmt(f),
+        }
     }
 }
 
 impl From<String> for FetchError {
     fn from(message: String) -> Self {
-        Self::Unanswered(message)
+        Self::Unanswered(message.into())
     }
 }
 
@@ -358,7 +360,16 @@ impl From<ServiceError> for FetchError {
     fn from(error: ServiceError) -> Self {
         match error.failure {
             ServiceFailure::NoAccess => Self::Absent(error.into()),
-            _ => Self::Unanswered(error.into()),
+            _ => Self::Unanswered(error),
+        }
+    }
+}
+
+impl From<FetchError> for ServiceError {
+    fn from(error: FetchError) -> Self {
+        match error {
+            FetchError::Absent(message) => message.into(),
+            FetchError::Unanswered(error) => error,
         }
     }
 }
@@ -500,7 +511,7 @@ struct Poll<T> {
     due_at_ms: u64,
     streak: Streak,
     /// Why the latest fetch failed, while it is among `streak.failures`.
-    error: Option<String>,
+    error: Option<ServiceError>,
     fetching: bool,
     asked_at_ms: u64,
 }
@@ -608,7 +619,7 @@ impl<T: Send + Sync + 'static> Polls<T> {
     }
 
     /// The failures in a row under `key` and the latest one's error, if its last fetch failed.
-    fn failures(&self, key: &str) -> Option<(u32, String)> {
+    fn failures(&self, key: &str) -> Option<(u32, ServiceError)> {
         let entries = self.entries.lock().unwrap();
         let poll = entries.get(key)?;
         Some((poll.streak.failures, poll.error.clone()?))
@@ -632,7 +643,7 @@ impl<T: Send + Sync + 'static> Polls<T> {
             }
             Err(error) => {
                 poll.streak.failures += 1;
-                poll.error = Some(error.to_string());
+                poll.error = Some(error.clone().into());
                 log::warn!("Watching {key} failed: {error}");
             }
         }

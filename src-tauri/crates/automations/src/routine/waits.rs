@@ -5,13 +5,14 @@ use std::time::SystemTime;
 
 use super::super::command::CommandContext;
 use super::super::definition::{AutomationDefinition, Step, StepKind, WaitStep};
+use super::super::outages::{out_of, service_settings, Reader, Unread};
 use super::super::outputs::StepOutputs;
 use super::super::pipeline::{Execution, StepReport, StepRequest};
 use super::super::publish::published_values;
 use super::super::scheduler::{fail_item, is_active, RunRequest, DEFINITION_CHANGED_CAUSE};
 use super::super::store::events::{
     awaits_slot, ArmedWait, FailureReason, ItemState, ItemStatus, LoggedEvent, ProcessEnd,
-    RunEvent, RunState, StepOutcome,
+    RunEvent, RunState, StepOutcome, ROUTINE_ITEM,
 };
 use super::super::wait::{self, parked_on, Ended, WaitLog, Watch, WatchScripts};
 use super::calls::call_ended;
@@ -97,7 +98,19 @@ impl RoutineExecutor {
             wait_per_head_secs: definition.budgets.wait_per_head_secs,
             scripts,
         };
-        Ok(wait::resolve(step, &log, now, &self.watchers, &watch).is_some())
+        let ready = wait::resolve(step, &log, now, &self.watchers, &watch).is_some();
+        if !ready {
+            let unread = self.watchers.unread(step, &watch);
+            if let Some(service) = unread.and_then(|(failures, error)| out_of(&error, failures)) {
+                let service = service_settings(service, &definition.target.workspace_id);
+                self.confirm_unread(Unread {
+                    service,
+                    readers: vec![waiting_reader(key, &run)],
+                    run_id: run_id.clone(),
+                });
+            }
+        }
+        Ok(ready)
     }
 
     /// What the parked item's steps would see, from the log, without writing its data file.
@@ -439,6 +452,18 @@ fn keeps_its_wait(
         let kept = |step: &Step| step.id == step_id && same_kind(step);
         definition.steps.iter().any(kept)
     })
+}
+
+/// The waiting `item` as the owner knows it: a routine has only one, which needs no name.
+fn waiting_reader((automation, run_id, item): &DrivenItem, run: &RunState) -> Reader {
+    let state = run.items.iter().find(|state| state.id == *item);
+    let title = state.and_then(|state| state.title.clone());
+    let named = item != ROUTINE_ITEM || title.is_some();
+    Reader {
+        automation: automation.clone(),
+        item: named.then(|| title.unwrap_or_else(|| item.clone())),
+        waiting: Some((run_id.clone(), item.clone())),
+    }
 }
 
 fn scripts<'a>(
