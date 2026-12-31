@@ -36,6 +36,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useCliBridge } from "./hooks/useCliBridge";
 import { AppBridge } from "./services/cliBridge";
 import { editorPresentation } from "./services/codeEditor";
+import { browserPresentation, browseTaskPage } from "./services/taskBrowser";
 import { useAgentSessions } from "./hooks/useAgentSessions";
 import { useAgentActivity } from "./hooks/useAgentActivity";
 import { useAttentionRotation } from "./hooks/useAttentionRotation";
@@ -179,6 +180,7 @@ function App() {
 
   useEffect(() => {
     editorPresentation.reset();
+    browserPresentation.reset();
     void loadAgentCatalog()
       .then(prefetchAgentUpdates)
       .catch(() => undefined);
@@ -221,7 +223,7 @@ function App() {
     onNavigate: (entry) => {
       if (entry.kind === "task") {
         const task = state.tasks.find((t) => t.id === entry.taskId);
-        if (task) restoreTask(task);
+        if (task) void restoreTask(task);
       } else {
         closeTask({ animate: entry.workspaceId === state.selectedWorkspaceId });
         if (entry.workspaceId !== state.selectedWorkspaceId) selectWorkspace(entry.workspaceId);
@@ -280,8 +282,9 @@ function App() {
   const agentSessions = useAgentSessions(openedTask !== null);
   const visitRecentTask = useCallback(
     (task: Task) => {
-      restoreTask(task);
+      const embedded = restoreTask(task);
       recordTaskVisit(task);
+      return embedded;
     },
     [restoreTask, recordTaskVisit]
   );
@@ -448,7 +451,7 @@ function App() {
       leaveModals(() => {
         dismissDialogs();
         const activity = agentActivity.activities[task.id];
-        if (!activity) return visitRecentTask(task);
+        if (!activity) return void visitRecentTask(task);
         openNotificationTarget(task, {
           taskId: task.id,
           surface: activity.surface,
@@ -563,7 +566,12 @@ function App() {
         openTask: (task) =>
           leaveModals(() => {
             dismissDialogs();
-            visitRecentTask(task);
+            void visitRecentTask(task);
+          }),
+        browse: (task, url) =>
+          leaveModals(() => {
+            dismissDialogs();
+            void visitRecentTask(task).then((embedded) => browseTaskPage(task.id, url, embedded));
           }),
         selectWorkspace: (workspaceId) =>
           leaveModals(() => {
@@ -944,7 +952,7 @@ function App() {
         openedTaskId={openedTask?.taskId ?? null}
         onSelect={(task) => {
           forgetModalFocusReturn();
-          visitRecentTask(task);
+          void visitRecentTask(task);
         }}
       />
       <SurfaceSwitchDialog

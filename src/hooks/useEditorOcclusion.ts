@@ -1,8 +1,8 @@
 import { useLayoutEffect } from "react";
-import { editorPresentation } from "../services/codeEditor";
+import { suppressNativeViews } from "../services/nativeViews";
 
 export function useEditorOcclusion(open: boolean) {
   useLayoutEffect(() => {
-    if (open) return editorPresentation.suppress();
+    if (open) return suppressNativeViews();
   }, [open]);
 }

@@ -135,7 +135,7 @@ describe("task list actions", () => {
 
 describe("navigation", () => {
   it("shows tasks and workspaces through the app", async () => {
-    const navigation = { openTask: vi.fn(), selectWorkspace: vi.fn() };
+    const navigation = { openTask: vi.fn(), browse: vi.fn(), selectWorkspace: vi.fn() };
     expect(await call("task.open", { id: "t1" }, { navigation })).toMatchObject({
       data: { id: "t1" },
     });
@@ -147,6 +147,19 @@ describe("navigation", () => {
       failure("not_found")
     );
     expect(await call("task.open", { id: "t1" })).toMatchObject(failure("app_not_ready"));
+  });
+
+  it("shows a web page in a task's browser", async () => {
+    const navigation = { openTask: vi.fn(), browse: vi.fn(), selectWorkspace: vi.fn() };
+    const url = "http://localhost:3000/";
+    expect(await call("task.browse", { id: "t1", url }, { navigation })).toMatchObject({
+      data: { id: "t1" },
+    });
+    expect(navigation.browse).toHaveBeenCalledWith(state.tasks[0], url);
+    expect(
+      await call("task.browse", { id: "t1", url: "file:///etc/passwd" }, { navigation })
+    ).toMatchObject(failure("invalid_params"));
+    expect(navigation.browse).toHaveBeenCalledOnce();
   });
 
   it("moves a workspace to another one's place", async () => {

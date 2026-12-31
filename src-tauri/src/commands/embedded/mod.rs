@@ -2,7 +2,9 @@
 //! main window, one per task. Each surface is an [`Adapter`] behind a [`Surfaces`] registry that
 //! owns the session lifecycle; switching tasks only hides views, closing a task ends its session.
 
+pub mod browser;
 mod idle;
+mod page_history;
 mod process;
 mod registry;
 #[cfg(test)]
@@ -22,6 +24,8 @@ pub(crate) use registry::{Adapter, Lease, SessionInfo, Slot, Surfaces, View, LAB
 #[cfg(all(debug_assertions, target_os = "macos"))]
 pub(crate) use view::close_on_error;
 pub(crate) use view::{attach_hidden, HiddenView};
+#[cfg(all(debug_assertions, target_os = "macos"))]
+pub use {browser::native_test_loads, page_history::native_test_history};
 
 use super::code_server::CodeServer;
 

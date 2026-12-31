@@ -6,6 +6,8 @@ import { openFileInEditor } from "../../services/openEditor";
 import { fileReference, isWindowsPathLink, markdownPath } from "./markdownDocument";
 import { MarkdownFileLink } from "./MarkdownFileLink";
 import { TaskEditorContext, useMarkdownPreview } from "./markdownPreviewContext";
+import { LinkBrowserContext } from "../browser/linkBrowserContext";
+import { isWebUrl } from "../../services/taskBrowser";
 
 const FILE_EDITOR_LABELS = {
   cursor: "Open in Cursor",
@@ -23,6 +25,7 @@ function FileOrWebLink({ href, children, title }: ComponentProps<"a">) {
   const [linkError, setLinkError] = useState<string | null>(null);
   const preview = useMarkdownPreview();
   const editor = useContext(TaskEditorContext);
+  const browse = useContext(LinkBrowserContext);
   const file = preview ? fileReference(href) : null;
   if (preview && file) {
     const documentPath = markdownPath(href);
@@ -61,6 +64,7 @@ function FileOrWebLink({ href, children, title }: ComponentProps<"a">) {
     event.preventDefault();
     if (!href) return;
     setLinkError(null);
+    if (browse && isWebUrl(href)) return browse(href);
     openUrl(href).catch(() => setLinkError("Could not open the link"));
   };
 

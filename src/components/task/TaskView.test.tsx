@@ -122,6 +122,26 @@ function renderView(onBack = vi.fn(), onSwitchSurface = vi.fn()) {
 }
 
 describe("TaskView", () => {
+  it("opens terminal links and unhandled ones beside the task, and closes them with it", async () => {
+    mocks.invoke.mockResolvedValue({ created: false, status: { kind: "running" }, replay: "" });
+    const onBack = renderView();
+    const options = vi.mocked(Terminal).mock.calls.at(-1)![0]!;
+    const range = { start: { x: 1, y: 1 }, end: { x: 2, y: 1 } };
+    act(() =>
+      options.linkHandler!.activate(new MouseEvent("click"), "http://localhost:3000/", range)
+    );
+    expect(screen.getByLabelText("Address")).toHaveValue("http://localhost:3000/");
+
+    const container = screen.getByTestId("terminal-container");
+    container.insertAdjacentHTML("beforeend", '<a href="https://example.com/">diagram link</a>');
+    expect(fireEvent.click(screen.getByText("diagram link"))).toBe(false);
+    expect(screen.getByLabelText("Address")).toHaveValue("https://example.com/");
+
+    fireEvent.click(screen.getByRole("button", { name: "Close editor" }));
+    await waitFor(() => expect(onBack).toHaveBeenCalled());
+    expect(screen.queryByLabelText("Browser")).toBeNull();
+  });
+
   it("quotes the selected output of a setup script in the chat composer", async () => {
     mocks.invoke.mockImplementation(async (command) => {
       if (command === "chat_open") return IDLE_CHAT;

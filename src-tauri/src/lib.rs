@@ -42,7 +42,11 @@ pub fn run() {
     commands::chat::set_app_version(env!("CARGO_PKG_VERSION"));
     builder()
         .plugin(tauri_plugin_store::Builder::default().build())
-        .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_process::init())
@@ -51,6 +55,7 @@ pub fn run() {
         .manage(AgentCatalog::new(|| Agents::default().catalog()))
         .manage(commands::code_server::EditorRegistry::default())
         .manage(commands::code_server::EditorTheme::default())
+        .manage(commands::embedded::browser::Browser::default())
         .manage(lifecycle::Background::default())
         .manage(commands::git_watch::GitWatchRegistry::default())
         .setup(|app| {
@@ -260,6 +265,11 @@ pub fn run() {
                 commands::code_server::vscode_install_status,
                 commands::code_server::vscode_open,
                 commands::embedded::vscode_present,
+                commands::embedded::browser::browser_open,
+                commands::embedded::browser::browser_present,
+                commands::embedded::browser::browser_act,
+                commands::embedded::browser::browser_url,
+                commands::embedded::browser::browser_close,
                 commands::code_server::vscode_close,
                 commands::code_server::vscode_list,
                 commands::code_server::theme::vscode_set_theme,

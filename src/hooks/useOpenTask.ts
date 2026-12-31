@@ -220,19 +220,22 @@ export function useOpenTask({
     [openedTask, supersede]
   );
 
-  /** History navigation never asks or closes anything: it lands on the live surface if any. */
+  /**
+   * History navigation never asks or closes anything: it lands on the live surface if any.
+   * Resolves to whether the task shows inside the app.
+   */
   const restoreTask = useCallback(
-    (task: Task) => {
+    async (task: Task) => {
       const request = supersede();
       const requested = taskSurfaceFor(editorApp, agentViews, task.agent);
-      void liveSurfaces(task.id).then((live) => {
-        if (request !== latestRequest.current) return;
-        const surface = landingSurface(live, requested);
-        transitionTaskView(task.id, () => {
-          showTask(task);
-          setOpenedTask(isEmbedded(surface) ? { taskId: task.id, surface } : null);
-        });
+      const surface = landingSurface(await liveSurfaces(task.id), requested);
+      const embedded = isEmbedded(surface);
+      if (request !== latestRequest.current) return embedded;
+      transitionTaskView(task.id, () => {
+        showTask(task);
+        setOpenedTask(embedded ? { taskId: task.id, surface } : null);
       });
+      return embedded;
     },
     [editorApp, agentViews, showTask, supersede, liveSurfaces]
   );

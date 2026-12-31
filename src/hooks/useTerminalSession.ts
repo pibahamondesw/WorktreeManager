@@ -16,6 +16,7 @@ import { xtermThemeFromCss } from "../components/terminal/xtermTheme";
 import { loadWebglRenderer } from "../components/terminal/webglRenderer";
 import { THEME_CHANGE_EVENT } from "../themes";
 import { TYPOGRAPHY_CHANGE_EVENT, terminalFont } from "../appearance";
+import { openInTaskBrowser } from "../services/taskBrowser";
 import { observeResize } from "../observeResize";
 
 export type SessionStatus = { kind: "connecting" } | TerminalStatus;
@@ -101,6 +102,7 @@ function useXterm(
       cursorBlink: true,
       scrollback: 5000,
       allowProposedApi: true,
+      linkHandler: { activate: (_event, url) => openInTaskBrowser(taskId, url) },
     });
     const fit = new FitAddon();
     term.loadAddon(fit);

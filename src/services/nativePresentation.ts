@@ -55,6 +55,17 @@ export class PresentationController<Surface extends string> {
     };
   }
 
+  covers(area: DOMRect) {
+    const bounds = this.active?.bounds;
+    return (
+      !!bounds &&
+      area.left < bounds.x + bounds.width &&
+      area.right > bounds.x &&
+      area.top < bounds.y + bounds.height &&
+      area.bottom > bounds.y
+    );
+  }
+
   suppress() {
     const token = Symbol("modal");
     this.blockers.add(token);

@@ -40,7 +40,7 @@ describe("frontend cli bridge", () => {
       () => "cursor"
     );
     const attention = { list: vi.fn(), open: vi.fn() };
-    const app = { navigation: { openTask: vi.fn(), selectWorkspace: vi.fn() } };
+    const app = { navigation: { openTask: vi.fn(), browse: vi.fn(), selectWorkspace: vi.fn() } };
     const view = renderHook(
       ({ ready }) => useCliBridge(operations, ready, undefined, attention, app),
       { initialProps: { ready: false } }
