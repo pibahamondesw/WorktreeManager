@@ -21,7 +21,7 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: mocks.openUrl }));
 
 import { TaskBrowserPanel } from "./TaskBrowserPanel";
 import { clickedWebLink } from "./clickedWebLink";
-import { Popover } from "../ui/Popover";
+import { PopoverSurface } from "../ui/PopoverSurface";
 import { MarkdownLink } from "../chat/MarkdownLink";
 import { LinkBrowserContext } from "./linkBrowserContext";
 import { closeTaskBrowser, openInTaskBrowser } from "../../services/taskBrowser";
@@ -175,10 +175,10 @@ it("hides the page under a menu only while the menu covers it", () => {
     return this.matches(".over") ? new DOMRect(450, 50, 100, 80) : new DOMRect(10, 50, 100, 80);
   });
   renderPage();
-  const beside = render(<Popover className="beside" />);
+  const beside = render(<PopoverSurface className="beside" />);
   expect(lastPresentation()).toMatchObject({ suppressed: false });
   beside.unmount();
-  const over = render(<Popover className="over" />);
+  const over = render(<PopoverSurface className="over" />);
   expect(lastPresentation()).toMatchObject({ suppressed: true });
   over.unmount();
   expect(lastPresentation()).toMatchObject({ suppressed: false });

@@ -9,7 +9,8 @@ import {
   useState,
 } from "react";
 import { FileTypeIcon } from "../ui/Icons";
-import { ContextMenu, MenuPosition } from "../ui/ContextMenu";
+import { Menu, MenuItem } from "../ui/Menu";
+import { Point } from "../ui/popoverPlacement";
 import { FileReference, fileLinkCopies, fileLinkLabel } from "./markdownDocument";
 
 interface FileAction {
@@ -39,14 +40,14 @@ export function MarkdownFileLink({
   onOpen: () => void;
   editorAction?: FileAction;
 }) {
-  const [menuAt, setMenuAt] = useState<MenuPosition | null>(null);
+  const [menuAt, setMenuAt] = useState<Point | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const linkRef = useRef<HTMLAnchorElement>(null);
   const menuId = useId();
-  const dismissMenu = useCallback(() => setMenuAt(null), []);
-  const closeMenu = () => {
-    setMenuAt(null);
-    linkRef.current?.focus();
+  const closeMenu = useCallback(() => setMenuAt(null), []);
+  const showMenu = (at: Point) => {
+    linkRef.current!.focus();
+    setMenuAt(at);
   };
   const open = (event: MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault();
@@ -54,11 +55,11 @@ export function MarkdownFileLink({
   };
   const showMenuBelowLink = () => {
     const rect = linkRef.current!.getBoundingClientRect();
-    setMenuAt({ left: rect.left, top: rect.bottom + 4 });
+    showMenu({ left: rect.left, top: rect.bottom + 4 });
   };
   const showMenuAtPointer = (event: MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault();
-    setMenuAt({ left: event.clientX, top: event.clientY });
+    showMenu({ left: event.clientX, top: event.clientY });
   };
   const showMenuFromKeyboard = (event: KeyboardEvent<HTMLAnchorElement>) => {
     if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
@@ -78,7 +79,6 @@ export function MarkdownFileLink({
   if (editorAction) actions.push(editorAction);
 
   const pick = async ({ run }: FileAction) => {
-    closeMenu();
     setActionError(null);
     try {
       await run();
@@ -108,15 +108,13 @@ export function MarkdownFileLink({
         <span className="truncate">{fileLinkLabel(reference, folders, plainText(children))}</span>
       </a>
       {menuAt && (
-        <ContextMenu
-          id={menuId}
-          label="File path"
-          position={menuAt}
-          actions={actions}
-          onPick={(action) => void pick(action)}
-          onDismiss={dismissMenu}
-          onClose={closeMenu}
-        />
+        <Menu id={menuId} aria-label="File path" anchor={menuAt} onClose={closeMenu}>
+          {actions.map((action) => (
+            <MenuItem key={action.label} onPick={() => void pick(action)}>
+              {action.label}
+            </MenuItem>
+          ))}
+        </Menu>
       )}
       {actionError && (
         <span role="alert" className="text-danger">

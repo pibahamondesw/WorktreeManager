@@ -1,7 +1,8 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { CheckIcon, ChevronDownIcon } from "./Icons";
-import { Popover } from "./Popover";
+import { Menu, MenuItem } from "./Menu";
+import { usePopoverTrigger } from "../../hooks/usePopoverTrigger";
 import { IS_WINDOWS } from "../../platform";
 import { EditorApp, EDITOR_APPS } from "../../types";
 
@@ -11,9 +12,8 @@ interface EditorPickerProps {
 }
 
 export function EditorPicker({ value, onChange }: EditorPickerProps) {
-  const [open, setOpen] = useState(false);
+  const { isOpen, trigger, popover } = usePopoverTrigger("menu");
   const [installedMap, setInstalledMap] = useState<Record<string, boolean>>({});
-  const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     EDITOR_APPS.forEach(({ id }) => {
@@ -23,23 +23,12 @@ export function EditorPicker({ value, onChange }: EditorPickerProps) {
     });
   }, []);
 
-  useEffect(() => {
-    if (!open) return;
-    const handler = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [open]);
-
   const current = EDITOR_APPS.find((e) => e.id === value) ?? EDITOR_APPS[0];
 
   return (
-    <div className="relative" ref={ref}>
+    <>
       <button
-        onClick={() => setOpen(!open)}
+        {...trigger}
         className="flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs text-text-secondary hover:text-text-primary hover:bg-bg-hover border border-transparent hover:border-border transition-colors cursor-pointer"
         title="Select default editor"
       >
@@ -48,39 +37,30 @@ export function EditorPicker({ value, onChange }: EditorPickerProps) {
         <ChevronDownIcon className="opacity-50" />
       </button>
 
-      {open && (
-        <Popover className="absolute right-0 top-9 origin-top-right w-60 py-1">
+      {isOpen && (
+        <Menu {...popover} aria-label="Default editor" align="end" className="w-60">
           {EDITOR_APPS.map((app) => {
-            const installed = app.id === "vscode-web" && !IS_WINDOWS ? true : installedMap[app.id];
+            const installed = (app.id === "vscode-web" && !IS_WINDOWS) || installedMap[app.id];
             const isSelected = app.id === value;
             return (
-              <button
+              <MenuItem
                 key={app.id}
-                onClick={() => {
-                  if (installed === false) return;
-                  onChange(app.id);
-                  setOpen(false);
-                }}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs transition-colors cursor-pointer ${
-                  installed === false
-                    ? "opacity-40 cursor-not-allowed"
-                    : isSelected
-                      ? "text-text-primary bg-bg-tertiary"
-                      : "text-text-secondary hover:text-text-primary hover:bg-bg-hover"
-                }`}
+                checked={isSelected}
+                disabled={installed === false}
+                onPick={() => onChange(app.id)}
               >
                 <EditorIcon editor={app.id} size={16} />
-                <span className="flex-1 text-left">{app.label}</span>
+                <span className="flex-1">{app.label}</span>
                 {installed === false && (
                   <span className="text-[0.625rem] text-warning">not installed</span>
                 )}
                 {isSelected && <CheckIcon className="text-accent flex-shrink-0" />}
-              </button>
+              </MenuItem>
             );
           })}
-        </Popover>
+        </Menu>
       )}
-    </div>
+    </>
   );
 }
 

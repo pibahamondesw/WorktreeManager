@@ -12,7 +12,8 @@ import {
   RecentIcon,
 } from "../ui/Icons";
 import { tooltip } from "../ui/tooltip";
-import { ContextMenu, MenuPosition } from "../ui/ContextMenu";
+import { Menu, MenuItem } from "../ui/Menu";
+import { Point } from "../ui/popoverPlacement";
 import { EditorApp } from "../../types";
 import { NavigationDirection, NavigationEntry } from "../../navigation/history";
 
@@ -24,7 +25,7 @@ export interface HistoryLocation {
 
 interface HistoryMenu {
   label: string;
-  position: MenuPosition;
+  position: Point;
   locations: HistoryLocation[];
 }
 
@@ -171,17 +172,17 @@ export function WorktreeListHeader({
         </div>
       </div>
       {historyMenu && (
-        <ContextMenu
-          label={historyMenu.label}
-          position={historyMenu.position}
-          actions={historyMenu.locations}
-          onPick={(location) => {
-            setHistoryMenu(null);
-            onGoToLocation(location.index, location.entry);
-          }}
-          onDismiss={closeHistoryMenu}
+        <Menu
+          aria-label={historyMenu.label}
+          anchor={historyMenu.position}
           onClose={closeHistoryMenu}
-        />
+        >
+          {historyMenu.locations.map(({ label, index, entry }) => (
+            <MenuItem key={index} onPick={() => onGoToLocation(index, entry)}>
+              {label}
+            </MenuItem>
+          ))}
+        </Menu>
       )}
     </>
   );

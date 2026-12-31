@@ -6,3 +6,6 @@ export function suppressNativeViews() {
   const releases = [editorPresentation.suppress(), browserPresentation.suppress()];
   return () => releases.forEach((release) => release());
 }
+
+export const nativeViewsCover = (area: DOMRect) =>
+  editorPresentation.covers(area) || browserPresentation.covers(area);

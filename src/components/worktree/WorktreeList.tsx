@@ -24,6 +24,7 @@ import {
   useRef,
 } from "react";
 import { useChangeCount } from "../../hooks/useChangeCount";
+import { focusIsInPanel } from "../../hooks/useLayer";
 import { useMouseReorder } from "../../hooks/useMouseReorder";
 import { LinearProvider } from "../../contexts/LinearContext";
 import { WorkspaceTasksContext } from "../../contexts/useWorkspaceTasks";
@@ -479,6 +480,7 @@ export function WorktreeList({
     if (selectedIndex < 0) return;
     let attempts = 0;
     const focusSelectedCard = () => {
+      if (focusIsInPanel()) return;
       const container = listRef.current;
       const card = container?.querySelector<HTMLElement>('[data-selected="true"]');
       if (!container || !card) {

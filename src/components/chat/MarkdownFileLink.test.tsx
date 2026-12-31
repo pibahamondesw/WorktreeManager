@@ -140,7 +140,6 @@ it("opens a chip in the selected editor at its line", () => {
   renderLink("src/app.ts#L12", undefined, "cursor");
   fireEvent.contextMenu(screen.getByRole("link"));
   const action = screen.getByRole("menuitem", { name: "Open in Cursor" });
-  expect(action).toHaveAttribute("title", "Open in Cursor");
 
   fireEvent.click(action);
 
@@ -229,11 +228,11 @@ it("closes on Tab and lets focus continue from the chip", () => {
 it("closes on Escape without letting the preview close too, and returns focus to the chip", () => {
   const menu = openMenu();
   const outer = vi.fn((event: KeyboardEvent) => event.defaultPrevented);
-  document.addEventListener("keydown", outer);
+  window.addEventListener("keydown", outer);
 
   fireEvent.keyDown(menu, { key: "Escape" });
 
-  document.removeEventListener("keydown", outer);
+  window.removeEventListener("keydown", outer);
   expect(screen.queryByRole("menu")).toBeNull();
   expect(screen.getByRole("link")).toHaveFocus();
   expect(outer).not.toHaveBeenCalled();

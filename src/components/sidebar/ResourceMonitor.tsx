@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
 import { useEditorOcclusion } from "../../hooks/useEditorOcclusion";
+import { usePopoverTrigger } from "../../hooks/usePopoverTrigger";
 import { useResourceSnapshot } from "../../hooks/useResourceSnapshot";
 import { busyTasks, formatMemory, ResourceSnapshot } from "../../services/resources";
 import { Task, Workspace } from "../../types";
@@ -13,72 +13,34 @@ interface ResourceMonitorProps {
 }
 
 export function ResourceMonitor({ tasks, workspaces, onOpenTask }: ResourceMonitorProps) {
-  const [open, setOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const closeRef = useRef<HTMLButtonElement>(null);
-  const { snapshot, error } = useResourceSnapshot(open, tasks);
-  useEditorOcclusion(open);
-
-  useEffect(() => {
-    if (!open) return;
-    closeRef.current?.focus();
-    const outside = (event: MouseEvent) => {
-      if (event.target instanceof Node && !containerRef.current?.contains(event.target)) {
-        setOpen(false);
-      }
-    };
-    const keyboard = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      setOpen(false);
-      triggerRef.current?.focus();
-    };
-    document.addEventListener("mousedown", outside);
-    document.addEventListener("keydown", keyboard);
-    return () => {
-      document.removeEventListener("mousedown", outside);
-      document.removeEventListener("keydown", keyboard);
-    };
-  }, [open]);
+  const { isOpen, trigger, popover } = usePopoverTrigger("dialog");
+  const { snapshot, error } = useResourceSnapshot(isOpen, tasks);
+  useEditorOcclusion(isOpen);
 
   const openTask = (task: Task) => {
-    setOpen(false);
+    popover.onClose();
     onOpenTask(task);
   };
 
   return (
-    <div ref={containerRef} className="relative" data-no-drag>
+    <>
       <button
-        ref={triggerRef}
-        type="button"
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+        {...trigger}
         className="w-full min-w-0 flex items-center gap-2 px-2 py-1.5 rounded-lg text-text-muted hover:text-text-primary hover:bg-bg-hover transition-colors cursor-pointer text-xs"
         title="Resources"
       >
         <ResourcesIcon size={14} />
         Resources
       </button>
-      {open && (
-        <Popover
-          size="panel"
-          role="dialog"
-          aria-label="Resources"
-          className="absolute left-0 bottom-full origin-bottom-left mb-2 w-80 max-w-[calc(100vw-2rem)] p-4"
-        >
+      {isOpen && (
+        <Popover {...popover} size="panel" side="above" aria-label="Resources" className="w-80 p-4">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-medium text-text-primary">Resources</h2>
             <button
-              ref={closeRef}
+              autoFocus
               type="button"
               aria-label="Close resources"
-              onClick={() => {
-                setOpen(false);
-                triggerRef.current?.focus();
-              }}
+              onClick={popover.onClose}
               className="text-text-muted hover:text-text-primary cursor-pointer"
             >
               <CloseIcon size={14} />
@@ -100,7 +62,7 @@ export function ResourceMonitor({ tasks, workspaces, onOpenTask }: ResourceMonit
           )}
         </Popover>
       )}
-    </div>
+    </>
   );
 }
 

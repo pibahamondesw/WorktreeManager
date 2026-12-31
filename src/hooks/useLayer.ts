@@ -1,4 +1,5 @@
 import { RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { controlsInside } from "../focus";
 import { useEditorOcclusion } from "./useEditorOcclusion";
 
 interface LayerOptions {
@@ -16,8 +17,6 @@ interface Layer {
 }
 
 const MODAL = '[aria-modal="true"]';
-const FOCUSABLE =
-  'button, input, select, textarea, summary, iframe, a[href], [contenteditable="true"], [tabindex="0"]';
 
 /** Marks where panels cover each other; those in different areas sit side by side. */
 export const LAYER_AREA = { "data-layer-area": "" };
@@ -49,12 +48,20 @@ function isCovered(layer: Layer) {
   return drawnLayers().filter(overlapping).at(-1) !== layer;
 }
 
-/** Panels can sit side by side, so the one holding the focus wins unless a modal covers them. */
-function layerFor(target: EventTarget | null) {
-  if (topModal()) return topLayer();
+function layerHolding(target: EventTarget | null) {
   const holdsTarget = ({ element }: Layer) => target instanceof Node && element.contains(target);
-  return drawnLayers().filter(holdsTarget).at(-1) ?? topLayer();
+  return drawnLayers().filter(holdsTarget).at(-1);
 }
+
+/** For what refreshes behind an open menu or panel. Modals keep the focus on their own. */
+export function focusIsInPanel() {
+  const layer = layerHolding(document.activeElement);
+  return !!layer && !modalAround(layer);
+}
+
+/** Panels can sit side by side, so the one holding the focus wins unless a modal covers them. */
+const layerFor = (target: EventTarget | null) =>
+  topModal() ? topLayer() : (layerHolding(target) ?? topLayer());
 
 function requestClose({ onClose, canClose }: LayerOptions) {
   if (canClose?.(onClose) !== false) onClose();
@@ -88,10 +95,7 @@ function interceptEscapeBehindModal(event: KeyboardEvent) {
 function cycleTabInModal(event: KeyboardEvent) {
   const modal = topModal();
   if (!modal || event.key !== "Tab" || event.defaultPrevented) return;
-  const controls = [...modal.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
-    (element) =>
-      !element.closest("[hidden]") && !element.matches(":disabled") && element.tabIndex >= 0
-  );
+  const controls = controlsInside(modal);
   const focused = document.activeElement;
   const leavesBackwards = event.shiftKey && (focused === controls[0] || focused === modal);
   const leavesForwards = !event.shiftKey && focused === controls.at(-1);
@@ -154,6 +158,12 @@ export function forgetModalFocusReturn() {
   for (const layer of openModals()) layer.returnFocus = null;
 }
 
+/** A menu closes as it opens a dialog, which then returns the focus to what opened the menu. */
+const openersInOrder = () => [
+  document.activeElement,
+  layerHolding(document.activeElement)?.returnFocus ?? null,
+];
+
 /**
  * Registers `ref` as a layer while it is mounted: Escape only reaches the top one, and the layer
  * takes the focus and gives it back. Returns how to close it asking first, as Escape does.
@@ -161,7 +171,7 @@ export function forgetModalFocusReturn() {
 export function useLayer(ref: RefObject<HTMLElement | null>, options: LayerOptions) {
   const { modal = false } = options;
   useEditorOcclusion(modal);
-  const [openedFrom] = useState(() => document.activeElement);
+  const [openers] = useState(openersInOrder);
   const opener = useRef<HTMLElement | null>(null);
   const latest = useRef(options);
   useLayoutEffect(() => {
@@ -170,15 +180,16 @@ export function useLayer(ref: RefObject<HTMLElement | null>, options: LayerOptio
 
   useEffect(() => {
     const element = ref.current!;
-    opener.current ??= connectedElement(openedFrom) ?? connectedElement(document.activeElement);
+    opener.current ??=
+      openers.map(connectedElement).find(Boolean) ?? connectedElement(document.activeElement);
     const layer: Layer = { element, latest, returnFocus: opener.current };
     addLayer(layer);
     if (!isCovered(layer) && !element.contains(document.activeElement)) element.focus();
     return () => {
       removeLayer(layer);
-      if (focusIsNowhere()) connectedElement(layer.returnFocus)?.focus();
+      if (focusIsNowhere()) connectedElement(layer.returnFocus)?.focus({ preventScroll: true });
     };
-  }, [ref, openedFrom]);
+  }, [ref, openers]);
 
   return useCallback(() => requestClose(latest.current), []);
 }

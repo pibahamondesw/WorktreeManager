@@ -18,7 +18,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: (command: string, args?: unknown) => invokeWithAgentCatalog(mocks.invoke, command, args),
 }));
 vi.mock("../../services/codeEditor", () => ({
-  editorPresentation: { suppress: mocks.suppress },
+  editorPresentation: { suppress: mocks.suppress, covers: () => false },
 }));
 
 function usageSnapshot(percent = 25): CachedUsage {
@@ -200,7 +200,7 @@ describe.each([
     expect(trigger).toHaveFocus();
     expect(mocks.restore).toHaveBeenCalledTimes(1);
     await act(async () => fireEvent.click(trigger));
-    fireEvent.mouseDown(document.body);
+    fireEvent.pointerDown(document.body);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
