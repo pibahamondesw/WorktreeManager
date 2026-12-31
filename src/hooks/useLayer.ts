@@ -33,7 +33,9 @@ function byDrawingOrder(a: Layer, b: Layer) {
   return follows ? -1 : 1;
 }
 
-const drawnLayers = () => [...layers].sort(byDrawingOrder);
+const isDrawn = ({ element }: Layer) => !element.closest("[hidden]");
+
+const drawnLayers = () => [...layers].filter(isDrawn).sort(byDrawingOrder);
 const topLayer = () => drawnLayers().at(-1);
 
 function topModal() {
