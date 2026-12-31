@@ -18,7 +18,8 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, State, Wry};
 
 pub use super::embedded::EditorRegistry;
-pub(crate) use profile::{forget_task, key as task_key};
+pub(crate) use adapter::remove_replaced;
+pub(crate) use profile::{forget_sessions, forget_task, key as task_key, session_keys};
 pub use theme::EditorTheme;
 
 use super::embedded::{Adapter, Lease, SessionInfo, Slot};

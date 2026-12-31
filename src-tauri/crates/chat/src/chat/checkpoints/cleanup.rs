@@ -124,6 +124,28 @@ impl Checkpoints {
         self.remove_unused_blobs(&folders, survey)
     }
 
+    /// The folders of every checkpoint that can be read.
+    pub fn folders(&self) -> Result<Vec<Vec<String>>, String> {
+        let names = names(&self.dir)?;
+        Ok(names
+            .iter()
+            .filter(|name| is_checkpoint(name))
+            .filter_map(|name| self.read::<Checkpoint>(name).ok())
+            .map(|checkpoint| {
+                let repositories = checkpoint.repositories.into_iter();
+                repositories.map(|repository| repository.folder).collect()
+            })
+            .collect())
+    }
+
+    /// Removes the contents an interrupted cleanup left without a checkpoint.
+    pub fn forget_unused_contents(&self) -> Result<(), String> {
+        let no_folders = BTreeSet::new();
+        let mut survey = Survey::default();
+        self.survey(&names(&self.dir)?, &no_folders, &mut survey);
+        self.remove_unused_blobs(&no_folders, survey)
+    }
+
     /// Adds the checkpoints not surveyed yet; a saved one never changes.
     fn survey(&self, names: &[String], folders: &BTreeSet<String>, survey: &mut Survey) {
         for name in names.iter().filter(|name| is_checkpoint(name)) {
@@ -338,6 +360,23 @@ mod tests {
         forget(&fixture, 0).unwrap();
         assert!(!blob(&fixture, "old").exists());
         assert!(blob(&fixture, "recent").exists());
+    }
+
+    #[test]
+    fn an_interrupted_cleanup_can_still_remove_the_contents_it_left() {
+        let fixture = Fixture::new(2);
+        let kept = turn(&fixture, 1, "notes.txt", "used");
+        let left = blob(&fixture, "left");
+        fs::write(&left, "left").unwrap();
+        let file = fs::File::options().write(true).open(&left).unwrap();
+        file.set_modified(SystemTime::now() - UNUSED_BLOB_AGE * 2)
+            .unwrap();
+        fixture.store.forget_unused_contents().unwrap();
+        assert!(!left.exists() && blob(&fixture, "used").exists());
+        let folders = fixture.store.folders().unwrap();
+        assert!(folders.len() >= 2);
+        assert!(folders.iter().all(|of| *of == fixture.folders[1..]));
+        assert!(fixture.store.load(&kept.after).is_ok());
     }
 
     #[test]

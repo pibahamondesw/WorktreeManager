@@ -1,5 +1,7 @@
 //! What deleting a task does with each entry of the app's data folder.
 
+mod leftovers;
+
 use std::path::Path;
 
 use serde::Deserialize;
@@ -8,6 +10,8 @@ use wtm_base::app_data::AppData;
 
 use super::agents::{Agents, LaunchContext};
 use super::{chat, code_server};
+
+pub use leftovers::remove_leftovers;
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct DeletedTask {
@@ -56,7 +60,10 @@ fn on_deletion(entry: AppData) -> OnDeletion {
         AppData::ChatImages => Kept,
         // Deleted tasks still count toward the usage of their issue and runs.
         AppData::TokenUsage => Kept,
-        AppData::ChatPreferences | AppData::Preferences | AppData::Shims => Kept,
+        AppData::ChatPreferences
+        | AppData::LeftoversRemoved
+        | AppData::Preferences
+        | AppData::Shims => Kept,
     }
 }
 
