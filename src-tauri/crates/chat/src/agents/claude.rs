@@ -25,8 +25,8 @@ use super::{
 };
 use crate::agent_usage::UsageSource;
 use crate::chat::claude::{
-    fork_point, history, launch_args, projects_dir, session_exists, ClaudeProvider,
-    FORWARD_SUBAGENT_TEXT_ENV, HEADLESS_ARGS,
+    fork_point, history, launch_args, projects_dir, scheduled_wakes, session_exists,
+    ClaudeProvider, FORWARD_SUBAGENT_TEXT_ENV, HEADLESS_ARGS,
 };
 use crate::chat::{
     exchange, resume_failure, truncate, ChatItem, ItemKind, Launch, SessionList, SessionSummary,
@@ -256,6 +256,10 @@ impl AgentAdapter for Claude {
             .as_deref()
             .map(|id| history(self.home(), cwd, id))
             .unwrap_or_default();
+        let scheduled = resume
+            .as_deref()
+            .map(|id| scheduled_wakes(self.home(), cwd, id))
+            .unwrap_or_default();
         let session_id = resume
             .clone()
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -278,6 +282,7 @@ impl AgentAdapter for Claude {
             provider: Box::new(
                 ClaudeProvider::new(session_id)
                     .resuming(resume.is_some())
+                    .with_wakes(scheduled)
                     .continuing(request.handoff.filter(|_| resume.is_none())),
             ),
             history,

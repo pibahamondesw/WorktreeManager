@@ -33,6 +33,7 @@ export interface InterfaceSettings {
   updateContrast: (contrast: number) => Saved;
   updateKeepRunningInBackground: (keepRunning: boolean) => Saved;
   updateCompactIdleChats: (compact: boolean) => Saved;
+  updateSuspendIdleChatsAfterMinutes: (minutes: number | null) => Saved;
   updateCloneCheckouts: (clone: boolean) => Saved;
   updateAutoShelveInactiveDays: (days: number | null) => Saved;
   updateAutoDeleteFinishedDays: (days: number | null) => Saved;
@@ -123,11 +124,12 @@ function toggle(
   return choice(["true", "false"], read, (value, context) => write(value === "true", context));
 }
 
-function days(
+function countOrOff(
+  unit: string,
   read: Setting["read"],
   write: (value: number | null, context: SettingContext) => Saved
 ): Setting {
-  const accepts = "a positive number of days, or null to turn it off";
+  const accepts = `a positive number of ${unit}, or null to turn it off`;
   return {
     accepts,
     read,
@@ -237,15 +239,22 @@ const SETTINGS: Record<string, Setting> = {
     ({ app }) => app.interfacePreferences().compactIdleChats,
     (value, { app }) => app.updateCompactIdleChats(value)
   ),
+  suspendIdleChatsAfterMinutes: countOrOff(
+    "minutes",
+    ({ app }) => app.interfacePreferences().suspendIdleChatsAfterMinutes,
+    (value, { app }) => app.updateSuspendIdleChatsAfterMinutes(value)
+  ),
   cloneCheckouts: toggle(
     ({ app }) => app.interfacePreferences().cloneCheckouts,
     (value, { app }) => app.updateCloneCheckouts(value)
   ),
-  finishedAfterInactiveDays: days(
+  finishedAfterInactiveDays: countOrOff(
+    "days",
     ({ app }) => app.interfacePreferences().autoShelve.inactiveDays,
     (value, { app }) => app.updateAutoShelveInactiveDays(value)
   ),
-  deleteFinishedAfterDays: days(
+  deleteFinishedAfterDays: countOrOff(
+    "days",
     ({ app }) => app.interfacePreferences().autoDeleteFinished.finishedDays,
     (value, { app }) => app.updateAutoDeleteFinishedDays(value)
   ),

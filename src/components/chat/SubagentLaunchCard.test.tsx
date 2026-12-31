@@ -68,6 +68,7 @@ it.each([
   [chat({ kind: "starting" }), "running"],
   [chat({ kind: "idle" }, true), "waiting"],
   [chat({ kind: "idle" }), "done"],
+  [chat({ kind: "suspended" }), "done"],
 ])("shows how the launched chat is doing", (info, label) => {
   vi.mocked(useTabChat).mockReturnValueOnce(info);
   renderCard(command());

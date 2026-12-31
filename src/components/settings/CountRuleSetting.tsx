@@ -1,51 +1,53 @@
 import { ReactNode, useState } from "react";
 import { Switch } from "../ui/Switch";
 
-function parseDays(value: string) {
-  const days = Number(value);
-  return Number.isSafeInteger(days) && days > 0 ? days : null;
+function parseCount(value: string) {
+  const count = Number(value);
+  return Number.isSafeInteger(count) && count > 0 ? count : null;
 }
 
-export function DaysRuleSetting({
-  days,
-  defaultDays,
+export function CountRuleSetting({
+  count,
+  defaultCount,
   onChange,
   label,
-  daysLabel,
+  countLabel,
   suffix,
+  spacing = "pt-4",
   children,
 }: {
-  days: number | null;
-  defaultDays: number;
-  onChange: (days: number | null) => void;
+  count: number | null;
+  defaultCount: number;
+  onChange: (count: number | null) => void;
   label: string;
-  daysLabel: string;
+  countLabel: string;
   suffix: string;
+  spacing?: string;
   children: ReactNode;
 }) {
-  const [draft, setDraft] = useState(String(days ?? defaultDays));
-  const enabled = days !== null;
+  const [draft, setDraft] = useState(String(count ?? defaultCount));
+  const enabled = count !== null;
 
   const commitDraft = () => {
-    const parsed = parseDays(draft);
-    if (parsed === null) setDraft(String(days ?? defaultDays));
-    else if (parsed !== days) onChange(parsed);
+    const parsed = parseCount(draft);
+    if (parsed === null) setDraft(String(count ?? defaultCount));
+    else if (parsed !== count) onChange(parsed);
   };
 
   return (
-    <div className="px-6 pt-4 space-y-1">
+    <div className={`px-6 space-y-1 ${spacing}`}>
       <div className="flex items-center gap-2 text-sm text-text-primary">
         <label className="flex items-center gap-2 cursor-pointer">
           <Switch
             checked={enabled}
-            onChange={(on) => onChange(on ? (parseDays(draft) ?? defaultDays) : null)}
+            onChange={(on) => onChange(on ? (parseCount(draft) ?? defaultCount) : null)}
           />
           {label}
         </label>
         <input
           type="number"
           min={1}
-          aria-label={daysLabel}
+          aria-label={countLabel}
           value={draft}
           disabled={!enabled}
           onChange={(event) => setDraft(event.target.value)}

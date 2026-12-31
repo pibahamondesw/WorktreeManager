@@ -15,6 +15,7 @@ import {
   loadSidebarCollapsed,
   loadKeepRunningInBackground,
   loadCompactIdleChats,
+  loadSuspendIdleChatsAfterMinutes,
   loadCloneCheckouts,
   loadAutoShelve,
   loadAutoDeleteFinished,
@@ -57,6 +58,7 @@ export function useStore() {
     sidebarCollapsed,
     keepRunningInBackground,
     compactIdleChats,
+    suspendIdleChatsAfterMinutes,
     cloneCheckouts,
     autoShelve,
     autoDeleteFinished,
@@ -128,6 +130,7 @@ export function useStore() {
       loadAgentViews(),
       loadKeepRunningInBackground(),
       loadCompactIdleChats(),
+      loadSuspendIdleChatsAfterMinutes(),
       loadCloneCheckouts(),
       loadAutoShelve(),
       loadAutoDeleteFinished(),
@@ -144,6 +147,7 @@ export function useStore() {
           views,
           keepRunning,
           compactIdle,
+          suspendAfterMinutes,
           cloneCheckoutsEnabled,
           autoShelveSettings,
           autoDeleteSettings,
@@ -163,6 +167,7 @@ export function useStore() {
             sidebarCollapsed: collapsed,
             keepRunningInBackground: keepRunning,
             compactIdleChats: compactIdle,
+            suspendIdleChatsAfterMinutes: suspendAfterMinutes,
             cloneCheckouts: cloneCheckoutsEnabled,
             autoShelve: autoShelveSettings,
             autoDeleteFinished: autoDeleteSettings,
@@ -341,6 +346,15 @@ export function useStore() {
     [preferenceSession]
   );
 
+  const updateSuspendIdleChatsAfterMinutes = useCallback(
+    (minutes: number | null) =>
+      preferenceSession.update(
+        { suspendIdleChatsAfterMinutes: minutes },
+        "Failed to save the idle chat suspension preference"
+      ),
+    [preferenceSession]
+  );
+
   const updateCloneCheckouts = useCallback(
     (clone: boolean) =>
       preferenceSession.update(
@@ -410,6 +424,7 @@ export function useStore() {
       updateContrast,
       updateKeepRunningInBackground,
       updateCompactIdleChats,
+      updateSuspendIdleChatsAfterMinutes,
       updateCloneCheckouts,
       updateAutoShelveInactiveDays,
       updateAutoDeleteFinishedDays,
@@ -423,6 +438,7 @@ export function useStore() {
       updateContrast,
       updateKeepRunningInBackground,
       updateCompactIdleChats,
+      updateSuspendIdleChatsAfterMinutes,
       updateCloneCheckouts,
       updateAutoShelveInactiveDays,
       updateAutoDeleteFinishedDays,
@@ -475,7 +491,9 @@ export function useStore() {
     keepRunningInBackground,
     updateKeepRunningInBackground,
     compactIdleChats,
+    suspendIdleChatsAfterMinutes,
     updateCompactIdleChats,
+    updateSuspendIdleChatsAfterMinutes,
     cloneCheckouts,
     updateCloneCheckouts,
     autoShelve,

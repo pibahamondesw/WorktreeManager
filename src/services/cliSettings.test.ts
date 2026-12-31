@@ -54,6 +54,8 @@ beforeEach(() => {
     updateContrast: (contrast) => change({ contrast }),
     updateKeepRunningInBackground: (keepRunningInBackground) => change({ keepRunningInBackground }),
     updateCompactIdleChats: (compactIdleChats) => change({ compactIdleChats }),
+    updateSuspendIdleChatsAfterMinutes: (suspendIdleChatsAfterMinutes) =>
+      change({ suspendIdleChatsAfterMinutes }),
     updateCloneCheckouts: (cloneCheckouts) => change({ cloneCheckouts }),
     updateAutoShelveInactiveDays: (inactiveDays) =>
       change({ autoShelve: { inactiveDays, since: null } }),
@@ -99,6 +101,8 @@ describe("settings", () => {
     ["contrast", "120", 120],
     ["keepRunningInBackground", "false", false],
     ["compactIdleChats", "false", false],
+    ["suspendIdleChatsAfterMinutes", "15", 15],
+    ["suspendIdleChatsAfterMinutes", "null", null],
     ["cloneCheckouts", "false", false],
     ["finishedAfterInactiveDays", "null", null],
     ["deleteFinishedAfterDays", "7", 7],
@@ -116,6 +120,7 @@ describe("settings", () => {
     ["contrast", "high"],
     ["keepRunningInBackground", "yes"],
     ["deleteFinishedAfterDays", "0"],
+    ["suspendIdleChatsAfterMinutes", "0.5"],
     ["customColors", '{"accent":"red"}'],
     ["customColors", '{"unknown":"#112233"}'],
     ["typography", '{"code":{"size":90}}'],

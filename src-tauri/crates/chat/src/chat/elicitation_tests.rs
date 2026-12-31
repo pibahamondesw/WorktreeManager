@@ -23,7 +23,7 @@ fn session(generation: u64, headless: bool) -> ChatSession {
             notify: Arc::new(|_| {}),
             pending_resolution: None,
             questions: None,
-            idle_compaction: None,
+            idle: None,
         },
     )
     .unwrap()

@@ -605,15 +605,14 @@ fn edits_during_a_fork_abort_restoration_and_keep_the_new_user_contents() {
             )
         });
         fixture.wait_for_file("fork-entered");
-        assert!(chat_send(
+        assert!(tauri::async_runtime::block_on(chat_send(
             fixture.app.handle().clone(),
-            fixture.app.state(),
             "task".into(),
             "codex".into(),
             "blocked".into(),
             None,
             None
-        )
+        ))
         .is_err());
         let blocked =
             fixture
@@ -806,15 +805,14 @@ fn commands_refuse_missing_sessions_missing_checkpoints_and_unknown_agents() {
     .unwrap_err()
     .contains("No chat session"));
     fixture.open("codex", OpenMode::Restart).unwrap();
-    chat_send(
+    tauri::async_runtime::block_on(chat_send(
         fixture.app.handle().clone(),
-        fixture.app.state(),
         "task".into(),
         "codex".into(),
         "next".into(),
         None,
         None,
-    )
+    ))
     .unwrap();
     wait_until("codex did not settle", || {
         fixture.snapshot("codex").status == ChatStatus::Idle
@@ -1035,7 +1033,7 @@ fn missing_executables_fail_and_pinned_codex_launches_keep_the_requested_thread(
         notify: Arc::new(|_| {}),
         pending_resolution: None,
         questions: None,
-        idle_compaction: None,
+        idle: None,
     };
     let session = ChatSession::spawn(launched.command, launched.provider, setup).unwrap();
     wait_until("pinned codex did not start", || {
@@ -2720,29 +2718,27 @@ fn chat_tab_commands_list_open_and_close_tabs_and_reach_a_tab_session() {
         fixture.snapshot(&slot).status == ChatStatus::Idle
     });
     let (task, agent) = ("task".to_string(), "codex".to_string());
-    chat_compact(
+    tauri::async_runtime::block_on(chat_compact(
         handle(),
-        fixture.app.state(),
         task.clone(),
         agent.clone(),
         tab.clone(),
         None,
-    )
+    ))
     .unwrap();
     let target = ReviewTarget::UncommittedChanges;
     assert_eq!(
-        chat_review(
+        tauri::async_runtime::block_on(chat_review(
             handle(),
-            fixture.app.state(),
             task.clone(),
             agent.clone(),
             target,
             tab.clone()
-        ),
+        )),
         Err("Wait for the current turn to finish before starting a review".into()),
         "the compaction runs as a turn of the tab's session"
     );
-    chat_refresh_usage(fixture.app.state(), task, agent, tab.clone()).unwrap();
+    tauri::async_runtime::block_on(chat_refresh_usage(handle(), task, agent, tab.clone())).unwrap();
     assert_eq!(listed(None).len(), 2);
 
     let close = |tab: &str| {
@@ -3079,15 +3075,14 @@ fn opencode_after_a_live_message() -> OpenCodeRewind {
     store.bind("parent", "msg_u1", &first_checkpoint).unwrap();
 
     fixture.open("opencode", OpenMode::Restart).unwrap();
-    chat_send(
+    tauri::async_runtime::block_on(chat_send(
         fixture.app.handle().clone(),
-        fixture.app.state(),
         "task".into(),
         "opencode".into(),
         "second".into(),
         None,
         None,
-    )
+    ))
     .unwrap();
     let mut sent = None;
     wait_until("opencode did not settle", || {

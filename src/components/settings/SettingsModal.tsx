@@ -7,6 +7,7 @@ import { ToolVisibilitySettings } from "./ToolVisibilitySettings";
 import { TaskTagsSettings } from "./TaskTagsSettings";
 import { AutoShelveSetting } from "./AutoShelveSetting";
 import { AutoDeleteFinishedSetting } from "./AutoDeleteFinishedSetting";
+import { IdleSuspensionSetting } from "./IdleSuspensionSetting";
 import { IS_WINDOWS } from "../../platform";
 import type { Operations } from "../../services/operations";
 import { useEffect, useRef } from "react";
@@ -80,6 +81,8 @@ interface SettingsModalProps {
   onKeepRunningInBackgroundChange: (keepRunning: boolean) => void;
   compactIdleChats: boolean;
   onCompactIdleChatsChange: (compact: boolean) => void;
+  suspendIdleChatsAfterMinutes: number | null;
+  onSuspendIdleChatsAfterMinutesChange: (minutes: number | null) => void;
   cloneCheckouts: boolean;
   onCloneCheckoutsChange: (clone: boolean) => void;
   autoShelveInactiveDays?: number | null;
@@ -272,6 +275,10 @@ export function SettingsModal(props: SettingsModalProps) {
                     <IdleCompactionSetting
                       compact={props.compactIdleChats}
                       onChange={props.onCompactIdleChatsChange}
+                    />
+                    <IdleSuspensionSetting
+                      minutes={props.suspendIdleChatsAfterMinutes}
+                      onChange={props.onSuspendIdleChatsAfterMinutesChange}
                     />
                   </>
                 )}

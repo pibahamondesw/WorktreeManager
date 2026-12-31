@@ -889,3 +889,24 @@ fn a_turn_without_a_prompt_id_binds_nothing_and_other_errors_get_no_sign_in_hint
         .iter()
         .any(|event| matches!(event, ChatEvent::Controls { .. })));
 }
+
+#[test]
+fn background_commands_and_subagents_go_on_between_turns_until_they_end() {
+    let running = |updates: &[Value]| {
+        let mut grok = GrokExtensions::default();
+        for update in updates {
+            grok.notified(&json!({ "sessionId": "ses", "update": update }));
+        }
+        grok.works_between_turns()
+    };
+    let command = json!({ "sessionUpdate": "task_backgrounded", "task_id": "t1" });
+    let ended = json!({ "sessionUpdate": "task_completed", "task_snapshot": { "task_id": "t1" } });
+    let subagent = json!({ "sessionUpdate": "subagent_spawned", "subagent_id": "s1" });
+    let reported = json!({ "sessionUpdate": "subagent_finished", "subagent_id": "s1" });
+    let other = json!({ "sessionUpdate": "turn_completed" });
+
+    assert!(!running(&[other]));
+    assert!(running(std::slice::from_ref(&command)));
+    assert!(running(&[command.clone(), subagent.clone(), ended.clone()]));
+    assert!(!running(&[command, subagent, ended, reported]));
+}

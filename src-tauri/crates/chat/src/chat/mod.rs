@@ -30,6 +30,7 @@ mod headless;
 pub mod history;
 #[cfg(test)]
 mod history_tests;
+mod idle;
 mod idle_compaction;
 mod images;
 pub mod interrupted;
@@ -42,6 +43,7 @@ mod preferences;
 mod questions;
 mod reasoning;
 pub mod resume;
+mod scheduled_wakes;
 pub mod sent_images;
 mod sessions;
 pub mod shell;
@@ -220,6 +222,10 @@ struct Shared {
     /// When the last turn ended, by wall clock so a sleeping Mac still counts toward cache expiry.
     idle_since: Option<SystemTime>,
     idle_compacting: bool,
+    /// When someone last used the chat, by wall clock so a sleeping Mac still counts.
+    last_used: SystemTime,
+    /// Set while a suspended chat's agent starts again.
+    resuming: Option<idle::Resuming>,
     /// Commands the user ran that the agent reads with their next message.
     shell_context: Vec<String>,
     /// The user's commands still running, by row id.
@@ -283,6 +289,8 @@ impl Shared {
             questions: None,
             idle_since: None,
             idle_compacting: false,
+            last_used: SystemTime::now(),
+            resuming: None,
             shell_context: Vec::new(),
             shells: HashMap::new(),
         }
@@ -368,6 +376,7 @@ impl Shared {
         }
         if out.completes_turn {
             self.idle_since = Some(SystemTime::now());
+            self.count_turn_as_use();
             self.snapshot.interrupted = out.interrupted;
             self.turns.complete_turn();
             let unfinished_reasoning = self
@@ -388,6 +397,7 @@ impl Shared {
             let before = self.activity();
             self.idle_since = None;
             self.idle_compacting = out.idle_compaction;
+            self.count_turn_as_use();
             self.snapshot.interrupted = false;
             self.snapshot.blocked = None;
             self.snapshot.status = ChatStatus::Busy;
@@ -485,7 +495,14 @@ impl Shared {
         }
     }
 
+    fn count_turn_as_use(&mut self) {
+        if !self.idle_compacting {
+            self.last_used = SystemTime::now();
+        }
+    }
+
     fn replace_sink(&mut self, sink: Option<Channel<LiveBatch>>) {
+        self.last_used = SystemTime::now();
         self.sink.replace(sink, self.snapshot.generation);
     }
 
@@ -562,27 +579,6 @@ impl Shared {
         if self.provider.compact(None, &mut out).is_ok() {
             out.idle_compaction = true;
             self.commit(out, conversation, notify);
-        }
-    }
-}
-
-/// Compacts the session when it idles toward cache expiry, until it ends.
-fn watch_idle(
-    shared: &Mutex<Shared>,
-    enabled: &idle_compaction::Enabled,
-    interval: Duration,
-    conversation: &dyn Fn(KeptConversation),
-    notify: &Notify,
-) {
-    loop {
-        thread::sleep(interval);
-        let enabled = enabled();
-        let mut state = shared.lock().unwrap();
-        if !state.snapshot.status.is_live() {
-            return;
-        }
-        if enabled && !state.history_busy {
-            state.compact_if_idle(SystemTime::now(), conversation, notify);
         }
     }
 }
@@ -670,8 +666,8 @@ struct SessionSetup {
     notify: Notify,
     pending_resolution: Option<PendingResolution>,
     questions: Option<questions::QuestionLog>,
-    /// Compacts the session when it idles while this allows it; `None` for unattended sessions.
-    idle_compaction: Option<idle_compaction::Enabled>,
+    /// What to do with the session while it idles; `None` for unattended sessions.
+    idle: Option<idle::IdlePolicy>,
 }
 
 /// Spawns a launch as the task's chat, with its history and the conversation it continues.
@@ -726,7 +722,7 @@ impl ChatSession {
             notify,
             pending_resolution,
             questions,
-            idle_compaction,
+            idle,
         } = setup;
         command
             .stdin(Stdio::piped())
@@ -807,21 +803,9 @@ impl ChatSession {
             thread::spawn(move || watch_side_channel(&shared, &signals, &*remember, &notify));
         }
 
-        if let Some(enabled) = idle_compaction {
-            let (shared, remember, notify) = (
-                session.shared.clone(),
-                session.remember.clone(),
-                session.notify.clone(),
-            );
-            thread::spawn(move || {
-                watch_idle(
-                    &shared,
-                    &enabled,
-                    idle_compaction::CHECK_INTERVAL,
-                    &*remember,
-                    &notify,
-                )
-            });
+        if let Some(policy) = idle {
+            let session = session.clone();
+            thread::spawn(move || idle::watch(&session, &policy, idle_compaction::CHECK_INTERVAL));
         }
 
         let (shared, process, remember, notify) = (
@@ -1099,7 +1083,7 @@ struct RegisteredChat {
 struct Sessions(HashMap<String, RegisteredChat>);
 
 enum PrimaryClaim {
-    Live {
+    Open {
         session_id: String,
         session: ChatSession,
     },
@@ -1128,14 +1112,21 @@ impl Sessions {
             .any(|chat| chat.owner.drives(task_id, slot) && chat.session.status().is_live())
     }
 
-    /// The live session holding a conversation, whichever tab or automation item runs it.
+    /// The session holding a conversation, whichever tab or automation item runs it.
     fn holder(&self, conversation_id: &str) -> Option<&ChatOwner> {
         self.sessions()
             .find(|(_, session)| {
-                session.status().is_live()
+                session.status().is_open()
                     && session.shared.lock().unwrap().turns.conversation() == Some(conversation_id)
             })
             .map(|(owner, _)| owner)
+    }
+
+    fn entry_of(&self, session: &ChatSession) -> Option<(String, ChatOwner)> {
+        self.0
+            .iter()
+            .find(|(_, chat)| Arc::ptr_eq(&chat.session.shared, &session.shared))
+            .map(|(id, chat)| (id.clone(), chat.owner.clone()))
     }
 
     fn sessions(&self) -> impl Iterator<Item = (&ChatOwner, &ChatSession)> {
@@ -1160,11 +1151,11 @@ impl Sessions {
         replaced.or(same_id.map(|chat| chat.session))
     }
 
-    /// Keeps the live primary to attach to when asked to; otherwise frees its slot and keeps its id.
+    /// Keeps the open primary to attach to when asked to; otherwise frees its slot and keeps its id.
     fn claim_primary(&mut self, task_id: &str, slot: &str, mode: OpenMode) -> PrimaryClaim {
         match self.primary(task_id, slot) {
-            Some((id, session)) if mode == OpenMode::Attach && session.status().is_live() => {
-                PrimaryClaim::Live {
+            Some((id, session)) if mode == OpenMode::Attach && session.status().is_open() => {
+                PrimaryClaim::Open {
                     session_id: id.clone(),
                     session: session.clone(),
                 }
@@ -1280,7 +1271,7 @@ impl ChatRegistry {
             .collect();
         users
             .into_iter()
-            .filter(|(_, session)| session.status().is_live())
+            .filter(|(_, session)| session.status().is_open())
             .filter_map(|(owner, session)| {
                 Some(interrupted::InterruptedSession {
                     task_id: owner.task_id.clone(),
@@ -1426,8 +1417,8 @@ fn session_setup<R: Runtime>(
         turns: turns::TurnTracker::new(checkpoints, target.folders.clone(), expected_conversation),
         remember: remember_conversation(&app_data, target, handoff_link),
         notify: broadcast_activity(app, target),
-        idle_compaction: (target.owner.origin == ChatOrigin::User && !target.owner.is_side())
-            .then(|| idle_compaction::enabled_by(app)),
+        idle: (target.owner.origin == ChatOrigin::User && !target.owner.is_side())
+            .then(|| idle::IdlePolicy::of(app)),
         pending_resolution,
         questions: Some(questions::QuestionLog::new(&app_data).for_task(&target.owner.task_id)),
     })
@@ -1637,7 +1628,7 @@ pub async fn chat_open<R: Runtime>(
         .unwrap()
         .claim_primary(&task_id, &slot, mode);
     let (session_id, stale) = match claim {
-        PrimaryClaim::Live {
+        PrimaryClaim::Open {
             session_id,
             session,
         } => {
@@ -1750,10 +1741,23 @@ fn aside_context(
         .map_err(|_| "Open the conversation before asking aside".to_string())
 }
 
-#[tauri::command(async)]
-pub fn chat_send<R: Runtime>(
+/// Acts on the tab's primary session once its agent runs, waking it when it was suspended.
+fn with_awake_session<R: Runtime, T>(
+    app: &AppHandle<R>,
+    task_id: &str,
+    agent: &str,
+    tab: Option<&str>,
+    action: impl FnOnce(&ChatSession) -> Result<T, String>,
+) -> Result<T, String> {
+    let registry = app.state::<ChatRegistry>();
+    let slot = tabs::slot(agent, tab);
+    registry.wake(app, task_id, &slot)?;
+    registry.with_session(task_id, &slot, action)
+}
+
+#[tauri::command]
+pub async fn chat_send<R: Runtime>(
     app: AppHandle<R>,
-    registry: State<'_, ChatRegistry>,
     task_id: String,
     agent: String,
     text: String,
@@ -1761,12 +1765,15 @@ pub fn chat_send<R: Runtime>(
     tab: Option<String>,
 ) -> Result<(), String> {
     let images = images.unwrap_or_default();
-    tabs::owner_writes(tabs::tab_store(&app), &task_id, tab.as_deref());
-    registry.with_session(&task_id, &tabs::slot(&agent, tab.as_deref()), |session| {
-        session.send(&text, &images)
-    })?;
-    resume::cancel(&app, &task_id, &agent, tab.as_deref());
-    Ok(())
+    blocking(move || {
+        tabs::owner_writes(tabs::tab_store(&app), &task_id, tab.as_deref());
+        with_awake_session(&app, &task_id, &agent, tab.as_deref(), |session| {
+            session.send(&text, &images)
+        })?;
+        resume::cancel(&app, &task_id, &agent, tab.as_deref());
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1779,9 +1786,13 @@ pub async fn chat_configure<R: Runtime>(
 ) -> Result<(), String> {
     blocking(move || {
         let slot = tabs::slot(&agent, tab.as_deref());
-        let session = app
-            .state::<ChatRegistry>()
-            .with_session(&task_id, &slot, |session| Ok(session.clone()))?;
+        let session = app.state::<ChatRegistry>().primary_session(&task_id, &slot);
+        if let (Some(session), ChatSetting::Mode(mode)) = (session, &setting) {
+            session.resume_in_mode(mode);
+        }
+        let session = with_awake_session(&app, &task_id, &agent, tab.as_deref(), |session| {
+            Ok(session.clone())
+        })?;
         session.with_provider(|provider, _, out| provider.configure(&setting, out))?;
         if matches!(setting, ChatSetting::Model(_) | ChatSetting::Effort(_)) {
             session.wait_configured(Instant::now() + SETTING_WAIT)?;
@@ -1794,46 +1805,53 @@ pub async fn chat_configure<R: Runtime>(
     .await
 }
 
-#[tauri::command(async)]
-pub fn chat_compact<R: Runtime>(
+#[tauri::command]
+pub async fn chat_compact<R: Runtime>(
     app: AppHandle<R>,
-    registry: State<'_, ChatRegistry>,
     task_id: String,
     agent: String,
     tab: Option<String>,
     instructions: Option<String>,
 ) -> Result<(), String> {
-    tabs::owner_writes(tabs::tab_store(&app), &task_id, tab.as_deref());
-    registry.with_session(&task_id, &tabs::slot(&agent, tab.as_deref()), |session| {
-        session.with_provider(|provider, _, out| provider.compact(instructions.as_deref(), out))
+    blocking(move || {
+        tabs::owner_writes(tabs::tab_store(&app), &task_id, tab.as_deref());
+        with_awake_session(&app, &task_id, &agent, tab.as_deref(), |session| {
+            session.with_provider(|provider, _, out| provider.compact(instructions.as_deref(), out))
+        })
     })
+    .await
 }
 
-#[tauri::command(async)]
-pub fn chat_review<R: Runtime>(
+#[tauri::command]
+pub async fn chat_review<R: Runtime>(
     app: AppHandle<R>,
-    registry: State<'_, ChatRegistry>,
     task_id: String,
     agent: String,
     target: ReviewTarget,
     tab: Option<String>,
 ) -> Result<(), String> {
-    tabs::owner_writes(tabs::tab_store(&app), &task_id, tab.as_deref());
-    registry.with_session(&task_id, &tabs::slot(&agent, tab.as_deref()), |session| {
-        session.with_provider(|provider, _, out| provider.review(&target, out))
+    blocking(move || {
+        tabs::owner_writes(tabs::tab_store(&app), &task_id, tab.as_deref());
+        with_awake_session(&app, &task_id, &agent, tab.as_deref(), |session| {
+            session.with_provider(|provider, _, out| provider.review(&target, out))
+        })
     })
+    .await
 }
 
-#[tauri::command(async)]
-pub fn chat_refresh_usage(
-    registry: State<'_, ChatRegistry>,
+#[tauri::command]
+pub async fn chat_refresh_usage<R: Runtime>(
+    app: AppHandle<R>,
     task_id: String,
     agent: String,
     tab: Option<String>,
 ) -> Result<(), String> {
-    registry.with_session(&task_id, &tabs::slot(&agent, tab.as_deref()), |session| {
-        session.with_provider(|provider, _, out| provider.refresh_usage(out))
+    blocking(move || {
+        with_awake_session(&app, &task_id, &agent, tab.as_deref(), |session| {
+            session.with_provider(|provider, _, out| provider.refresh_usage(out))
+        })
     })
+    .await
 }
 
 #[tauri::command]
@@ -2307,6 +2325,9 @@ pub(crate) mod tests {
             out.status(ChatStatus::Busy);
             Ok(())
         }
+        fn works_between_turns(&self, _: SystemTime) -> bool {
+            false
+        }
         fn prompt_cache_ttl(&self) -> Option<Duration> {
             Some(Duration::from_secs(3600))
         }
@@ -2356,7 +2377,7 @@ pub(crate) mod tests {
             }),
             pending_resolution: None,
             questions: None,
-            idle_compaction: None,
+            idle: None,
         };
         ChatSession::spawn(command, Box::new(provider), setup).unwrap()
     }
@@ -2381,7 +2402,7 @@ pub(crate) mod tests {
         assert!(out.events.is_empty());
     }
 
-    fn idle_after_turn(context_tokens: u64) -> (Shared, SystemTime) {
+    pub(super) fn idle_after_turn(context_tokens: u64) -> (Shared, SystemTime) {
         let mut shared = Shared::new(Box::new(Echo), ChatSnapshot::new(1), Default::default());
         shared.snapshot.status = ChatStatus::Idle;
         shared.snapshot.controls.context = Some(model::ContextUsage {
@@ -2454,29 +2475,33 @@ pub(crate) mod tests {
 
     #[test]
     fn the_idle_watcher_compacts_while_enabled_and_stops_with_the_session() {
-        let (mut shared, _) = idle_after_turn(250_000);
-        shared.idle_since = Some(SystemTime::now() - Duration::from_secs(56 * 60));
-        let shared = Arc::new(Mutex::new(shared));
+        let session = spawn("cat", Arc::default(), Arc::default());
+        {
+            let (mut idle, _) = idle_after_turn(250_000);
+            idle.idle_since = Some(SystemTime::now() - Duration::from_secs(56 * 60));
+            let mut state = session.shared.lock().unwrap();
+            idle.stdin = state.stdin.take();
+            *state = idle;
+        }
         let enabled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let watcher = {
-            let (shared, enabled) = (shared.clone(), enabled.clone());
-            let enabled: idle_compaction::Enabled =
-                Arc::new(move || enabled.load(Ordering::SeqCst));
-            let notify: Notify = Arc::new(|_| {});
-            thread::spawn(move || {
-                watch_idle(&shared, &enabled, Duration::from_millis(5), &drop, &notify)
-            })
+            let (session, enabled) = (session.clone(), enabled.clone());
+            let policy = idle::IdlePolicy {
+                compacts: Arc::new(move || enabled.load(Ordering::SeqCst)),
+                suspends_after: Arc::new(|| None),
+            };
+            thread::spawn(move || idle::watch(&session, &policy, Duration::from_millis(5)))
         };
-        let compacted = |shared: &Mutex<Shared>| !shared.lock().unwrap().snapshot.items.is_empty();
+        let compacted = || !session.shared.lock().unwrap().snapshot.items.is_empty();
         thread::sleep(Duration::from_millis(50));
-        assert!(!compacted(&shared));
+        assert!(!compacted());
         enabled.store(true, Ordering::SeqCst);
         let deadline = Instant::now() + SETTLE_DEADLINE;
-        while !compacted(&shared) && Instant::now() < deadline {
+        while !compacted() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(5));
         }
-        assert!(compacted(&shared));
-        shared.lock().unwrap().snapshot.status = ChatStatus::Exited { code: None };
+        assert!(compacted());
+        session.terminate();
         watcher.join().unwrap();
     }
 
@@ -2528,7 +2553,7 @@ pub(crate) mod tests {
 
     const BASH_REQUEST: &str = r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"rm x"}}}"#;
 
-    fn silent() -> Notify {
+    pub(super) fn silent() -> Notify {
         Arc::new(|_| {})
     }
 
@@ -2650,7 +2675,7 @@ pub(crate) mod tests {
             notify: Arc::new(|_| {}),
             pending_resolution: unattended(Duration::ZERO, PendingDefault::Deny),
             questions: None,
-            idle_compaction: None,
+            idle: None,
         };
         let session = ChatSession::spawn(
             command,
@@ -3926,7 +3951,7 @@ pub(crate) mod tests {
         );
         assert!(matches!(
             claim(OpenMode::Attach),
-            PrimaryClaim::Live { session_id, .. } if session_id == "pane"
+            PrimaryClaim::Open { session_id, .. } if session_id == "pane"
         ));
         assert!(claim(OpenMode::Attach).into_replacement().is_none());
 

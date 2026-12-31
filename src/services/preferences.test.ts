@@ -38,6 +38,7 @@ const values: Preferences = {
   sidebarCollapsed: true,
   keepRunningInBackground: false,
   compactIdleChats: false,
+  suspendIdleChatsAfterMinutes: 15,
   cloneCheckouts: false,
   autoShelve: { inactiveDays: 14, since: "2026-11-01T00:00:00.000Z" },
   autoDeleteFinished: { finishedDays: 60, since: "2026-11-01T00:00:00.000Z" },
@@ -106,7 +107,11 @@ describe("normalization", () => {
     "loads safe defaults for malformed values: %s",
     async (raw) => {
       const { loadPreference, normalizers } = await import("./preferences");
-      for (const key of keys) {
+      const countOrOff = raw === null || raw === 42;
+      const malformedFor = keys.filter(
+        (key) => !(countOrOff && key === "suspendIdleChatsAfterMinutes")
+      );
+      for (const key of malformedFor) {
         data.set(key, raw);
         expect(await loadPreference(key)).toEqual(normalizers[key](undefined));
       }
@@ -190,6 +195,14 @@ describe("normalization", () => {
     expect(normalizers.compactIdleChats(false)).toBe(false);
   });
 
+  it("suspends chats idle for an hour unless another time is set or it is turned off", async () => {
+    const { normalizers } = await import("./preferences");
+    expect(normalizers.suspendIdleChatsAfterMinutes(undefined)).toBe(60);
+    expect(normalizers.suspendIdleChatsAfterMinutes(0)).toBe(60);
+    expect(normalizers.suspendIdleChatsAfterMinutes(15)).toBe(15);
+    expect(normalizers.suspendIdleChatsAfterMinutes(null)).toBe(null);
+  });
+
   it("clones checkouts unless explicitly turned off", async () => {
     const { normalizers } = await import("./preferences");
     expect(normalizers.cloneCheckouts(undefined)).toBe(true);
@@ -266,6 +279,7 @@ describe("optimistic preferences", () => {
     "sidebarCollapsed",
     "keepRunningInBackground",
     "compactIdleChats",
+    "suspendIdleChatsAfterMinutes",
     "autoShelve",
     "autoDeleteFinished",
   ];

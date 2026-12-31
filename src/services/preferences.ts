@@ -32,6 +32,10 @@ import type { AutoDeleteSettings } from "./finishedCleanup";
 
 export const DEFAULT_AUTO_SHELVE_INACTIVE_DAYS = 30;
 export const DEFAULT_AUTO_DELETE_FINISHED_DAYS = 30;
+export const DEFAULT_SUSPEND_IDLE_CHATS_MINUTES = 60;
+
+const isPositiveCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 
 export interface Preferences {
   vault: VaultConfig;
@@ -47,6 +51,8 @@ export interface Preferences {
   keepRunningInBackground: boolean;
   /** Compact idle Claude chats with a large context before the prompt cache expires. */
   compactIdleChats: boolean;
+  /** Stop the agents of chats idle this long until their next message; null never does. */
+  suspendIdleChatsAfterMinutes: number | null;
   /** Create worktrees by cloning a recent checkout with APFS clonefile (macOS). */
   cloneCheckouts: boolean;
   autoShelve: AutoShelveSettings;
@@ -125,6 +131,8 @@ export const normalizers: { [K in keyof PersistedValues]: (raw: unknown) => Pers
   sidebarCollapsed: (raw) => raw === true,
   keepRunningInBackground: (raw) => raw !== false,
   compactIdleChats: (raw) => raw !== false,
+  suspendIdleChatsAfterMinutes: (raw) =>
+    raw === null || isPositiveCount(raw) ? raw : DEFAULT_SUSPEND_IDLE_CHATS_MINUTES,
   cloneCheckouts: (raw) => raw !== false,
   autoShelve: (raw) => {
     const value = record(raw);
@@ -279,6 +287,7 @@ export type InterfacePreferences = Pick<
   | "sidebarCollapsed"
   | "keepRunningInBackground"
   | "compactIdleChats"
+  | "suspendIdleChatsAfterMinutes"
   | "cloneCheckouts"
   | "autoShelve"
   | "autoDeleteFinished"
@@ -295,6 +304,7 @@ export function defaultInterfacePreferences(): InterfacePreferences {
     sidebarCollapsed: normalizers.sidebarCollapsed(undefined),
     keepRunningInBackground: normalizers.keepRunningInBackground(undefined),
     compactIdleChats: normalizers.compactIdleChats(undefined),
+    suspendIdleChatsAfterMinutes: normalizers.suspendIdleChatsAfterMinutes(undefined),
     cloneCheckouts: normalizers.cloneCheckouts(undefined),
     autoShelve: normalizers.autoShelve(undefined),
     autoDeleteFinished: normalizers.autoDeleteFinished(undefined),

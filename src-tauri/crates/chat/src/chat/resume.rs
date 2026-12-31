@@ -133,6 +133,7 @@ impl ChatRegistry {
         {
             return Err(super::AUTOMATION_DRIVES_TAB.into());
         }
+        self.wake_locked(app, &scheduled.task_id, &slot)?;
         let live = self
             .sessions
             .lock()
@@ -414,15 +415,14 @@ mod tests {
         assert_eq!(find(), None);
 
         schedule().unwrap();
-        super::super::chat_send(
+        tauri::async_runtime::block_on(super::super::chat_send(
             handle(),
-            app.state(),
             "t1".into(),
             "claude".into(),
             "Go on".into(),
             None,
             None,
-        )
+        ))
         .unwrap();
         assert_eq!(find(), None);
 

@@ -68,6 +68,7 @@ import {
   CommandOption,
   effortsFor,
   FileMatch,
+  isIdle,
   QueuedEdit,
   ReviewTarget,
 } from "../../services/chat";
@@ -237,7 +238,7 @@ export function Composer({
   }
   const dropTargetRef = useRef<HTMLDivElement>(null);
   const busy = status.kind === "busy";
-  const ready = status.kind === "idle" || busy;
+  const ready = isIdle(status) || busy;
   const efforts = effortsFor(controls);
   const commandControls = actions.askAside
     ? { ...controls, commands: withAsideCommand(controls.commands) }

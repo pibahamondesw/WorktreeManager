@@ -291,7 +291,7 @@ impl ChatRegistry {
 
 fn turn_end(snapshot: &ChatSnapshot) -> Option<TurnEnd> {
     match &snapshot.status {
-        ChatStatus::Idle if !snapshot.background_agents => {
+        ChatStatus::Idle | ChatStatus::Suspended if !snapshot.background_agents => {
             let error = turn_failure(snapshot);
             let blocked = error.as_deref().and_then(|error| block(snapshot, error));
             Some(blocked.unwrap_or_else(|| TurnEnd::Completed {
