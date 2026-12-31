@@ -828,8 +828,11 @@ it("cancels an active run once the owner confirms and shows why a cancel was ref
   });
   render(<AutomationPipeline name="babysitter" steps={STEPS} />);
 
-  fireEvent.click(await screen.findByRole("button", { name: "Cancel run" }));
+  const cancelRun = await screen.findByRole("button", { name: "Cancel run" });
+  cancelRun.focus();
+  fireEvent.click(cancelRun);
   fireEvent.click(screen.getByRole("button", { name: "Keep run" }));
+  expect(cancelRun).toHaveFocus();
   expect(invoke).not.toHaveBeenCalledWith("automation_cancel", expect.anything());
 
   fireEvent.click(screen.getByRole("button", { name: "Cancel run" }));

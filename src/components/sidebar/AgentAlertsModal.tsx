@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button } from "../ui/Button";
+import { InlineConfirmation } from "../ui/InlineConfirmation";
 import { Switch } from "../ui/Switch";
 import { AgentId } from "../../types";
 import { agentPresentation, alertHookAgents } from "../../services/agents";
@@ -246,17 +247,16 @@ function OtherAppHooks({ target, confirming, onConfirm, onCancel }: OtherAppHook
       </p>
       <p className="text-xs font-mono text-text-muted break-all select-text">{target}</p>
       {confirming && (
-        <div className="flex items-center justify-between gap-3 pt-1">
-          <p className="text-xs text-warning">That app will stop receiving alerts. Replace them?</p>
-          <div className="flex gap-2 shrink-0">
-            <Button variant="ghost" onClick={onCancel}>
-              Cancel
-            </Button>
-            <Button variant="primary" onClick={onConfirm}>
-              Replace hooks
-            </Button>
-          </div>
-        </div>
+        <InlineConfirmation
+          label="Replace hooks"
+          confirmLabel="Replace hooks"
+          tone="primary"
+          className="pt-1"
+          onConfirm={onConfirm}
+          onCancel={onCancel}
+        >
+          <span className="text-warning">That app will stop receiving alerts. Replace them?</span>
+        </InlineConfirmation>
       )}
     </div>
   );

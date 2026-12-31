@@ -40,6 +40,7 @@ import { DeleteOptions, OperationResult } from "../../services/operations";
 import { DeleteRequest } from "../../services/deletion";
 import { useDeletion } from "../../hooks/useDeletion";
 import { DeleteOutcomeView } from "../ui/DeleteOutcomeView";
+import { InlineConfirmation } from "../ui/InlineConfirmation";
 import { Menu, MenuItem } from "../ui/Menu";
 import { usePopoverTrigger } from "../../hooks/usePopoverTrigger";
 import { tooltip } from "../ui/tooltip";
@@ -180,16 +181,6 @@ export const WorktreeCard = memo(function WorktreeCard({
     if (outcome.kind !== "deleted") return;
     deletion.dismiss();
     for (const warning of outcome.warnings) onToast(warning.message);
-  };
-
-  const handleDeleteConfirm = async (event: React.MouseEvent) => {
-    event.stopPropagation();
-    await deleteTask({ deleteWorktrees: true });
-  };
-
-  const handleDeleteCancel = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    setConfirmDelete(false);
   };
 
   const { byMember, unmatched: unmatchedPrsByRepo } = groupTaskPrs(task, prs ?? [], repoSlugs);
@@ -566,39 +557,28 @@ export const WorktreeCard = memo(function WorktreeCard({
       {confirmDelete && (
         <div className="motion-expand">
           <div
-            className="mt-3 flex items-center justify-between gap-3 pt-3 pl-5 border-t border-border"
+            className="mt-3 pt-3 pr-1 pb-1 pl-5 border-t border-border"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="min-w-0">
-              <span className="text-xs text-text-secondary truncate">
-                Delete{" "}
-                <strong className="text-text-primary">
-                  {task.linearIssueIdentifier || task.branchName}
-                </strong>
-                {task.members.length > 1
-                  ? ` and its ${task.members.length} worktrees from disk?`
-                  : " and remove from disk?"}
-              </span>
+            <InlineConfirmation
+              label="Delete task"
+              confirmLabel="Delete"
+              onConfirm={() => void deleteTask({ deleteWorktrees: true })}
+              onCancel={() => setConfirmDelete(false)}
+            >
+              Delete{" "}
+              <strong className="text-text-primary">
+                {task.linearIssueIdentifier || task.branchName}
+              </strong>
+              {task.members.length > 1
+                ? ` and its ${task.members.length} worktrees from disk?`
+                : " and remove from disk?"}
               {vault.enabled && (
                 <p className="text-[0.625rem] text-text-muted mt-0.5">
                   Notes are kept, moved to <span className="font-mono">_archive/</span>.
                 </p>
               )}
-            </div>
-            <div className="flex gap-2 flex-shrink-0">
-              <button
-                onClick={handleDeleteCancel}
-                className="px-3 py-1 text-xs rounded-md text-text-secondary hover:text-text-primary hover:bg-bg-hover border border-border transition-colors cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={(event) => void handleDeleteConfirm(event)}
-                className="px-3 py-1 text-xs rounded-md text-white bg-danger hover:bg-danger-hover transition-colors cursor-pointer"
-              >
-                Delete
-              </button>
-            </div>
+            </InlineConfirmation>
           </div>
         </div>
       )}

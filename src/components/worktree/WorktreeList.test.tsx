@@ -12,6 +12,7 @@ import {
 import "@testing-library/jest-dom/vitest";
 import { WorktreeList, TaskActions } from "./WorktreeList";
 import type { ReactNode } from "react";
+import { InlineConfirmation } from "../ui/InlineConfirmation";
 import { Menu, MenuItem } from "../ui/Menu";
 import { Task } from "../../types";
 import { startOfLocalDay } from "../../utils";
@@ -104,12 +105,23 @@ vi.mock("./WorktreeCard", () => ({
       <button onClick={() => actions.pickSnoozeDate?.(task)}>pick snooze {task.id}</button>
       <button onClick={() => actions.reviewSetup?.(task.id)}>review {task.id}</button>
       <button onClick={() => actions.toggleAutoShelve?.(task)}>auto shelve {task.id}</button>
+      {task.branchName === ASKING && (
+        <InlineConfirmation
+          label="Delete task"
+          confirmLabel="Delete"
+          onConfirm={vi.fn()}
+          onCancel={vi.fn()}
+        >
+          Delete it?
+        </InlineConfirmation>
+      )}
     </>
   ),
 }));
 
 const listenToShortcutsLikeTheApp = () => renderHook(() => useShortcutActions({}));
 
+const ASKING = "asks-before-deleting";
 const LATER = "2099-01-01T00:00:00.000Z";
 
 beforeEach(() => {
@@ -404,6 +416,23 @@ it("leaves the focus in an open menu when the tasks refresh behind it", async ()
   act(() => void vi.runOnlyPendingTimers());
   expect(screen.getByRole("menuitem", { name: "Copy" })).toHaveFocus();
   expect(onClose).not.toHaveBeenCalled();
+});
+
+it("leaves the focus in a confirmation when the tasks refresh, not when another is selected", async () => {
+  const { setTasks } = fixture();
+  const select = (index: number) =>
+    act(() => vi.mocked(useWorktreeListKeyboardShortcuts).mock.lastCall![0].jumpToIndex(index));
+  select(0);
+  await waitFor(() => expect(screen.getByText("first")).toHaveFocus());
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  setTasks([{ ...TASKS[0], branchName: ASKING }, ...TASKS.slice(1)]);
+  act(() => void vi.runOnlyPendingTimers());
+  expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+
+  select(1);
+  act(() => void vi.runOnlyPendingTimers());
+  expect(screen.getByText("second")).toHaveFocus();
 });
 
 it("scrolls a revealed card back into view when rows above it change height", async () => {

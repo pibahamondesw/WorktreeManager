@@ -1,5 +1,6 @@
 import { ReactNode, RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../ui/Button";
+import { DiscardChangesConfirmation } from "../ui/DiscardChangesConfirmation";
 import { ChevronLeftIcon, CloseIcon, DocumentIcon, RefreshIcon, SpinnerIcon } from "../ui/Icons";
 import { MarkdownText } from "./ChatItemView";
 import { FilePreview } from "./FilePreview";
@@ -356,19 +357,10 @@ export function MarkdownPreviewPanel({
         </p>
       )}
       {confirmingClose && (
-        <div
-          role="alertdialog"
-          aria-label="Unsaved changes"
-          className="flex items-center gap-2 border-t border-border px-4 py-2 text-xs"
-        >
-          <span className="flex-1 text-text-primary">Discard your unsaved changes?</span>
-          <Button variant="ghost" size="sm" onClick={() => setConfirmingClose(false)}>
-            Keep editing
-          </Button>
-          <Button variant="danger" size="sm" onClick={onClose}>
-            Discard
-          </Button>
-        </div>
+        <DiscardChangesConfirmation
+          onKeepEditing={() => setConfirmingClose(false)}
+          onDiscard={onClose}
+        />
       )}
       {(error || saveError) && (
         <p role="alert" className="px-4 py-2 text-xs text-danger select-text">

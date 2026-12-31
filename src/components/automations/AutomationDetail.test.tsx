@@ -432,13 +432,16 @@ it("archives after naming the automations that mention it, and explains a refusa
   });
   renderView();
 
-  fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+  const archive = screen.getByRole("button", { name: "Archive" });
+  archive.focus();
+  fireEvent.click(archive);
   expect(
     await screen.findByText("release mentions it in scripts/next.sh, AUTOMATION.md")
   ).toBeInTheDocument();
   expect(invoke).toHaveBeenCalledWith("automation_references", { name: "pr-babysitter" });
   fireEvent.click(screen.getByRole("button", { name: "Keep" }));
   expect(screen.queryByText(/release mentions it/)).not.toBeInTheDocument();
+  expect(archive).toHaveFocus();
   expect(invoke).not.toHaveBeenCalledWith("automation_archive", expect.anything());
 
   fireEvent.click(screen.getByRole("button", { name: "Archive" }));

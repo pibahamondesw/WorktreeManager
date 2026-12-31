@@ -12,7 +12,7 @@ import { AutomationDetail } from "./AutomationDetail";
 import { AutomationInbox } from "./AutomationInbox";
 import { OpenConversation, OpenConversationContext } from "./openConversation";
 import { AutomationTasksContext } from "./automationTasks";
-import { DiscardStepsConfirmation } from "./DiscardStepsConfirmation";
+import { DiscardChangesConfirmation } from "../ui/DiscardChangesConfirmation";
 import { UnsavedStepsContext } from "./unsavedSteps";
 import { InboxItem } from "../../services/automationInbox";
 import { useSlackEventsOff } from "../../hooks/useSlackEventsOff";
@@ -169,7 +169,7 @@ export function AutomationsModal({
                 </div>
               </div>
               {pendingLeave && (
-                <DiscardStepsConfirmation
+                <DiscardChangesConfirmation
                   onKeepEditing={() => setPendingLeave(null)}
                   onDiscard={pendingLeave}
                 />

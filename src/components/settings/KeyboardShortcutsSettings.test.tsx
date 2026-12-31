@@ -51,6 +51,36 @@ it("captures without executing commands and confirms reassignment before saving"
   );
   await waitFor(() => expect(isShortcutCaptureActive()).toBe(false));
 });
+it.each<[string, () => void]>([
+  ["its button", () => fireEvent.click(screen.getByRole("button", { name: /^Cancel reassign/ }))],
+  ["Escape", () => fireEvent.keyDown(document.activeElement!, { key: "Escape" })],
+])("cancels a reassignment with %s and keeps recording", async (_, cancel) => {
+  const operations = mount();
+  await record("l");
+  cancel();
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "Record shortcut" })).toBeInTheDocument();
+  expect(operations.updateShortcut).not.toHaveBeenCalled();
+});
+it("shows a failed reassignment once, next to its question", async () => {
+  const operations = mount();
+  operations.updateShortcut.mockRejectedValue(new Error("Disk unavailable"));
+  await record("l");
+  const confirmation = screen.getByRole("alertdialog");
+  fireEvent.click(within(confirmation).getByRole("button", { name: "Reassign" }));
+  expect(await within(confirmation).findByRole("alert")).toHaveTextContent("Disk unavailable");
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
+});
+it("shows a failed restore next to its question even with a shortcut selected", async () => {
+  const operations = mount();
+  operations.resetShortcuts.mockRejectedValue(new Error("Disk unavailable"));
+  fireEvent.click(screen.getByRole("button", { name: "Change New task (Task list)" }));
+  fireEvent.click(screen.getByRole("button", { name: "Restore all" }));
+  const confirmation = screen.getByRole("alertdialog");
+  fireEvent.click(within(confirmation).getByRole("button", { name: "Restore all" }));
+  expect(await within(confirmation).findByRole("alert")).toHaveTextContent("Disk unavailable");
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
+});
 it("does not write duplicates and Escape cancels capture", async () => {
   const operations = mount();
   await record("n");
@@ -89,7 +119,13 @@ it("filters customized and unassigned entries and confirms restore all", async (
   expect(screen.queryByText("Copy branch name")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Restore all" }));
   expect(operations.resetShortcuts).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Confirm restore" }));
+  const confirmation = screen.getByRole("alertdialog", { name: "Restore all shortcuts" });
+  fireEvent.click(within(confirmation).getByRole("button", { name: "Cancel" }));
+  expect(confirmation).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Restore all" }));
+  fireEvent.click(
+    within(screen.getByRole("alertdialog")).getByRole("button", { name: "Restore all" })
+  );
   await waitFor(() => expect(operations.resetShortcuts).toHaveBeenCalledOnce());
 });
 

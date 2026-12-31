@@ -86,6 +86,26 @@ describe("Escape", () => {
     expect(right).toHaveBeenCalledOnce();
   });
 
+  it("skips a layer left open in a view that is hidden", () => {
+    const [behind, shown] = [vi.fn(), vi.fn()];
+    const view = (hidden: boolean) => (
+      <>
+        <Layer name="Shown" onClose={shown} />
+        <div hidden={hidden}>
+          <Layer name="Behind" onClose={behind} />
+        </div>
+      </>
+    );
+    const { rerender } = render(view(true));
+    escape(document.body);
+    expect(shown).toHaveBeenCalledOnce();
+    expect(behind).not.toHaveBeenCalled();
+
+    rerender(view(false));
+    escape(document.body);
+    expect(behind).toHaveBeenCalledOnce();
+  });
+
   it("is left to a field that uses it, to compositions and to combinations", () => {
     const onClose = vi.fn();
     render(
