@@ -11,6 +11,7 @@ use tauri::Manager;
 use super::api::{PipelineTrigger, Vcs, MAX_LOG_CHARS};
 use super::token::{circleci_token_save, circleci_token_saved};
 use super::*;
+use crate::actions::polling::PolledTriggers;
 use crate::agent_catalog::{fixtures::missing_agents, AgentCatalog};
 use crate::definition::AutomationEntry;
 use crate::store::AutomationState;
@@ -115,6 +116,7 @@ impl Executor for FakeExecutor {
 /// Answers each path with what it was given, `{items: []}` otherwise, and records the paths.
 #[derive(Default)]
 struct FakeCircleci {
+    token: Mutex<Option<String>>,
     answers: Mutex<HashMap<String, Result<Value, ServiceError>>>,
     asked: Mutex<Vec<String>>,
 }
@@ -130,6 +132,10 @@ impl FakeCircleci {
 }
 
 impl CircleciApi for FakeCircleci {
+    fn token(&self) -> Option<String> {
+        self.token.lock().unwrap().clone()
+    }
+
     fn project_slug(&self, checkout: &str) -> Result<String, String> {
         match checkout {
             "/src/api" => Ok("gh/acme/api".into()),
@@ -156,7 +162,7 @@ struct Harness {
     scratch: Scratch,
     executor: FakeExecutor,
     circleci: Arc<FakeCircleci>,
-    triggers: CircleciTriggers,
+    triggers: PolledTriggers<CircleciTriggers>,
 }
 
 impl Harness {
@@ -165,7 +171,7 @@ impl Harness {
         Self {
             scratch: Scratch::new(),
             executor: FakeExecutor::default(),
-            triggers: CircleciTriggers::new(circleci.clone()),
+            triggers: PolledTriggers::new(CircleciTriggers::new(circleci.clone())),
             circleci,
         }
     }
@@ -1041,6 +1047,25 @@ fn a_failed_request_tells_its_kind() {
 }
 
 #[test]
+fn another_token_does_not_wait_for_what_the_previous_one_could_not_read() {
+    let mut harness = Harness::new();
+    harness.scratch.define("listener", LISTENER);
+    harness.scratch.set_state("listener", true, Some(T0));
+    let failed = Err("CircleCI answered 500".into());
+    harness
+        .circleci
+        .answer("/v2/project/gh/acme/api/pipeline", failed);
+    harness.poll(0);
+    harness.poll(60);
+    assert_eq!(harness.circleci.asked().len(), 1);
+
+    *harness.circleci.token.lock().unwrap() = Some("CCIPAT_other".into());
+    harness.poll(61);
+
+    assert_eq!(harness.circleci.asked().len(), 1);
+}
+
+#[test]
 fn a_rate_limited_poll_waits_as_long_as_circleci_asks() {
     let mut harness = Harness::new();
     harness.scratch.define("listener", LISTENER);
@@ -1057,4 +1082,13 @@ fn a_rate_limited_poll_waits_as_long_as_circleci_asks() {
     assert_eq!(harness.circleci.asked().len(), 0);
     harness.poll(1800);
     assert_eq!(harness.circleci.asked().len(), 1);
+}
+
+#[test]
+fn the_token_requests_are_made_with_tells_when_it_changes() {
+    assert_eq!(
+        RestCircleci::new(token(Ok(Some(TOKEN)))).token().as_deref(),
+        Some(TOKEN)
+    );
+    assert_eq!(RestCircleci::new(token(Ok(None))).token(), None);
 }

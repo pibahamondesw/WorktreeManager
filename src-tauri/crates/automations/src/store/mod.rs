@@ -15,6 +15,7 @@ use super::instants::rfc3339;
 use super::variables::Values;
 use events::{parse_log, reduce, ItemState, LoggedEvent, RunEvent, RunState, RunTrigger};
 use wtm_base::app_data::AppData;
+use wtm_base::service::Service;
 
 const EVENTS_FILE: &str = "events.jsonl";
 const PAYLOAD_FILE: &str = "payload.json";
@@ -254,6 +255,16 @@ impl Default for AutomationState {
 }
 
 impl AutomationState {
+    /// Drops what the event triggers of `service` have seen; whether there was anything.
+    pub fn forget_seen(&mut self, service: Service) -> bool {
+        match service {
+            Service::Linear => self.linear_cursor.take().is_some(),
+            Service::Github => !std::mem::take(&mut self.github_cursor).is_empty(),
+            Service::Circleci => self.circleci_cursor.take().is_some(),
+            Service::Slack => self.slack_cursor.take().is_some(),
+        }
+    }
+
     pub fn changed_variables(&self) -> Values {
         self.variables
             .iter()

@@ -141,6 +141,10 @@ The app reports these events with `source: app`. Each carries its task, and the 
 - Runs fired by events for one task serialize: `concurrency.max_runs` counts the active runs for that task, unless [`concurrency.key`](#concurrency) says otherwise; the `active` pool still counts every run.
 - `target.task: existing` without `existing_task` works in the event's task. A Test run carries no event, so it takes the task to work in from the app's task picker or `wtm automation run <name> --test --task <id>`, and is refused without one. It reuses only a payload of that task, so a task the automation never fired for needs `--payload`; only publish effects are staged, so the agent's commits in that task are real.
 
+#### Events of external services
+
+Linear, GitHub, CircleCI and Slack are each polled on their own, so one that fails, or a workspace, repository, project or channel that does, holds back none of the others. Saving another Linear key, CircleCI token or Slack user token polls with it within a minute, without waiting out what the previous one could not read; GitHub is read with `gh`, which keeps its own credential.
+
 #### Linear events
 
 With `source: linear`, the app polls Linear with the Linear key of the target workspace, read from Keychain, once a minute and waiting what Linear asks when it limits the rate and backing off up to 15 minutes after other failures. It only polls workspaces with an enabled automation listening, from the app process, so it works with the window hidden. The run gets the issue and the change as its payload (untrusted), and no task.

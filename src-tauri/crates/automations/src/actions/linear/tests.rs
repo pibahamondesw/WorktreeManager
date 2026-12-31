@@ -10,6 +10,7 @@ use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 
 use super::graphql::{Assignee, HistoryEntry, Label, Named, Team};
 use super::*;
+use crate::actions::polling::PolledTriggers;
 use crate::agent_catalog::{fixtures::missing_agents, AgentCatalog};
 use crate::definition::AutomationEntry;
 use crate::store::AutomationState;
@@ -103,6 +104,7 @@ impl Executor for FakeExecutor {
 
 #[derive(Default)]
 struct FakeLinear {
+    key: Mutex<Option<String>>,
     answers: Mutex<VecDeque<Result<UpdatedIssues, ServiceError>>>,
     asked: Mutex<Vec<(String, Value)>>,
 }
@@ -118,6 +120,10 @@ impl FakeLinear {
 }
 
 impl LinearIssues for FakeLinear {
+    fn key(&self, _workspace_id: &str) -> Option<String> {
+        self.key.lock().unwrap().clone()
+    }
+
     fn updated(&self, workspace_id: &str, filter: &Value) -> Result<UpdatedIssues, ServiceError> {
         self.asked
             .lock()
@@ -135,7 +141,7 @@ struct Harness {
     scratch: Scratch,
     executor: FakeExecutor,
     linear: Arc<FakeLinear>,
-    triggers: LinearTriggers,
+    triggers: PolledTriggers<LinearTriggers>,
 }
 
 impl Harness {
@@ -144,7 +150,7 @@ impl Harness {
         Self {
             scratch: Scratch::new(),
             executor: FakeExecutor::default(),
-            triggers: LinearTriggers::new(linear.clone()),
+            triggers: PolledTriggers::new(LinearTriggers::new(linear.clone())),
             linear,
         }
     }
@@ -863,6 +869,24 @@ fn a_failed_query_tells_its_kind() {
 }
 
 #[test]
+fn another_key_does_not_wait_for_what_the_previous_one_could_not_read() {
+    let mut harness = Harness::new();
+    harness.scratch.define("listener", LISTENER);
+    harness.scratch.set_state("listener", true, Some(T0));
+    let wait = std::time::Duration::from_secs(1800);
+    let limited = ServiceError::rate_limited(Service::Linear, "requests", Some(wait));
+    harness.linear.answer(Err(limited));
+    harness.poll(0);
+    harness.poll(60);
+    assert_eq!(harness.linear.asked().len(), 1);
+
+    *harness.linear.key.lock().unwrap() = Some("lin_api_other".into());
+    harness.poll(120);
+
+    assert_eq!(harness.linear.asked().len(), 1);
+}
+
+#[test]
 fn a_rate_limited_poll_waits_as_long_as_linear_asks() {
     let mut harness = Harness::new();
     harness.scratch.define("listener", LISTENER);
@@ -877,4 +901,13 @@ fn a_rate_limited_poll_waits_as_long_as_linear_asks() {
     assert_eq!(harness.linear.asked().len(), 0);
     harness.poll(1800);
     assert_eq!(harness.linear.asked().len(), 1);
+}
+
+#[test]
+fn the_key_of_a_workspace_tells_when_it_changes() {
+    let key = |saved| GraphqlLinear::new(keychain(saved)).key("w1");
+    let bundle = r#"{"workspaces":{"w1":"lin_api_secret123"}}"#;
+
+    assert_eq!(key(Ok(Some(bundle))).as_deref(), Some(KEY));
+    assert_eq!(key(Err("Keychain is locked")), None);
 }

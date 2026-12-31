@@ -52,6 +52,7 @@ impl Connection for FakeConnection {
 
 enum Open {
     NoToken,
+    Panics,
     Fails(&'static str),
     Connects(Vec<Step>, bool),
 }
@@ -64,8 +65,10 @@ struct FakeApi {
 
 impl SocketApi for FakeApi {
     fn open(&self) -> Result<Option<Box<dyn Connection>>, String> {
-        match self.opens.lock().unwrap().pop_front().expect("an open") {
+        let next = self.opens.lock().unwrap().pop_front();
+        match next.expect("an open") {
             Open::NoToken => Ok(None),
+            Open::Panics => panic!("a bug"),
             Open::Fails(error) => Err(error.into()),
             Open::Connects(steps, send_fails) => Ok(Some(Box::new(FakeConnection {
                 steps: steps.into(),
@@ -126,6 +129,18 @@ fn envelope(id: &str, kind: &str, payload: Value) -> Step {
 
 fn callback(text: &str) -> Value {
     json!({ "type": "event_callback", "event": { "type": "message", "text": text } })
+}
+
+#[test]
+fn a_socket_that_panics_opens_again_after_a_while() {
+    let hello = Step::Frame(json!({ "type": "hello" }));
+    let steps = vec![hello, Step::Unwant];
+    let mut harness = Harness::new(vec![Open::Panics, Open::Connects(steps, false)]);
+    harness.state.set_live(true);
+
+    assert_eq!(harness.step(), Duration::from_millis(2 * RETRY_MS));
+    assert!(!harness.state.live());
+    assert_eq!(harness.step(), Duration::ZERO);
 }
 
 #[test]

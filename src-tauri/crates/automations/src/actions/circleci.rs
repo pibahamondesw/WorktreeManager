@@ -1,11 +1,11 @@
 //! CircleCI workflows and jobs that fail or finish fire the automations whose `event` triggers
-//! match them, whatever started their pipeline: a pull request, a push to main or a schedule.
-//! Each CircleCI project an enabled automation listens to is polled with the owner's personal
-//! token once a minute, backing off as the Linear triggers do. A poll reads the
-//! pipelines of the last hours, skipping those already seen finished, with their workflows and the
-//! jobs of the workflows that need them. Each automation keeps the instant up to which it has
-//! seen workflows and jobs stop as its cursor: the first poll after it is enabled only records
-//! one, and pausing it drops it, so outcomes meanwhile never fire it.
+//! match them, whatever started their pipeline: a pull request, a push to main or a schedule. Each
+//! CircleCI project an enabled automation listens to is polled with the owner's personal token
+//! once a minute. A poll reads the pipelines of the last hours, skipping those already seen
+//! finished, with their workflows and the jobs of the workflows that need them. Each automation
+//! keeps the instant up to which it has seen workflows and jobs stop as its cursor: the first poll
+//! after it is enabled only records one, and pausing it drops it, so outcomes meanwhile never fire
+//! it.
 
 mod api;
 #[cfg(test)]
@@ -15,21 +15,17 @@ pub mod token;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use jiff::SignedDuration;
-use serde_json::json;
 
 use super::events::EventRun;
-use super::fire::{fire_trigger, Fired, FiredRun};
+use super::polling::{Enabled, Firing, Listening, PolledService};
 use super::*;
 use crate::definition::{CircleciEventKind, CircleciEventTrigger, TargetRepo, CIRCLECI_OWNER};
 use crate::instants::{parse_rfc3339, rfc3339_millis};
-use crate::watchers::retry_ms;
 pub use api::{CircleciApi, RestCircleci, TokenReader};
 use api::{CircleciReader, Job, Pipeline, Workflow};
 pub use token::{CircleciToken, SecretItem};
-use wtm_base::service::ServiceError;
+use wtm_base::service::{Service, ServiceError};
 
-const INTERVAL_MS: u64 = 60 * 1000;
-const MAX_BACKOFF_MS: u64 = 15 * 60 * 1000;
 /// How far back a poll reads pipelines: workflows of older ones that are still running are lost.
 const LOOKBACK_HOURS: i64 = 6;
 /// A pipeline whose workflows all stopped this long ago is not read again.
@@ -62,24 +58,18 @@ const FAILED: [&str; 5] = [
 /// Polls CircleCI for the automations listening to it, one project at a time.
 pub struct CircleciTriggers {
     reader: CircleciReader,
-    polls: HashMap<String, Poll>,
+    /// The pipelines of each project whose workflows all stopped a while ago: nothing new comes from
+    /// them.
+    settled: HashMap<String, HashSet<String>>,
     /// The project slug of each target repository, by id, or why it has none.
     projects: HashMap<String, Result<String, String>>,
     /// The log excerpt of each failed job read, by project and job id.
     logs: HashMap<String, HashMap<String, Option<String>>>,
 }
 
-#[derive(Default)]
-struct Poll {
-    due_at_ms: i64,
-    failures: u32,
-    /// Pipelines whose workflows all stopped a while ago: nothing new comes from them.
-    settled: HashSet<String>,
-}
-
 /// An enabled automation listening to one project, the target repository behind it if any, and
 /// its cursor.
-struct Listener<'a> {
+pub(super) struct Listener<'a> {
     definition: &'a AutomationDefinition,
     repo: Option<&'a TargetRepo>,
     cursor: Option<String>,
@@ -134,112 +124,10 @@ impl CircleciTriggers {
     pub fn new(api: Arc<dyn CircleciApi>) -> Self {
         Self {
             reader: CircleciReader::new(api),
-            polls: HashMap::new(),
+            settled: HashMap::new(),
             projects: HashMap::new(),
             logs: HashMap::new(),
         }
-    }
-
-    /// Polls the projects that are due and fires the automations their outcomes match.
-    pub fn poll(
-        &mut self,
-        store: &RunStore,
-        executor: &dyn Executor,
-        definitions: &[&AutomationDefinition],
-        now: Timestamp,
-    ) -> Vec<EventRun> {
-        let now_ms = now.as_millisecond();
-        let mut runs = Vec::new();
-        for (slug, listeners) in self.listening(store, definitions) {
-            let poll = self.polls.entry(slug.clone()).or_default();
-            if now_ms < poll.due_at_ms {
-                continue;
-            }
-            poll.due_at_ms = now_ms + INTERVAL_MS as i64;
-            let watched = watched(store, listeners, &slug, now);
-            let Some(since) = watched.iter().map(|(_, cursor)| *cursor).min() else {
-                continue;
-            };
-            match self.read(&slug, &watched, since, now) {
-                Ok(activity) => {
-                    self.polls.entry(slug.clone()).or_default().failures = 0;
-                    let polled = format!(
-                        "Polled CircleCI for {slug}: {} pipelines to read",
-                        activity.pipelines.len()
-                    );
-                    log::info!("{polled}");
-                    for watcher in &watched {
-                        runs.extend(
-                            self.fire_outcomes(store, executor, watcher, &slug, &activity, now),
-                        );
-                        advance(store, watcher.0.definition, watcher.1, now);
-                    }
-                    self.forget_logs(&slug, &activity);
-                }
-                Err(error) => {
-                    let poll = self.polls.entry(slug.clone()).or_default();
-                    poll.failures += 1;
-                    poll.due_at_ms = now_ms
-                        + retry_ms(&error, INTERVAL_MS, poll.failures, MAX_BACKOFF_MS) as i64;
-                    let failed = format!("Polling CircleCI for {slug} failed: {error}");
-                    log::warn!("{failed}");
-                }
-            }
-        }
-        runs
-    }
-
-    /// The enabled automations with CircleCI event triggers, by the projects they listen to:
-    /// those their triggers name, and those of their target repositories when a trigger names
-    /// none. Paused ones drop their cursor.
-    fn listening<'a>(
-        &mut self,
-        store: &RunStore,
-        definitions: &[&'a AutomationDefinition],
-    ) -> BTreeMap<String, Vec<Listener<'a>>> {
-        let mut listening: BTreeMap<String, Vec<Listener<'a>>> = BTreeMap::new();
-        for definition in definitions {
-            let triggers = &definition.trigger.circleci_events;
-            if triggers.is_empty() {
-                continue;
-            }
-            let state = match store.state(&definition.name) {
-                Ok(state) => state,
-                Err(error) => {
-                    let unreadable = format!("CircleCI triggers of {}: {error}", definition.name);
-                    log::warn!("{unreadable}");
-                    continue;
-                }
-            };
-            if !state.enabled {
-                if state.circleci_cursor.is_some() {
-                    save_cursor(store, definition, None);
-                }
-                continue;
-            }
-            let defaults = triggers.iter().any(|trigger| trigger.project.is_none());
-            let mut projects: BTreeMap<String, Option<&'a TargetRepo>> = definition
-                .target
-                .repos
-                .iter()
-                .filter(|_| defaults)
-                .filter_map(|repo| Some((self.project(repo)?, Some(repo))))
-                .collect();
-            for slug in triggers
-                .iter()
-                .filter_map(|trigger| trigger.project.as_ref())
-            {
-                projects.entry(slug.clone()).or_insert(None);
-            }
-            for (slug, repo) in projects {
-                listening.entry(slug).or_default().push(Listener {
-                    definition,
-                    repo,
-                    cursor: state.circleci_cursor.clone(),
-                });
-            }
-        }
-        listening
     }
 
     /// The project of `repo`'s checkout, resolved once; why not is logged once.
@@ -279,7 +167,7 @@ impl CircleciTriggers {
         } else {
             None
         };
-        let settled = &self.polls.entry(slug.to_string()).or_default().settled;
+        let settled = self.settled.entry(slug.into()).or_default();
         let listed = self
             .reader
             .pipelines(slug, now - SignedDuration::from_hours(LOOKBACK_HOURS))?;
@@ -320,52 +208,29 @@ impl CircleciTriggers {
                 workflows,
             });
         }
-        let poll = self.polls.entry(slug.to_string()).or_default();
-        poll.settled.retain(|id| listed.iter().any(|p| &p.id == id));
-        let settled_before = now - SignedDuration::from_mins(SETTLED_MINUTES);
-        for run in pipelines
-            .iter()
-            .filter(|run| has_settled(run, settled_before))
-        {
-            poll.settled.insert(run.pipeline.id.clone());
-        }
+        settled.retain(|id| listed.iter().any(|p| &p.id == id));
         Ok(Activity { pipelines, me })
     }
 
     /// Fires `listener` once for each outcome after its cursor its triggers match.
     fn fire_outcomes(
         &mut self,
-        store: &RunStore,
-        executor: &dyn Executor,
+        firing: &Firing,
         (listener, cursor): &(Listener, Timestamp),
         slug: &str,
         activity: &Activity,
-        now: Timestamp,
     ) -> Vec<EventRun> {
-        let cursor = *cursor;
         let definition = listener.definition;
         let mut runs = Vec::new();
-        for outcome in outcomes(activity, cursor) {
-            let Some(kind) = definition
+        for outcome in outcomes(activity, *cursor) {
+            let matching = definition
                 .trigger
                 .circleci_events
                 .iter()
-                .find(|trigger| matches(trigger, listener, slug, &outcome, &activity.me))
-                .map(|trigger| trigger.kind)
-            else {
-                continue;
-            };
-            let payload = self.payload(kind, listener.repo, slug, &outcome);
-            match fire(store, executor, definition, &outcome, payload, now) {
-                Ok(fired) => runs.push(EventRun {
-                    automation: definition.name.clone(),
-                    fired,
-                }),
-                Err(error) => {
-                    let key = trigger_key(&outcome);
-                    let not_fired = format!("{} could not fire on {key}: {error}", definition.name);
-                    log::warn!("{not_fired}");
-                }
+                .find(|trigger| matches(trigger, listener, slug, &outcome, &activity.me));
+            if let Some(trigger) = matching {
+                let payload = self.payload(trigger.kind, listener.repo, slug, &outcome);
+                runs.extend(firing.fire(definition, trigger_key(&outcome), payload));
             }
         }
         runs
@@ -384,7 +249,6 @@ impl CircleciTriggers {
         let pipeline_url = format!("{}/{}", app_url(slug), pipeline.number);
         let workflow_url = format!("{pipeline_url}/workflows/{}", workflow.id);
         let mut payload = json!({
-            "source": "circleci",
             "type": kind.name(),
             "project": {
                 "slug": slug,
@@ -459,6 +323,17 @@ impl CircleciTriggers {
             .clone()
     }
 
+    /// Skips from now on the pipelines that have settled, once their outcomes fired.
+    fn settle(&mut self, slug: &str, activity: &Activity, now: Timestamp) {
+        let settled_before = now - SignedDuration::from_mins(SETTLED_MINUTES);
+        let settled = activity
+            .pipelines
+            .iter()
+            .filter(|run| has_settled(run, settled_before))
+            .map(|run| run.pipeline.id.clone());
+        self.settled.entry(slug.into()).or_default().extend(settled);
+    }
+
     /// Logs are kept while their pipeline is still read.
     fn forget_logs(&mut self, slug: &str, activity: &Activity) {
         let jobs: HashSet<&str> = activity
@@ -474,29 +349,83 @@ impl CircleciTriggers {
     }
 }
 
-/// The listeners that already have a cursor; the others get one now and start on the next poll.
-fn watched<'a>(
-    store: &RunStore,
-    listeners: Vec<Listener<'a>>,
-    slug: &str,
-    now: Timestamp,
-) -> Vec<(Listener<'a>, Timestamp)> {
-    let mut watched = Vec::new();
-    for listener in listeners {
-        match listener.cursor.as_deref().and_then(instant) {
-            Some(cursor) => watched.push((listener, cursor)),
-            None => {
-                let started = format!(
-                    "CircleCI triggers of {} start on {slug} after {}",
-                    listener.definition.name,
-                    stamp(now)
-                );
-                log::info!("{started}");
-                save_cursor(store, listener.definition, Some(stamp(now)));
+impl PolledService for CircleciTriggers {
+    const SERVICE: Service = Service::Circleci;
+    type Listener<'a> = Listener<'a>;
+
+    /// By the projects they listen to: those their triggers name, and those of their target
+    /// repositories when a trigger names none.
+    fn listening<'a>(
+        &mut self,
+        _firing: &Firing,
+        enabled: Vec<Enabled<'a>>,
+    ) -> Listening<Listener<'a>> {
+        let mut listening: Listening<Listener<'a>> = Listening::new();
+        for (definition, state) in enabled {
+            let triggers = &definition.trigger.circleci_events;
+            let defaults = triggers.iter().any(|trigger| trigger.project.is_none());
+            let mut projects: BTreeMap<String, Option<&'a TargetRepo>> = definition
+                .target
+                .repos
+                .iter()
+                .filter(|_| defaults)
+                .filter_map(|repo| Some((self.project(repo)?, Some(repo))))
+                .collect();
+            for slug in triggers
+                .iter()
+                .filter_map(|trigger| trigger.project.as_ref())
+            {
+                projects.entry(slug.clone()).or_insert(None);
+            }
+            for (slug, repo) in projects {
+                listening.entry(slug).or_default().push(Listener {
+                    definition,
+                    repo,
+                    cursor: state.circleci_cursor.clone(),
+                });
             }
         }
+        listening
     }
-    watched
+
+    fn credential(&self, _slug: &str) -> Option<String> {
+        self.reader.token()
+    }
+
+    fn poll(
+        &mut self,
+        firing: &Firing,
+        slug: &str,
+        listeners: Vec<Listener>,
+    ) -> Result<Vec<EventRun>, ServiceError> {
+        let watched: Vec<(Listener, Timestamp)> = listeners
+            .into_iter()
+            .filter_map(|listener| {
+                let cursor = listener.cursor.as_deref();
+                let seen = firing.seen_until(listener.definition, cursor, slug, |state, now| {
+                    state.circleci_cursor = Some(now);
+                })?;
+                Some((listener, seen))
+            })
+            .collect();
+        let Some(since) = watched.iter().map(|(_, cursor)| *cursor).min() else {
+            return Ok(Vec::new());
+        };
+        let activity = self.read(slug, &watched, since, firing.now)?;
+        let polled = format!(
+            "Polled CircleCI for {slug}: {} pipelines to read",
+            activity.pipelines.len()
+        );
+        log::info!("{polled}");
+        let mut runs = Vec::new();
+        for watcher in &watched {
+            runs.extend(self.fire_outcomes(firing, watcher, slug, &activity));
+            advance(firing, watcher.0.definition, watcher.1);
+        }
+        self.settle(slug, &activity, firing.now);
+        self.forget_logs(slug, &activity);
+        Ok(runs)
+    }
 }
 
 /// Every workflow stopped, the last one before `settled_before`, or the pipeline made none.
@@ -601,48 +530,13 @@ fn branch_matches(wanted: &str, branch: &str) -> bool {
 }
 
 /// Moves the cursor to a while before this poll, never back.
-fn advance(store: &RunStore, definition: &AutomationDefinition, cursor: Timestamp, now: Timestamp) {
-    let trailing = now - SignedDuration::from_mins(CURSOR_LAG_MINUTES);
+fn advance(firing: &Firing, definition: &AutomationDefinition, cursor: Timestamp) {
+    let trailing = firing.now - SignedDuration::from_mins(CURSOR_LAG_MINUTES);
     if trailing > cursor {
-        save_cursor(store, definition, Some(stamp(trailing)));
+        firing.save(definition, |state| {
+            state.circleci_cursor = Some(stamp(trailing));
+        });
     }
-}
-
-fn save_cursor(store: &RunStore, definition: &AutomationDefinition, cursor: Option<String>) {
-    let saved = store.writer(&definition.name).and_then(|writer| {
-        let mut state = store.state(&definition.name)?;
-        state.circleci_cursor = cursor;
-        writer.save_state(&state)
-    });
-    if let Err(error) = saved {
-        let unsaved = format!("CircleCI cursor of {} not saved: {error}", definition.name);
-        log::warn!("{unsaved}");
-    }
-}
-
-fn fire(
-    store: &RunStore,
-    executor: &dyn Executor,
-    definition: &AutomationDefinition,
-    outcome: &Outcome,
-    payload: Value,
-    now: Timestamp,
-) -> Result<FiredRun, String> {
-    check_payload(Some(&payload))?;
-    let trigger = RunTrigger {
-        source: RunSource::Event,
-        trigger_key: trigger_key(outcome),
-        scheduled_for: None,
-        definition_hash: Some(definition.hash.clone()),
-        test: false,
-        task_id: None,
-    };
-    let fired = Fired {
-        trigger,
-        payload: Some(payload),
-        now,
-    };
-    fire_trigger(store, executor, definition, fired)
 }
 
 /// `circleci:<workflow id>:<status>`, with the job id before the status for jobs. A rerun is a

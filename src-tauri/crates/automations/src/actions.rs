@@ -10,6 +10,7 @@ pub mod fire;
 pub mod github;
 pub mod intervene;
 pub mod linear;
+pub mod polling;
 pub mod queue;
 pub mod slack;
 #[cfg(test)]
@@ -20,7 +21,7 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tauri::{AppHandle, Runtime, State};
 
 use super::concurrency::ConcurrencyKeys;
