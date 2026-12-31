@@ -287,6 +287,7 @@ pub async fn chat_history<R: Runtime>(
                             .and_then(|prior| prior.checkpoint.clone())
                     })?;
                     let setup = SessionSetup {
+                        agent: fork_owner.agent.clone(),
                         generation: fork_generation,
                         turns,
                         remember: fork_remember,

@@ -73,6 +73,7 @@ conformance! {
         a_refused_model_shows_and_the_chat_keeps_the_one_it_had,
         lines_that_are_not_messages_are_skipped,
         a_crash_tells_why_and_the_conversation_reopens,
+        an_unreadable_message_fails_the_chat_and_the_conversation_reopens,
         a_chat_suspended_while_idle_goes_on_as_it_was_when_written_to,
         a_suspended_chat_goes_back_to_a_message,
     ],
@@ -722,6 +723,24 @@ fn a_crash_tells_why_and_the_conversation_reopens(chat: Chat) {
     chat.turn("second");
     assert_eq!(chat.conversation(), conversation);
     assert_eq!(chat.user_messages(), ["first", "second"]);
+}
+
+fn an_unreadable_message_fails_the_chat_and_the_conversation_reopens(chat: Chat) {
+    chat.open();
+    chat.turn("first");
+    let conversation = chat.conversation();
+    chat.start_long_turn("pause");
+    let session = chat.session();
+    session.shared.lock().unwrap().provider = Box::new(tests::Echo { broken: true });
+    fs::write(chat.dir.join("release"), "").unwrap();
+    chat.wait_until("the session failed", |chat| !chat.status.is_live());
+    let snapshot = chat.snapshot();
+    assert!(
+        matches!(snapshot.status, ChatStatus::Failed { message } if message.contains("could not read"))
+    );
+    chat.open();
+    chat.turn("second");
+    assert_eq!(chat.conversation(), conversation);
 }
 
 fn forks_before_a_message(chat: Chat) {

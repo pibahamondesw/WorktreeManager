@@ -20,6 +20,9 @@ mod elicitation_tests;
 pub use pastes::purge_stale_chat_pastes;
 #[cfg(test)]
 mod conformance_tests;
+mod containment;
+#[cfg(test)]
+mod containment_tests;
 mod conversations;
 mod detail;
 mod file_preview;
@@ -83,6 +86,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use super::agents::alerts;
 use super::agents::permission::{PendingResolution, PermissionPolicy};
 use super::agents::{AgentAdapter, Agents, ChatRequest};
+use containment::{completes, locked, message_type};
 use conversations::{Conversation, ConversationStore};
 use detail::DetailView;
 use handoff::{Handoff, HandoffLink, HandoffStore};
@@ -604,22 +608,19 @@ fn watch_unanswered(
 }
 
 /// Hands the provider what its agent raised outside stdio, until the session ends.
-fn watch_side_channel(
-    shared: &Mutex<Shared>,
-    signals: &std::sync::mpsc::Receiver<()>,
-    conversation: &dyn Fn(KeptConversation),
-    notify: &Notify,
-) {
+fn watch_side_channel(session: &ChatSession, signals: &std::sync::mpsc::Receiver<()>) {
     loop {
-        let signal = signals.recv_timeout(PENDING_CHECK_MAX);
-        let mut state = shared.lock().unwrap();
-        if !state.snapshot.status.is_live() {
+        let signaled = signals.recv_timeout(PENDING_CHECK_MAX).is_ok();
+        let goes_on = session.receive(
+            || "side channel".into(),
+            |state, out| {
+                if signaled {
+                    state.provider.poll(out);
+                }
+            },
+        );
+        if !goes_on {
             return;
-        }
-        if signal.is_ok() {
-            let mut out = ProviderOutput::default();
-            state.provider.poll(&mut out);
-            state.commit(out, conversation, notify);
         }
     }
 }
@@ -644,6 +645,7 @@ fn flush_live_batches(shared: &Mutex<Shared>, wake: &Condvar) {
 
 #[derive(Clone)]
 pub struct ChatSession {
+    agent: String,
     shared: Arc<Mutex<Shared>>,
     process: Arc<Mutex<Option<OwnedProcess>>>,
     remember: Remember,
@@ -660,6 +662,7 @@ fn publishing(published: Arc<Mutex<ChatActivity>>, notify: Notify) -> Notify {
 }
 
 struct SessionSetup {
+    agent: String,
     generation: u64,
     turns: turns::TurnTracker,
     remember: Remember,
@@ -716,6 +719,7 @@ impl ChatSession {
         setup: SessionSetup,
     ) -> Result<Self, String> {
         let SessionSetup {
+            agent,
             generation,
             turns,
             remember,
@@ -742,6 +746,7 @@ impl ChatSession {
         let shared = Arc::new(Mutex::new(shared));
         let process = Arc::new(Mutex::new(Some(process)));
         let session = Self {
+            agent,
             shared,
             process,
             remember,
@@ -795,12 +800,8 @@ impl ChatSession {
 
         let side_channel = session.shared.lock().unwrap().provider.side_channel();
         if let Some(signals) = side_channel {
-            let (shared, remember, notify) = (
-                session.shared.clone(),
-                session.remember.clone(),
-                session.notify.clone(),
-            );
-            thread::spawn(move || watch_side_channel(&shared, &signals, &*remember, &notify));
+            let session = session.clone();
+            thread::spawn(move || watch_side_channel(&session, &signals));
         }
 
         if let Some(policy) = idle {
@@ -808,28 +809,20 @@ impl ChatSession {
             thread::spawn(move || idle::watch(&session, &policy, idle_compaction::CHECK_INTERVAL));
         }
 
-        let (shared, process, remember, notify) = (
-            session.shared.clone(),
-            session.process.clone(),
-            session.remember.clone(),
-            session.notify.clone(),
-        );
+        let reader = session.clone();
         thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                let mut state = shared.lock().unwrap();
-                if !state.snapshot.status.is_live() {
+                let goes_on = reader.receive(
+                    || message_type(&line),
+                    |state, out| state.provider.handle_line(&line, &state.snapshot, out),
+                );
+                if !goes_on {
                     break;
                 }
-                let mut out = ProviderOutput::default();
-                let Shared {
-                    provider, snapshot, ..
-                } = &mut *state;
-                provider.handle_line(&line, snapshot, &mut out);
-                state.commit(out, &*remember, &notify);
             }
-            let code = wait_for_exit(&process);
+            let code = wait_for_exit(&reader.process);
             let _ = stderr_read.recv_timeout(STDERR_DRAIN_WAIT);
-            let mut state = shared.lock().unwrap();
+            let mut state = reader.shared.lock().unwrap();
             if !state.snapshot.status.is_live() {
                 return;
             }
@@ -845,15 +838,8 @@ impl ChatSession {
                     },
                 },
             };
-            let mut out = ProviderOutput {
-                completes_turn: state.turns.turn_open(),
-                ..Default::default()
-            };
-            state.provider.shutdown("transport disconnected", &mut out);
-            out.writes.clear();
-            out.status(status);
-            state.stdin = None;
-            state.commit(out, &*remember, &notify);
+            let reason = "transport disconnected";
+            state.end(reason, status, &reader.remember, &reader.notify);
         });
         Ok(session)
     }
@@ -1000,9 +986,7 @@ impl ChatSession {
     }
 
     fn conversation(&self) -> Option<String> {
-        self.shared
-            .lock()
-            .unwrap()
+        locked(&self.shared)
             .turns
             .conversation()
             .map(str::to_string)
@@ -1023,12 +1007,15 @@ impl ChatSession {
         });
     }
 
+    /// Always stops the agent, even one whose session broke.
     fn terminate(&self) {
         let shells = {
-            let mut state = self.shared.lock().unwrap();
-            let mut out = ProviderOutput::default();
-            state.provider.shutdown("session closed", &mut out);
-            state.commit(out, &*self.remember, &self.notify);
+            let mut state = locked(&self.shared);
+            completes(|| {
+                let mut out = ProviderOutput::default();
+                state.provider.shutdown("session closed", &mut out);
+                state.commit(out, &*self.remember, &self.notify);
+            });
             state.replace_sink(None);
             state.stdin = None;
             let Shared {
@@ -1049,10 +1036,8 @@ impl ChatSession {
             std::mem::take(&mut state.shells)
         };
         drop(shells);
-        if let Some(mut process) = self.process.lock().unwrap().take() {
-            process.terminate();
-        }
-        self.shared.lock().unwrap().turns.complete_turn();
+        self.stop_agent();
+        locked(&self.shared).turns.complete_turn();
     }
 }
 
@@ -1117,7 +1102,7 @@ impl Sessions {
         self.sessions()
             .find(|(_, session)| {
                 session.status().is_open()
-                    && session.shared.lock().unwrap().turns.conversation() == Some(conversation_id)
+                    && session.conversation().as_deref() == Some(conversation_id)
             })
             .map(|(owner, _)| owner)
     }
@@ -1246,9 +1231,9 @@ impl Default for ChatRegistry {
 
 impl ChatRegistry {
     pub fn shutdown_all(&self) {
-        let sessions = std::mem::take(&mut *self.sessions.lock().unwrap());
+        let sessions = std::mem::take(&mut *locked(&self.sessions));
         for chat in sessions.0.into_values() {
-            chat.session.terminate();
+            completes(|| chat.session.terminate());
         }
     }
 
@@ -1261,10 +1246,7 @@ impl ChatRegistry {
     }
 
     fn live_conversations(&self) -> Vec<interrupted::InterruptedSession> {
-        let users: Vec<_> = self
-            .sessions
-            .lock()
-            .unwrap()
+        let users: Vec<_> = locked(&self.sessions)
             .sessions()
             .filter(|(owner, _)| owner.origin == ChatOrigin::User && !owner.is_side())
             .map(|(owner, session)| (owner.clone(), session.clone()))
@@ -1413,6 +1395,7 @@ fn session_setup<R: Runtime>(
     let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let checkpoints = checkpoints::Checkpoints::new(&app_data);
     Ok(SessionSetup {
+        agent: target.owner.agent.clone(),
         generation: registry.generation.fetch_add(1, Ordering::SeqCst) + 1,
         turns: turns::TurnTracker::new(checkpoints, target.folders.clone(), expected_conversation),
         remember: remember_conversation(&app_data, target, handoff_link),
@@ -2245,7 +2228,16 @@ pub(crate) mod tests {
 
     const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
 
-    struct Echo;
+    #[derive(Default)]
+    pub(super) struct Echo {
+        pub(super) broken: bool,
+    }
+
+    impl Echo {
+        fn work(&self) {
+            assert!(!self.broken, "broken by a message");
+        }
+    }
 
     fn checkpoint_session(
         fixture: &checkpoints::tests::Fixture,
@@ -2298,7 +2290,14 @@ pub(crate) mod tests {
             out.conversation = Some("conv".into());
             out.status(ChatStatus::Idle);
         }
+        fn shutdown(&mut self, _: &str, _: &mut ProviderOutput) {
+            self.work();
+        }
+        fn poll(&mut self, _: &mut ProviderOutput) {
+            self.work();
+        }
         fn handle_line(&mut self, line: &str, _: &ChatSnapshot, out: &mut ProviderOutput) {
+            self.work();
             out.upsert(ChatItem::new(line, ItemKind::Assistant, line));
         }
         fn send(
@@ -2364,11 +2363,12 @@ pub(crate) mod tests {
         remembered: Arc<Mutex<Vec<String>>>,
         statuses: Arc<Mutex<Vec<ChatStatus>>>,
     ) -> ChatSession {
-        let mut provider = Echo;
+        let mut provider = Echo::default();
         provider.require_selection(ModelSelection::default());
         let mut command = Command::new("/bin/sh");
         command.args(["-c", script]);
         let setup = SessionSetup {
+            agent: "claude".into(),
             generation: 7,
             turns: Default::default(),
             remember: Arc::new(move |kept| remembered.lock().unwrap().push(kept.id)),
@@ -2385,25 +2385,30 @@ pub(crate) mod tests {
     #[test]
     fn agents_without_a_queue_refuse_queued_message_actions() {
         let mut out = ProviderOutput::default();
-        assert!(Echo.steer_queued("x", &mut out).is_err());
-        assert!(Echo.unqueue("x", &mut out).is_err());
-        assert!(Echo.hold_queued("x", &mut out).is_err());
-        let release = Echo.release_queued("x", &QueuedEdit::default(), &mut out);
+        assert!(Echo::default().steer_queued("x", &mut out).is_err());
+        assert!(Echo::default().unqueue("x", &mut out).is_err());
+        assert!(Echo::default().hold_queued("x", &mut out).is_err());
+        let release = Echo::default().release_queued("x", &QueuedEdit::default(), &mut out);
         assert!(release.is_err());
-        Echo.steer("now", &mut out).unwrap();
+        Echo::default().steer("now", &mut out).unwrap();
         assert_eq!(out.writes, ["now"]);
     }
 
     #[test]
     fn agents_without_a_side_channel_raise_nothing_outside_stdio() {
         let mut out = ProviderOutput::default();
-        assert!(Echo.side_channel().is_none());
-        Echo.poll(&mut out);
+        let mut provider = claude::ClaudeProvider::new("conv".into());
+        assert!(provider.side_channel().is_none());
+        provider.poll(&mut out);
         assert!(out.events.is_empty());
     }
 
     pub(super) fn idle_after_turn(context_tokens: u64) -> (Shared, SystemTime) {
-        let mut shared = Shared::new(Box::new(Echo), ChatSnapshot::new(1), Default::default());
+        let mut shared = Shared::new(
+            Box::new(Echo::default()),
+            ChatSnapshot::new(1),
+            Default::default(),
+        );
         shared.snapshot.status = ChatStatus::Idle;
         shared.snapshot.controls.context = Some(model::ContextUsage {
             used: context_tokens,
@@ -2588,7 +2593,7 @@ pub(crate) mod tests {
 
     #[test]
     fn providers_may_leave_unattended_requests_undecided() {
-        assert!(Echo
+        assert!(Echo::default()
             .unattended_response(PendingDefault::Deny)
             .decision
             .is_none());
@@ -2669,6 +2674,7 @@ pub(crate) mod tests {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", &format!("printf '%s\\n' '{BASH_REQUEST}'; sleep 5")]);
         let setup = SessionSetup {
+            agent: "claude".into(),
             generation: 1,
             turns: Default::default(),
             remember: Arc::new(drop),
@@ -2701,7 +2707,11 @@ pub(crate) mod tests {
                     .push((activity.status, activity.background_agents))
             })
         };
-        let mut shared = Shared::new(Box::new(Echo), ChatSnapshot::new(1), Default::default());
+        let mut shared = Shared::new(
+            Box::new(Echo::default()),
+            ChatSnapshot::new(1),
+            Default::default(),
+        );
         let commit = |shared: &mut Shared, status: ChatStatus, background_agents: Option<bool>| {
             let mut out = ProviderOutput {
                 background_agents,
@@ -2744,7 +2754,11 @@ pub(crate) mod tests {
                 notified.lock().unwrap().push(activity.has_error);
             })
         };
-        let mut shared = Shared::new(Box::new(Echo), ChatSnapshot::new(1), Default::default());
+        let mut shared = Shared::new(
+            Box::new(Echo::default()),
+            ChatSnapshot::new(1),
+            Default::default(),
+        );
         shared.snapshot.status = ChatStatus::Idle;
         let mut out = ProviderOutput::default();
         out.upsert(ChatItem::new(
@@ -2795,7 +2809,11 @@ pub(crate) mod tests {
             format: DetailFormat::Text,
             kind,
         };
-        let mut shared = Shared::new(Box::new(Echo), ChatSnapshot::new(1), Default::default());
+        let mut shared = Shared::new(
+            Box::new(Echo::default()),
+            ChatSnapshot::new(1),
+            Default::default(),
+        );
         let mut out = ProviderOutput::default();
         out.event(ChatEvent::Status {
             status: ChatStatus::Busy,
@@ -3417,7 +3435,7 @@ pub(crate) mod tests {
     fn agent_message_ids_share_the_checkpoints_of_the_messages_they_name() {
         use std::os::unix::fs::PermissionsExt;
         let fixture = checkpoints::tests::Fixture::new(1);
-        let mut shared = checkpoint_session(&fixture, Box::new(Echo));
+        let mut shared = checkpoint_session(&fixture, Box::new(Echo::default()));
         let notify: Notify = Arc::new(|_| {});
         let alias = |item: &str, agent: &str| ProviderOutput {
             agent_ids: vec![(item.into(), agent.into())],

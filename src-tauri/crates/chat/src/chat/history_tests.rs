@@ -1027,6 +1027,7 @@ fn missing_executables_fail_and_pinned_codex_launches_keep_the_requested_thread(
         .chat_launch(request(Some("parent")))
         .unwrap();
     let setup = SessionSetup {
+        agent: "codex".into(),
         generation: 1,
         turns: Default::default(),
         remember: Arc::new(drop),

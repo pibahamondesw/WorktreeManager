@@ -17,6 +17,7 @@ fn session(generation: u64, headless: bool) -> ChatSession {
         command,
         Box::new(provider),
         SessionSetup {
+            agent: "codex".into(),
             generation,
             turns: Default::default(),
             remember: Arc::new(drop),
