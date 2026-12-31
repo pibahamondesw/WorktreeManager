@@ -1,8 +1,10 @@
-// scripts/ipc-protocol.js of tauri 2.10.2 for Windows, running only in the main frame. WebView2
-// runs every initialization script in every frame, and this one holds the key that authorizes
-// calls to the app. `window` and `window.top` can't be redefined, and no other script holds the key.
+// scripts/ipc-protocol.js of tauri 2.10.2 for macOS and Windows, running only in the app's own main
+// frame. Tauri runs every initialization script in every webview, and WebView2 in every frame, and
+// this one holds the key that authorizes calls to the app. `window`, `window.top` and `location`
+// can't be redefined, and no other script holds the key.
 ;(function () {
   if (window !== window.top) return
+  if (`${location.protocol}//${location.host}` !== __APP_ORIGIN__) return
 
   const invokeKey = __INVOKE_KEY__
   let customProtocolIpcFailed = false

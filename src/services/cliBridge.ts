@@ -7,6 +7,7 @@ import { normalizeRepoScripts } from "../utils";
 import { AttentionBridge } from "./attention";
 import { isCatalogAgent } from "./agents";
 import { snoozeInstant } from "./snooze";
+import { isWebUrl } from "./taskBrowser";
 import { getTaskSetup, reviewableSetups } from "./taskSetup";
 import { MarkedIssueInput, NewIssueInput } from "./linear";
 import {
@@ -447,6 +448,7 @@ function taskAttention(attention: AttentionBridge | undefined, direction: unknow
 /** What the CLI shows in the app, as clicking it there would. */
 export interface NavigationBridge {
   openTask: (task: Task) => void;
+  browse: (task: Task, url: string) => void;
   selectWorkspace: (id: string) => void;
 }
 
@@ -558,6 +560,7 @@ export async function dispatchCliBridge(
       "task.create": ["input"],
       "task.link-issue": ["id", "issue"],
       "task.open": ["id"],
+      "task.browse": ["id", "url"],
       "task.pin": ["id"],
       "task.unpin": ["id"],
       "task.reorder": ["id", "to"],
@@ -750,6 +753,15 @@ export async function dispatchCliBridge(
       case "task.open": {
         const task = operations.task(text(params.id));
         appNavigation(app.navigation).openTask(task);
+        result = task;
+        break;
+      }
+      case "task.browse": {
+        const task = operations.task(text(params.id));
+        const url = text(params.url);
+        if (!isWebUrl(url))
+          throw new OperationError("invalid_params", "url must be an http or https address.");
+        appNavigation(app.navigation).browse(task, url);
         result = task;
         break;
       }

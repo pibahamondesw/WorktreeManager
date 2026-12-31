@@ -1,5 +1,5 @@
 import { flushSync } from "react-dom";
-import { editorPresentation } from "./codeEditor";
+import { suppressNativeViews } from "./nativeViews";
 
 export type TaskTransitionPart = "shell" | "identifier" | "status" | "title" | "branch" | "prs";
 
@@ -36,10 +36,10 @@ export function transitionTaskView(taskId: string, update: () => void) {
     return;
   }
   const unnameCard = nameCardParts(taskId);
-  const releaseEditor = editorPresentation.suppress();
+  const releaseNativeViews = suppressNativeViews();
   const transition = document.startViewTransition(() => flushSync(update));
   void transition.finished.finally(() => {
     unnameCard();
-    releaseEditor();
+    releaseNativeViews();
   });
 }

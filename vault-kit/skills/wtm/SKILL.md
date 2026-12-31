@@ -31,6 +31,7 @@ wtm linear issue-create --input issue.json   # {"workspaceId","id","team","title
 wtm linear issue-start WOR-123 --workspace <id>   # move it to In Progress if it has not started
 wtm task link-issue <id> --issue WOR-123
 wtm task open <id>                       # show the task in the app
+wtm task browse <id> <url>               # show the task with a web page, such as its dev server, in its browser panel (the default browser if it opens in an external editor)
 wtm task pin|unpin <id>
 wtm task reorder <id> --to <task_id>     # move a pinned task to another pinned task's place
 wtm task snooze <id> --until tomorrow|next-week|<date>   # wtm task unsnooze <id> undoes it

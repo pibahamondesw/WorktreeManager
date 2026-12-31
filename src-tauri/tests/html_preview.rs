@@ -5,7 +5,7 @@
 #[cfg(any(target_os = "macos", windows))]
 mod isolation {
     use std::borrow::Cow;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{mpsc::Sender, Arc, Mutex};
     use std::time::Duration;
 
     use app_lib::native_tests;
@@ -141,7 +141,7 @@ Promise.all([requests, escapeForwarded]).then(
     }
 
     fn webview2_like_injection() -> String {
-        let bridge = native_tests::MAIN_FRAME_BRIDGE.replace("__INVOKE_KEY__", "\"leaked\"");
+        let bridge = native_tests::main_frame_bridge(None).replace("__INVOKE_KEY__", "\"leaked\"");
         format!(
             "if (window !== window.top) {{
                Object.defineProperty(window, '__TAURI_INTERNALS__', {{ value: {{
@@ -153,29 +153,53 @@ Promise.all([requests, escapeForwarded]).then(
         )
     }
 
+    /// A page outside the app, as those in a task's browser, reports what it got as its title.
+    fn open_web_page(app: &tauri::AppHandle, bridge: Sender<String>) {
+        let url = tauri::WebviewUrl::External("about:blank".parse().unwrap());
+        let page = tauri::WebviewWindowBuilder::new(app, "web", url)
+            .visible(false)
+            .focused(false)
+            .initialization_script(
+                "addEventListener('DOMContentLoaded', () => {
+                   document.title = `bridge ${typeof window.__TAURI_INTERNALS__.postMessage}`;
+                 });",
+            )
+            .on_document_title_changed(move |window, title| {
+                if title.starts_with("bridge ") {
+                    bridge.send(title).unwrap();
+                    window.app_handle().exit(0);
+                }
+            })
+            .build()
+            .unwrap();
+        page.navigate("data:text/html,web".parse().unwrap())
+            .unwrap();
+    }
+
     pub fn run() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let report = Arc::new(Mutex::new(None));
         let (received_calls, received_report) = (calls.clone(), report.clone());
 
-        let mut builder = native_tests::builder();
-        if cfg!(target_os = "macos") {
-            builder = builder.invoke_system(native_tests::MAIN_FRAME_BRIDGE);
-        }
-        let app = builder
+        let (web_bridge, received_bridge) = std::sync::mpsc::channel();
+        let context = context();
+        let app = native_tests::builder(&context)
             .invoke_handler(move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
                 let command = invoke.message.command().to_owned();
                 if command == "report" {
                     if let tauri::ipc::InvokeBody::Json(body) = invoke.message.payload() {
                         *received_report.lock().unwrap() = Some(body["frame"].clone());
                     }
-                    invoke.message.webview_ref().app_handle().exit(0);
+                    let app = invoke.message.webview_ref().app_handle().clone();
+                    let web_bridge = web_bridge.clone();
+                    // On Windows, creating a window while a command is handled deadlocks.
+                    std::thread::spawn(move || open_web_page(&app, web_bridge));
                 }
                 received_calls.lock().unwrap().push(command);
                 invoke.resolver.resolve(());
                 true
             })
-            .build(context())
+            .build(context)
             .unwrap();
 
         let mut window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
@@ -186,9 +210,11 @@ Promise.all([requests, escapeForwarded]).then(
         }
         window.build().unwrap();
 
-        std::thread::spawn(|| {
+        let waiting_calls = calls.clone();
+        std::thread::spawn(move || {
             std::thread::sleep(DEADLINE);
-            eprintln!("the preview frame did not report within {DEADLINE:?}");
+            let calls = waiting_calls.lock().unwrap();
+            eprintln!("the pages did not report within {DEADLINE:?}, only called {calls:?}");
             std::process::exit(1);
         });
         app.run_return(|_, _| {});
@@ -204,6 +230,7 @@ Promise.all([requests, escapeForwarded]).then(
                 "escapes": 1,
             })
         );
+        assert_eq!(received_bridge.recv().unwrap(), "bridge undefined");
         assert_eq!(*calls.lock().unwrap(), ["app_command", "report"]);
         println!("html preview isolation passed: scripts run without the invoke key");
     }

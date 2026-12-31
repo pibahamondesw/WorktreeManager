@@ -2,12 +2,14 @@
 //! copy.
 #![cfg(all(debug_assertions, any(target_os = "macos", windows)))]
 
-pub use crate::html_preview::{MAIN_FRAME_BRIDGE, SCHEME as HTML_PREVIEW_SCHEME};
+pub use crate::html_preview::{main_frame_bridge, SCHEME as HTML_PREVIEW_SCHEME};
 
 #[cfg(target_os = "macos")]
 pub use crate::commands::code_server::{native_test_failed_view_cleanup, native_test_view};
 #[cfg(target_os = "macos")]
-pub use crate::commands::embedded::native_test_lifecycle;
+pub use crate::commands::embedded::{
+    browser::Browser, native_test_history, native_test_lifecycle, native_test_loads,
+};
 #[cfg(target_os = "macos")]
 pub use crate::menu::editor::native_test_nontext_event;
 #[cfg(target_os = "macos")]
@@ -19,6 +21,6 @@ pub fn context() -> tauri::Context {
     crate::context()
 }
 
-pub fn builder() -> tauri::Builder<tauri::Wry> {
-    crate::builder()
+pub fn builder(context: &tauri::Context) -> tauri::Builder<tauri::Wry> {
+    crate::builder(context)
 }

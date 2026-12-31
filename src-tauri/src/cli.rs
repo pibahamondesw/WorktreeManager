@@ -38,6 +38,9 @@ task create --input <file|->
 task link-issue <id> --issue <identifier>
 task open <id>                       Shows the task in the app, or its card in the list
                                      when the task opens in an external editor.
+task browse <id> <url>               Shows the task as open does and the page in its
+                                     browser panel, or in the default browser when the
+                                     task opens in an external editor.
 task pin <id>                        Pins it last among its workspace's pinned tasks.
 task unpin <id>
 task reorder <id> --to <task_id>     Moves a pinned task to that pinned task's place.
@@ -519,6 +522,7 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
             (&["id"], false, &[])
         }
         "workspace.reorder" | "task.reorder" => (&["id"], false, &["to"]),
+        "task.browse" => (&["id", "url"], false, &[]),
         "task.snooze" => (&["id"], false, &["until"]),
         "task.move" => (&["id", "section"], false, &[]),
         "task.auto-finish" => (&["id", "state"], false, &[]),
@@ -2169,6 +2173,11 @@ mod tests {
                 json!({ "id": "w1", "to": "w2" }),
             ),
             ("task open t1", "task.open", json!({ "id": "t1" })),
+            (
+                "task browse t1 http://localhost:3000/",
+                "task.browse",
+                json!({ "id": "t1", "url": "http://localhost:3000/" }),
+            ),
             ("task pin t1", "task.pin", json!({ "id": "t1" })),
             ("task unpin t1", "task.unpin", json!({ "id": "t1" })),
             (

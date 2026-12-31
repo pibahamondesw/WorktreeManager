@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { MouseEvent, useCallback, useState } from "react";
 import { SetupControls, TaskSetupProgress } from "./TaskSetupProgress";
 import { RepoStartButtons, RepoStartProgress, StartControls } from "./RepoStart";
 import { TaskHeader } from "./TaskHeader";
@@ -15,6 +15,10 @@ import { AgentId, GitStatus, IssueLinearInfo, Task, TaskSurface } from "../../ty
 import { TokenUsageReader } from "../../services/tokenUsage";
 import { AgentActivity } from "../../services/agentActivity";
 import { QuoteTarget } from "../chat/chatQuotes";
+import { TaskBrowserPanel } from "../browser/TaskBrowserPanel";
+import { LinkBrowserContext } from "../browser/linkBrowserContext";
+import { clickedWebLink } from "../browser/clickedWebLink";
+import { closeTaskBrowser, openInTaskBrowser } from "../../services/taskBrowser";
 
 interface TaskViewProps {
   task: Task;
@@ -68,6 +72,15 @@ export function TaskView({
     []
   );
 
+  const browse = useCallback((url: string) => openInTaskBrowser(task.id, url), [task.id]);
+  /** Links no component handles, such as those in diagrams, would load over the whole app. */
+  const browseUnhandledLink = (event: MouseEvent) => {
+    const url = event.defaultPrevented ? null : clickedWebLink(event.target);
+    if (!url) return;
+    event.preventDefault();
+    browse(url);
+  };
+
   const stopSurface = () => sessionRegistry.stop(task.id, surface);
 
   /** Chat and terminal are exclusive: stop the running one before the other takes over. */
@@ -96,6 +109,7 @@ export function TaskView({
     try {
       await stopSurface();
       await startControls?.stopAll(task.id);
+      closeTaskBrowser(task.id);
       onBack();
     } catch (error) {
       setCloseError(String(error));
@@ -113,6 +127,7 @@ export function TaskView({
     <div
       className="flex-1 flex flex-col min-h-0 min-w-0"
       data-shortcut-context="task"
+      onClick={browseUnhandledLink}
       data-attention={agentActivity?.state === "waiting" ? "" : undefined}
     >
       <TaskHeader
@@ -170,15 +185,22 @@ export function TaskView({
           {closeError}
         </p>
       )}
-      <TaskSurfaceView
-        task={task}
-        surface={surface}
-        closing={closing}
-        onStatusChange={setSessionStatus}
-        onChatAgentChange={followChatAgent}
-        onSnooze={onSnooze}
-        onQuoteTarget={offerQuoteTarget}
-      />
+      <div className="flex-1 min-h-0 flex">
+        <div className="flex-1 min-w-0 flex flex-col">
+          <LinkBrowserContext.Provider value={browse}>
+            <TaskSurfaceView
+              task={task}
+              surface={surface}
+              closing={closing}
+              onStatusChange={setSessionStatus}
+              onChatAgentChange={followChatAgent}
+              onSnooze={onSnooze}
+              onQuoteTarget={offerQuoteTarget}
+            />
+          </LinkBrowserContext.Provider>
+        </div>
+        <TaskBrowserPanel key={task.id} taskId={task.id} />
+      </div>
     </div>
   );
 }

@@ -268,7 +268,7 @@ pub fn native_test_view(app: &AppHandle, label: &str) -> view::EditorView {
 #[cfg(all(debug_assertions, target_os = "macos"))]
 pub fn native_test_failed_view_cleanup(view: &tauri::Webview) {
     assert_eq!(
-        super::embedded::close_on_error::<()>(view, Err("shortcut setup failed".into())),
+        super::embedded::close_on_error::<_, ()>(view, Err("shortcut setup failed".into())),
         Err("shortcut setup failed".into())
     );
     use tauri::Manager;

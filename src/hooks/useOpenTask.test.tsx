@@ -54,7 +54,7 @@ describe("useOpenTask", () => {
     const second = { ...task, id: "t2" };
     const { result, recordTaskVisit } = setup("vscode-web", [task, second]);
     await act(() => result.current.openTask(second));
-    act(() => result.current.restoreTask(task));
+    act(() => void result.current.restoreTask(task));
     await waitFor(() => expect(result.current.openedTask?.taskId).toBe(task.id));
     expect(recordTaskVisit).toHaveBeenCalledTimes(1);
     expect(openEditorForWorktree).not.toHaveBeenCalled();
@@ -303,7 +303,7 @@ describe("useOpenTask", () => {
       async (editor) => {
         live({ kind: "chat", agent: "codex" });
         const { result } = setup(editor);
-        act(() => result.current.restoreTask(task));
+        act(() => void result.current.restoreTask(task));
         await waitFor(() =>
           expect(result.current.openedTask).toEqual({
             taskId: "t1",
@@ -314,11 +314,24 @@ describe("useOpenTask", () => {
       }
     );
 
+    it.each([
+      ["vscode-web", true],
+      ["cursor", false],
+    ] as const)(
+      "tells whether a restored task shows in the app (selector %s)",
+      async (editor, shows) => {
+        const { result } = setup(editor);
+        await act(async () => {
+          await expect(result.current.restoreTask(task)).resolves.toBe(shows);
+        });
+      }
+    );
+
     it("ignores a restore that a later close superseded", async () => {
       const list = deferred<TaskSurface[]>();
       surfaces.listLive.mockReturnValue(list.promise);
       const { result, showTask } = setup("vscode-web");
-      act(() => result.current.restoreTask(task));
+      act(() => void result.current.restoreTask(task));
       act(() => result.current.closeTask());
       await act(async () => {
         list.resolve([{ kind: "editor" }]);

@@ -52,8 +52,23 @@ fn key_event(characters: &str, modifiers: usize, key_code: u16) -> *mut objc2::r
 }
 
 #[cfg(target_os = "macos")]
-fn wait_title(view: &tauri::Webview, expected: &str) {
+fn pump_events() {
     use objc2::{msg_send, runtime::AnyClass, runtime::AnyObject};
+
+    unsafe {
+        let run_loop: *mut AnyObject =
+            msg_send![AnyClass::get(c"NSRunLoop").unwrap(), currentRunLoop];
+        let date: *mut AnyObject = msg_send![
+            AnyClass::get(c"NSDate").unwrap(),
+            dateWithTimeIntervalSinceNow: 0.01f64
+        ];
+        let _: () = msg_send![run_loop, runUntilDate: date];
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn wait_title(view: &tauri::Webview, expected: &str) {
+    use objc2::{msg_send, runtime::AnyObject};
 
     let title = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let start = std::time::Instant::now();
@@ -80,13 +95,7 @@ fn wait_title(view: &tauri::Webview, expected: &str) {
                 start.elapsed().as_secs() < 5,
                 "WebKit did not report {expected:?}"
             );
-            let run_loop: *mut AnyObject =
-                msg_send![AnyClass::get(c"NSRunLoop").unwrap(), currentRunLoop];
-            let date: *mut AnyObject = msg_send![
-                AnyClass::get(c"NSDate").unwrap(),
-                dateWithTimeIntervalSinceNow: 0.01f64
-            ];
-            let _: () = msg_send![run_loop, runUntilDate: date];
+            pump_events();
         }
     });
 }
@@ -447,6 +456,11 @@ fn main() {
     drop(created_editor);
     assert_key_routing(&editor, "z", 1 << 20, 6, false);
     native_tests::native_test_failed_view_cleanup(&editor);
+    let page = create_view("shortcut-page");
+    native_tests::native_test_history(&page, wait_title);
+    page.close().unwrap();
+    app.manage(native_tests::Browser::default());
+    native_tests::native_test_loads(app.handle(), pump_events);
     assert_undo_reaches_the_main_view_only_when_it_handles_it(&app, &main);
     native_tests::native_test_lifecycle(app.handle());
     assert_menu_items_navigate_the_main_view(&app, create_view("main"));

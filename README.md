@@ -52,6 +52,8 @@ setup = "pnpm install"
 start = "pnpm dev"
 ```
 
+Web links in a task's chat, and those a program marks as links in its terminal, open in a browser panel beside it, where one click opens the page in your default browser. `wtm task browse <id> <url>` opens a page there too. Pages keep their own sign-ins, separate from your browser's.
+
 ## Editors and notes
 
 For embedded Codex, install Codex CLI (`brew install --cask codex`), select **Codex**, and open a task. Sign in from the terminal if needed. It resumes the latest conversation in that worktree, or starts a new one when none exists. Claude and Codex keep separate sessions when you switch agents.

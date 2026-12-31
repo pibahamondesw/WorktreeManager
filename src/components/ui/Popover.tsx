@@ -1,5 +1,14 @@
-import { ComponentProps, RefObject, useImperativeHandle, useLayoutEffect, useRef } from "react";
+import {
+  ComponentProps,
+  RefObject,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { leaveMenu } from "../../motion";
+import { useEditorOcclusion } from "../../hooks/useEditorOcclusion";
+import { browserPresentation } from "../../services/taskBrowser";
 
 const SIZES = {
   menu: "rounded-lg shadow-xl",
@@ -16,6 +25,12 @@ export function Popover({ ref, size = "menu", className = "", ...props }: Popove
   const surfaceRef = useRef<HTMLDivElement>(null);
   useImperativeHandle(ref, () => surfaceRef.current!);
   useLayoutEffect(() => leaveMenu(surfaceRef.current!), []);
+  const [overBrowser, setOverBrowser] = useState(false);
+  useLayoutEffect(
+    () => setOverBrowser(browserPresentation.covers(surfaceRef.current!.getBoundingClientRect())),
+    [props.style]
+  );
+  useEditorOcclusion(overBrowser);
   return (
     <div
       ref={surfaceRef}

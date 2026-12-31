@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::webview::WebviewBuilder;
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Webview, Wry};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Runtime, Webview, Wry};
 
 use super::Bounds;
 
@@ -35,20 +35,9 @@ pub fn attach_hidden(
     builder: WebviewBuilder<Wry>,
     setup: impl FnOnce(&Webview) -> Result<(), String>,
 ) -> Result<HiddenView, String> {
-    let builder = builder
-        .focused(false)
-        .disable_drag_drop_handler()
-        .background_throttling(BackgroundThrottlingPolicy::Disabled);
-    let window = app.get_window("main").ok_or("Main window is unavailable")?;
-    let webview = window
-        .add_child(
-            builder,
-            LogicalPosition::new(-10000.0, -10000.0),
-            LogicalSize::new(1.0, 1.0),
-        )
-        .map_err(|error| error.to_string())?;
-    let hidden = webview.hide().map_err(|error| error.to_string());
-    close_on_error(&webview, hidden.and_then(|_| setup(&webview)))?;
+    let builder = builder.background_throttling(BackgroundThrottlingPolicy::Disabled);
+    let webview = add_hidden(app, builder)?;
+    close_on_error(&webview, setup(&webview))?;
     #[cfg(target_os = "macos")]
     let shortcuts = close_on_error(&webview, crate::menu::editor::install(&webview))?;
     Ok(HiddenView {
@@ -58,14 +47,34 @@ pub fn attach_hidden(
     })
 }
 
-pub(crate) fn close_on_error<T>(view: &Webview, result: Result<T, String>) -> Result<T, String> {
+pub fn add_hidden<R: Runtime>(
+    app: &AppHandle<R>,
+    builder: WebviewBuilder<R>,
+) -> Result<Webview<R>, String> {
+    let window = app.get_window("main").ok_or("Main window is unavailable")?;
+    let webview = window
+        .add_child(
+            builder.focused(false).disable_drag_drop_handler(),
+            LogicalPosition::new(-10000.0, -10000.0),
+            LogicalSize::new(1.0, 1.0),
+        )
+        .map_err(|error| error.to_string())?;
+    let hidden = webview.hide().map_err(|error| error.to_string());
+    close_on_error(&webview, hidden)?;
+    Ok(webview)
+}
+
+pub(crate) fn close_on_error<R: Runtime, T>(
+    view: &Webview<R>,
+    result: Result<T, String>,
+) -> Result<T, String> {
     if result.is_err() {
         let _ = view.close();
     }
     result
 }
 
-pub fn show(view: &Webview, bounds: Bounds, focus: bool) -> Result<(), String> {
+pub fn show<R: Runtime>(view: &Webview<R>, bounds: Bounds, focus: bool) -> Result<(), String> {
     view.set_bounds(tauri::Rect {
         position: LogicalPosition::new(bounds.x, bounds.y).into(),
         size: LogicalSize::new(bounds.width, bounds.height).into(),
