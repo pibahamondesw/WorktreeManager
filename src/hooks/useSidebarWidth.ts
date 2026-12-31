@@ -1,4 +1,5 @@
-import { PointerEvent as ReactPointerEvent, useState } from "react";
+import { PointerEvent, useState } from "react";
+import { trackHorizontalDrag } from "./horizontalDrag";
 
 const STORAGE_KEY = "worktreemanager.sidebarWidth";
 export const MIN_SIDEBAR_WIDTH = 180;
@@ -28,31 +29,16 @@ function storeWidth(width: number) {
 export function useSidebarWidth() {
   const [width, setWidth] = useState(readWidth);
 
-  const startResize = (event: ReactPointerEvent<HTMLElement>) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    const handle = event.currentTarget;
-    const originX = event.clientX;
-    const originWidth = width;
-    let latest = originWidth;
-    const previousUserSelect = document.body.style.userSelect;
-    document.body.style.userSelect = "none";
-    handle.setPointerCapture(event.pointerId);
-
-    const move = (moved: PointerEvent) => {
-      latest = clampWidth(originWidth + moved.clientX - originX);
-      setWidth(latest);
-    };
-    const end = () => {
-      handle.removeEventListener("pointermove", move);
-      handle.removeEventListener("pointerup", end);
-      handle.removeEventListener("pointercancel", end);
-      document.body.style.userSelect = previousUserSelect;
-      storeWidth(latest);
-    };
-    handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", end);
-    handle.addEventListener("pointercancel", end);
+  const startResize = (event: PointerEvent<HTMLElement>) => {
+    let latest = width;
+    trackHorizontalDrag(
+      event,
+      (moved) => {
+        latest = clampWidth(width + moved);
+        setWidth(latest);
+      },
+      () => storeWidth(latest)
+    );
   };
 
   const nudgeWidth = (delta: number) => {
