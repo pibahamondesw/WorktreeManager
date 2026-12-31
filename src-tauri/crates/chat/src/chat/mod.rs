@@ -1353,6 +1353,15 @@ pub fn forget_checkpoints(app_data: &Path, folders: &[String]) -> Result<(), Str
     checkpoints::Checkpoints::new(app_data).forget_folders(folders)
 }
 
+/// The folders each stored checkpoint covers.
+pub fn checkpointed_folders(app_data: &Path) -> Result<Vec<Vec<String>>, String> {
+    checkpoints::Checkpoints::new(app_data).folders()
+}
+
+pub fn forget_unused_contents(app_data: &Path) -> Result<(), String> {
+    checkpoints::Checkpoints::new(app_data).forget_unused_contents()
+}
+
 pub fn forget_questions(app_data: &Path, task_id: &str) -> Result<(), String> {
     questions::QuestionLog::new(app_data).forget_task(task_id)
 }

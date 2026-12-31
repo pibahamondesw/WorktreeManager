@@ -37,6 +37,7 @@ entries! {
     ChatSubagents => "chat-subagents.json",
     ChatTabs => "chat-tabs.json",
     Editor => "editor",
+    LeftoversRemoved => "leftovers-removed",
     Preferences => "store.json",
     Shims => "shims",
     TokenUsage => "token-usage",

@@ -84,6 +84,8 @@ pub fn run() {
                 cli_bridge::CliBridge::start(cli_bridge::socket_path(&app.config().identifier))
                     .map_err(std::io::Error::other)?,
             );
+            let handle = app.handle().clone();
+            std::thread::spawn(move || commands::task_data::remove_leftovers(handle));
             if let Err(error) = start_automations(app.handle()) {
                 log::warn!("Automations are off for this session: {error}");
             }
