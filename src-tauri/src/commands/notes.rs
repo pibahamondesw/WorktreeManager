@@ -1,7 +1,53 @@
 use std::fs;
 use std::path::PathBuf;
 
+use tokio::sync::Mutex;
+
 use super::user_file::UserFile;
+
+/// Notes are read, changed and replaced as a whole, so their writes take turns in arrival order.
+/// Those waiting hold no thread, since a vault in a synced folder can take long to answer.
+static NOTE_TURN: Mutex<()> = Mutex::const_new(());
+
+async fn in_turn<T: Send + 'static>(
+    write: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let _turn = NOTE_TURN.lock().await;
+    tauri::async_runtime::spawn_blocking(write)
+        .await
+        .map_err(|e| format!("Task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn ensure_task_note(
+    notes_path: String,
+    file_name: String,
+    contents: String,
+    note_folder: Option<String>,
+) -> Result<String, String> {
+    in_turn(move || ensure_note(notes_path, file_name, contents, note_folder)).await
+}
+
+#[tauri::command]
+pub async fn archive_task_note(
+    notes_path: String,
+    file_name: String,
+    today: String,
+    note_folder: Option<String>,
+) -> Result<Option<String>, String> {
+    in_turn(move || archive_note(notes_path, file_name, today, note_folder)).await
+}
+
+#[tauri::command]
+pub async fn append_task_note(
+    notes_path: String,
+    file_name: String,
+    note_folder: Option<String>,
+    entry: String,
+    key: String,
+) -> Result<bool, String> {
+    in_turn(move || append_to_note(notes_path, file_name, note_folder, entry, key)).await
+}
 
 /// Reject a note name that could escape the notes folder. Notes live flat in
 /// `<notes_path>/`, so any separator or `..` is invalid rather than merely unusual.
@@ -42,8 +88,7 @@ fn note_dirs(notes_path: &str, note_folder: Option<&str>) -> Result<(PathBuf, Pa
 /// Idempotent by design: an existing note — active or already archived — is returned
 /// untouched. The app owns the frontmatter only at creation time; everything the user
 /// or an agent writes afterwards is theirs.
-#[tauri::command]
-pub fn ensure_task_note(
+fn ensure_note(
     notes_path: String,
     file_name: String,
     contents: String,
@@ -104,8 +149,7 @@ fn archive_frontmatter(contents: &str, today: &str) -> String {
     out
 }
 
-#[tauri::command]
-pub fn archive_task_note(
+fn archive_note(
     notes_path: String,
     file_name: String,
     today: String,
@@ -143,8 +187,7 @@ pub fn archive_task_note(
 
 /// Append `- <entry> <!-- <key> -->` to the active note unless an entry with `key` is already
 /// there. Returns whether it appended. Nothing else in the note changes.
-#[tauri::command]
-pub fn append_task_note(
+fn append_to_note(
     notes_path: String,
     file_name: String,
     note_folder: Option<String>,
@@ -173,6 +216,10 @@ pub fn append_task_note(
 
 #[cfg(test)]
 mod tests {
+    use std::future::Future;
+
+    use tauri::async_runtime::{block_on, spawn};
+
     use super::*;
 
     fn note(status: &str) -> String {
@@ -228,8 +275,8 @@ mod tests {
         .enumerate()
         {
             let name = format!("note-{i}.md");
-            ensure_task_note(path.clone(), name.clone(), (*contents).into(), None).unwrap();
-            let archived = archive_task_note(path.clone(), name.clone(), "2026-09-04".into(), None)
+            ensure_note(path.clone(), name.clone(), (*contents).into(), None).unwrap();
+            let archived = archive_note(path.clone(), name.clone(), "2026-09-04".into(), None)
                 .unwrap()
                 .unwrap();
             assert_eq!(
@@ -248,8 +295,8 @@ mod tests {
         let path = dir.to_string_lossy().to_string();
 
         let first =
-            ensure_task_note(path.clone(), "WOR-1-x.md".into(), "original".into(), None).unwrap();
-        let second = ensure_task_note(
+            ensure_note(path.clone(), "WOR-1-x.md".into(), "original".into(), None).unwrap();
+        let second = ensure_note(
             path.clone(),
             "WOR-1-x.md".into(),
             "replacement".into(),
@@ -269,15 +316,14 @@ mod tests {
         let path = dir.to_string_lossy().to_string();
 
         assert_eq!(
-            archive_task_note(path.clone(), "gone.md".into(), "2026-08-04".into(), None).unwrap(),
+            archive_note(path.clone(), "gone.md".into(), "2026-08-04".into(), None).unwrap(),
             None
         );
 
-        ensure_task_note(path.clone(), "WOR-2-y.md".into(), note("active"), None).unwrap();
-        let archived =
-            archive_task_note(path.clone(), "WOR-2-y.md".into(), "2026-08-04".into(), None)
-                .unwrap()
-                .expect("archived");
+        ensure_note(path.clone(), "WOR-2-y.md".into(), note("active"), None).unwrap();
+        let archived = archive_note(path.clone(), "WOR-2-y.md".into(), "2026-08-04".into(), None)
+            .unwrap()
+            .expect("archived");
         assert!(archived.contains("_archive"));
         assert!(fs::read_to_string(&archived)
             .unwrap()
@@ -285,13 +331,12 @@ mod tests {
 
         // Second call is a no-op, not an error.
         assert_eq!(
-            archive_task_note(path.clone(), "WOR-2-y.md".into(), "2026-08-04".into(), None)
-                .unwrap(),
+            archive_note(path.clone(), "WOR-2-y.md".into(), "2026-08-04".into(), None).unwrap(),
             None
         );
         // And an already-archived note is not recreated as active.
         let resolved =
-            ensure_task_note(path.clone(), "WOR-2-y.md".into(), "fresh".into(), None).unwrap();
+            ensure_note(path.clone(), "WOR-2-y.md".into(), "fresh".into(), None).unwrap();
         assert!(resolved.contains("_archive"));
 
         let _ = fs::remove_dir_all(&dir);
@@ -304,14 +349,14 @@ mod tests {
         let name = "same-branch.md".to_string();
         fs::create_dir_all(dir.join("_archive")).unwrap();
         fs::write(dir.join("_archive").join(&name), "legacy history").unwrap();
-        let first = ensure_task_note(
+        let first = ensure_note(
             path.clone(),
             name.clone(),
             note("active"),
             Some("task-1".into()),
         )
         .unwrap();
-        let second = ensure_task_note(
+        let second = ensure_note(
             path.clone(),
             name.clone(),
             "second task".into(),
@@ -319,7 +364,7 @@ mod tests {
         )
         .unwrap();
         fs::write(dir.join("task-1/attachment.txt"), "attachment").unwrap();
-        let archived = archive_task_note(
+        let archived = archive_note(
             path.clone(),
             name.clone(),
             "2026-09-04".into(),
@@ -338,7 +383,7 @@ mod tests {
             "legacy history"
         );
         assert_eq!(
-            ensure_task_note(
+            ensure_note(
                 path.clone(),
                 name.clone(),
                 "replacement".into(),
@@ -347,7 +392,7 @@ mod tests {
             .unwrap(),
             archived
         );
-        assert!(archive_task_note(
+        assert!(archive_note(
             path.clone(),
             name.clone(),
             "2026-09-04".into(),
@@ -356,7 +401,7 @@ mod tests {
         .unwrap()
         .is_none());
         let recreated =
-            ensure_task_note(path.clone(), name, "new task".into(), Some("task-3".into())).unwrap();
+            ensure_note(path.clone(), name, "new task".into(), Some("task-3".into())).unwrap();
         assert_ne!(recreated, archived);
         assert_eq!(fs::read_to_string(recreated).unwrap(), "new task");
         fs::remove_dir_all(dir).unwrap();
@@ -382,7 +427,7 @@ mod tests {
         let dir = std::env::temp_dir().join("wm-notes-test-collision");
         let _ = fs::remove_dir_all(&dir);
         let path = dir.to_string_lossy().to_string();
-        ensure_task_note(
+        ensure_note(
             path.clone(),
             "note.md".into(),
             note("active"),
@@ -391,7 +436,7 @@ mod tests {
         .unwrap();
         fs::create_dir_all(dir.join("_archive/task-1")).unwrap();
         fs::write(dir.join("_archive/task-1/note.md"), "previous archive").unwrap();
-        assert!(archive_task_note(
+        assert!(archive_note(
             path,
             "note.md".into(),
             "2026-09-04".into(),
@@ -416,7 +461,7 @@ mod tests {
         fs::create_dir_all(dir.join("t1")).unwrap();
         fs::write(dir.join("t1/WOR-1.md"), "## Log\n\n- mine").unwrap();
         let append = |entry: &str, key: &str| {
-            append_task_note(
+            append_to_note(
                 notes.clone(),
                 "WOR-1.md".into(),
                 Some("t1".into()),
@@ -434,7 +479,7 @@ mod tests {
             "## Log\n\n- mine\n- Integrated PR 7 <!-- wtm:a:1 -->\n- Next <!-- wtm:a:2 -->\n"
         );
         fs::write(dir.join("t1/empty.md"), "").unwrap();
-        let empty = append_task_note(
+        let empty = append_to_note(
             notes.clone(),
             "empty.md".into(),
             Some("t1".into()),
@@ -446,7 +491,7 @@ mod tests {
             fs::read_to_string(dir.join("t1/empty.md")).unwrap(),
             "- x <!-- k -->\n"
         );
-        assert!(append_task_note(
+        assert!(append_to_note(
             notes.clone(),
             "gone.md".into(),
             None,
@@ -454,7 +499,7 @@ mod tests {
             "k".into()
         )
         .is_err());
-        assert!(append_task_note(
+        assert!(append_to_note(
             notes.clone(),
             "../x.md".into(),
             None,
@@ -462,7 +507,7 @@ mod tests {
             "k".into()
         )
         .is_err());
-        assert!(append_task_note(
+        assert!(append_to_note(
             notes,
             "x.md".into(),
             Some("..".into()),
@@ -471,5 +516,67 @@ mod tests {
         )
         .is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn simultaneous_writes_to_a_note_take_turns() {
+        let dir = std::env::temp_dir().join(format!("wm-note-turns-{}", uuid::Uuid::new_v4()));
+        let notes = dir.to_string_lossy().to_string();
+        let name = "WOR-1.md".to_string();
+        let create = ensure_task_note(notes.clone(), name.clone(), "## Log\n".into(), None);
+        let active = block_on(create).unwrap();
+        let appends: Vec<_> = (0..20)
+            .map(|i| {
+                spawn(append_task_note(
+                    notes.clone(),
+                    name.clone(),
+                    None,
+                    format!("Entry {i}"),
+                    format!("k{i}"),
+                ))
+            })
+            .collect();
+        for append in appends {
+            assert_eq!(block_on(append).unwrap(), Ok(true));
+        }
+        assert_eq!(fs::read_to_string(&active).unwrap().lines().count(), 21);
+        let archive = archive_task_note(notes, name, "2026-09-04".into(), None);
+        assert!(block_on(archive).unwrap().is_some());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn waiting_writes_run_in_arrival_order() {
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let write = |i: usize| {
+            let order = order.clone();
+            in_turn(move || {
+                order.lock().unwrap().push(i);
+                Ok(())
+            })
+        };
+        block_on(async {
+            let mut first = Box::pin(in_turn(move || {
+                blocked.recv().map_err(|error| error.to_string())
+            }));
+            let mut waiting: Vec<_> = (0..5).map(|i| Box::pin(write(i))).collect();
+            std::future::poll_fn(|context| {
+                assert!(first.as_mut().poll(context).is_pending());
+                for write in &mut waiting {
+                    assert!(write.as_mut().poll(context).is_pending());
+                }
+                std::task::Poll::Ready(())
+            })
+            .await;
+            assert!(order.lock().unwrap().is_empty());
+            release.send(()).unwrap();
+            first.await.unwrap();
+            let running: Vec<_> = waiting.into_iter().rev().map(spawn).collect();
+            for write in running {
+                write.await.unwrap().unwrap();
+            }
+        });
+        assert_eq!(*order.lock().unwrap(), [0, 1, 2, 3, 4]);
     }
 }

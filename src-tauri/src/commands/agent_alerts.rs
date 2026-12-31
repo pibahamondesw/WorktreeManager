@@ -256,7 +256,7 @@ fn installed_state<R: Runtime>(app: &AppHandle<R>, agents: &Agents, agent: &str)
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn agent_hooks_status<R: Runtime>(app: AppHandle<R>) -> AgentHooksStatus {
     let agents = Agents::of(&app);
     agents
@@ -267,7 +267,7 @@ pub fn agent_hooks_status<R: Runtime>(app: AppHandle<R>) -> AgentHooksStatus {
         .collect()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn agent_hooks_install<R: Runtime>(
     app: AppHandle<R>,
     agent: String,
@@ -282,7 +282,7 @@ pub fn agent_hooks_install<R: Runtime>(
     write_config(&hooks.config, &original, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn agent_hooks_remove<R: Runtime>(app: AppHandle<R>, agent: String) -> Result<(), String> {
     let path = Agents::of(&app).get(&agent)?.alert_hooks().config;
     let Some((original, mut root)) = load_config(&path)? else {

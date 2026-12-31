@@ -181,7 +181,7 @@ pub async fn vscode_install(
         .map_err(|error| error.to_string())?
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn vscode_install_status(
     app: AppHandle,
     surfaces: State<'_, EditorRegistry>,

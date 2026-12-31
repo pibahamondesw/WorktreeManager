@@ -117,7 +117,7 @@ impl TaskWorkspaceFiles {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_task_workspace(task_id: String, legacy_path: Option<String>) -> Result<(), String> {
     TaskWorkspaceFiles::default().remove(&task_id, legacy_path.as_deref())
 }

@@ -118,6 +118,7 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
+    use super::super::tests::{sources, without_inline_tests};
     use super::*;
 
     fn deleted(id: &str, folder: &Path) -> DeletedTask {
@@ -187,31 +188,9 @@ mod tests {
         fs::remove_dir_all(data).unwrap();
     }
 
-    fn sources(directory: &Path) -> Vec<PathBuf> {
-        fs::read_dir(directory)
-            .unwrap()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| !path.ends_with("target"))
-            .flat_map(|path| match path.is_dir() {
-                true => sources(&path),
-                false => vec![path],
-            })
-            .filter(|path| {
-                let name = path.file_name().unwrap().to_string_lossy();
-                name.ends_with(".rs") && !name.ends_with("tests.rs") && !name.starts_with("test_")
-            })
-            .collect()
-    }
-
     /// The places that name something in the app's data folder without an `AppData` entry.
     fn unlisted_data(source: &str) -> Vec<String> {
-        let code: String = source
-            .split("#[cfg(test)]\nmod tests")
-            .next()
-            .unwrap()
-            .split_whitespace()
-            .collect();
+        let code: String = without_inline_tests(source).split_whitespace().collect();
         let excerpts = |start: &str| {
             code.match_indices(start)
                 .map(|(index, _)| {
@@ -269,6 +248,7 @@ mod tests {
             "let root = app.path().app_data_dir()?;\nlet dir = root.join(\"new\");",
             "app.store_builder(\"new.json\").build();",
             "app.path()\n    .app_data_dir()\n    .map(|dir| dir.join(\"new\"));",
+            "#[cfg(test)]\nmod tests;\nlet dir = app_data.join(\"new\");",
         ] {
             assert_eq!(unlisted_data(source).len(), 1, "{source}");
         }
