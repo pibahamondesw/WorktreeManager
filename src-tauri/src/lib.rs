@@ -19,6 +19,7 @@ mod logging;
 mod menu;
 #[doc(hidden)]
 pub mod native_tests;
+mod navigation_guard;
 
 fn context() -> tauri::Context {
     tauri::generate_context!()
@@ -26,6 +27,7 @@ fn context() -> tauri::Context {
 
 fn builder() -> tauri::Builder<tauri::Wry> {
     let builder = tauri::Builder::default()
+        .plugin(navigation_guard::plugin())
         .register_uri_scheme_protocol(html_preview::SCHEME, |_context, request| {
             html_preview::respond(&request)
         });
