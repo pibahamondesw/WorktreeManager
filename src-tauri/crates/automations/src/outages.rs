@@ -1,11 +1,12 @@
-//! Agents, GitHub and Linear out of service: signed out, past a usage limit or, the services,
-//! unreachable. One record per agent, or per provider of an agent that serves several, one for
-//! GitHub and one per workspace for Linear, shared by every automation, tells which steps wait,
-//! what the Inbox shows and when the agent or service is checked again.
+//! Agents and services out: signed out, past a usage limit or, the services, unreachable. One
+//! record per agent, or per provider of an agent that serves several, one per service and one per
+//! workspace for Linear, shared by every automation, tells which steps wait, which triggers and
+//! waits cannot read, what the Inbox shows and when the agent or service is checked again.
 
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
@@ -29,8 +30,10 @@ pub(super) const MAX_CAUSE_CHARS: usize = 300;
 /// Services are recorded as agents are, under ids no agent has.
 const GITHUB: &str = "github";
 const LINEAR: &str = "linear";
+const CIRCLECI: &str = "circleci";
+const SLACK: &str = "slack";
 const MINUTE_MS: u64 = 60 * 1000;
-const CHECK_EVERY_MS: u64 = 5 * MINUTE_MS;
+pub(super) const CHECK_EVERY_MS: u64 = 5 * MINUTE_MS;
 const MAX_CHECK_WAIT_MS: u64 = 60 * MINUTE_MS;
 /// An agent refused again this soon never recovered: the same outage goes on, checked less often.
 const RELAPSE_MS: u64 = 60 * MINUTE_MS;
@@ -38,6 +41,8 @@ const RELAPSE_MS: u64 = 60 * MINUTE_MS;
 /// up when the effect looks for it.
 const SETTLE_MS: u64 = MINUTE_MS;
 const MAX_UNCLEAR_CHECKS: u32 = 3;
+/// Failures in a row after which something that may pass by itself is worth telling.
+const MAX_PASSING_FAILURES: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Outage {
@@ -66,10 +71,35 @@ pub struct Outage {
     pub effort: Option<String>,
     /// What it holds back, the first one refused first.
     pub automations: Vec<String>,
-    /// The first run refused, of the first automation.
+    /// What cannot read the service meanwhile and goes on trying by itself.
+    #[serde(default)]
+    pub readers: Vec<Reader>,
+    /// The first run refused, empty when it was a trigger's poll.
     pub run_id: String,
     #[serde(default)]
     pub ended_at_ms: Option<u64>,
+}
+
+/// The triggers of an automation, or one of its items waiting on what a service says.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Reader {
+    pub automation: String,
+    /// What the owner knows the item by; `None` for triggers and the only item of a routine.
+    #[serde(default)]
+    pub item: Option<String>,
+    /// The run and id of the item that waits; `None` for triggers.
+    #[serde(default)]
+    pub waiting: Option<(String, String)>,
+}
+
+/// A service that readers keep failing to read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unread {
+    /// What the outage is recorded and looked up with.
+    pub service: AgentSettings,
+    pub readers: Vec<Reader>,
+    /// The run of the waiting item, empty for triggers.
+    pub run_id: String,
 }
 
 /// A turn the agent's service refused.
@@ -118,27 +148,38 @@ impl Outage {
         (&self.agent, self.provider.as_deref())
     }
 
+    /// The automations it affects, once each.
+    pub fn affected(&self) -> BTreeSet<&str> {
+        let reading = self.readers.iter().map(|reader| &reader.automation);
+        self.automations
+            .iter()
+            .chain(reading)
+            .map(String::as_str)
+            .collect()
+    }
+
     /// Whether the check that just failed is the last one to give no answer: steps then go on and
     /// show what is wrong, instead of waiting for good.
     pub fn is_unclear(&self) -> bool {
         self.unclear_checks + 1 >= MAX_UNCLEAR_CHECKS
     }
 
-    fn began(refusal: &Refusal, now_ms: u64) -> Self {
+    fn began(agent: &AgentSettings, block: &AgentBlock, run_id: &str, now_ms: u64) -> Self {
         Self {
-            agent: refusal.agent.id.clone(),
-            provider: service_of(refusal.agent).1.map(str::to_string),
-            kind: refusal.block.kind,
-            message: refusal.block.message.clone(),
+            agent: agent.id.clone(),
+            provider: service_of(agent).1.map(str::to_string),
+            kind: block.kind,
+            message: block.message.clone(),
             since_ms: now_ms,
             renews_at_ms: None,
             next_check_ms: now_ms,
             checks: 0,
             unclear_checks: 0,
-            model: refusal.agent.model.clone(),
-            effort: refusal.agent.effort.clone(),
-            automations: vec![refusal.automation.to_string()],
-            run_id: refusal.run_id.to_string(),
+            model: agent.model.clone(),
+            effort: agent.effort.clone(),
+            automations: Vec::new(),
+            readers: Vec::new(),
+            run_id: run_id.to_string(),
             ended_at_ms: None,
         }
     }
@@ -177,6 +218,14 @@ impl Outage {
             self.automations.push(automation.to_string());
         }
     }
+
+    fn keep_from(&mut self, readers: &[Reader]) {
+        for reader in readers {
+            if !self.readers.contains(reader) {
+                self.readers.push(reader.clone());
+            }
+        }
+    }
 }
 
 impl RunStore {
@@ -209,31 +258,58 @@ impl RunStore {
 
     /// Records a refused turn: the agent's first begins an outage and the others join it.
     pub fn report_outage(&self, refusal: &Refusal, now_ms: u64) -> Result<Outage, String> {
+        let Refusal { agent, block, .. } = refusal;
+        self.record_outage(agent, block, refusal.run_id, now_ms, |outage| {
+            outage.hold(refusal.automation);
+        })
+    }
+
+    /// Records that readers cannot read a service, which `block` says how is out.
+    pub fn report_unread(
+        &self,
+        unread: &Unread,
+        block: &AgentBlock,
+        now_ms: u64,
+    ) -> Result<Outage, String> {
+        self.record_outage(&unread.service, block, &unread.run_id, now_ms, |outage| {
+            outage.keep_from(&unread.readers);
+        })
+    }
+
+    fn record_outage(
+        &self,
+        agent: &AgentSettings,
+        block: &AgentBlock,
+        run_id: &str,
+        now_ms: u64,
+        affect: impl FnOnce(&mut Outage),
+    ) -> Result<Outage, String> {
         self.change_outages(|outages| {
-            let service = service_of(refusal.agent);
+            let service = service_of(agent);
             let known = outages
                 .iter()
                 .position(|outage| outage.service() == service);
             let going_on = known.filter(|index| outages[*index].goes_on(now_ms));
             let mut outage = going_on.map_or_else(
-                || Outage::began(refusal, now_ms),
+                || Outage::began(agent, block, run_id, now_ms),
                 |index| outages[index].clone(),
             );
             let joins = going_on.is_some() && outage.is_open();
             if outage.ended_at_ms.take().is_some() {
                 outage.checks += 1;
             }
-            outage.learn(refusal.block, now_ms);
-            outage.hold(refusal.automation);
+            outage.learn(block, now_ms);
             if joins && outage.kind == BlockKind::Unreachable {
                 outage.next_check_ms = outage.next_check_ms.max(now_ms + SETTLE_MS);
             }
             if !joins {
-                outage.model = refusal.agent.model.clone();
-                outage.effort = refusal.agent.effort.clone();
+                outage.model = agent.model.clone();
+                outage.effort = agent.effort.clone();
                 outage.unclear_checks = 0;
+                outage.readers.clear();
                 outage.schedule_check(now_ms);
             }
+            affect(&mut outage);
             outages.retain(|outage| outage.service() != service);
             outages.push(outage.clone());
             outage
@@ -247,6 +323,26 @@ impl RunStore {
         automation: &str,
     ) -> Result<Option<Outage>, String> {
         self.change_open_outage(outage, |outage| outage.hold(automation))
+    }
+
+    /// Counts `readers` among what cannot read the service, unless its outage ended meanwhile.
+    pub fn keep_from_reading(
+        &self,
+        outage: &Outage,
+        readers: &[Reader],
+    ) -> Result<Option<Outage>, String> {
+        self.change_open_outage(outage, |outage| outage.keep_from(readers))
+    }
+
+    /// Drops the readers that no longer read the service.
+    pub fn forget_readers(
+        &self,
+        outage: &Outage,
+        gone: &[Reader],
+    ) -> Result<Option<Outage>, String> {
+        self.change_open_outage(outage, |outage| {
+            outage.readers.retain(|reader| !gone.contains(reader));
+        })
     }
 
     /// The agent is still out; `block` is what it said this time, if it did.
@@ -324,15 +420,25 @@ pub struct ServiceOut {
 }
 
 pub fn github() -> AgentSettings {
-    service_settings(GITHUB, String::new())
+    settings(GITHUB, String::new())
 }
 
 /// Each workspace has its own key, which only it loses or uses up.
 pub fn linear(workspace_id: &str) -> AgentSettings {
-    service_settings(LINEAR, format!("{workspace_id}/"))
+    settings(LINEAR, format!("{workspace_id}/"))
 }
 
-fn service_settings(id: &str, model: String) -> AgentSettings {
+/// What an outage of `service` is recorded and looked up with. Only Linear has one per workspace.
+pub fn service_settings(service: Service, workspace_id: &str) -> AgentSettings {
+    match service {
+        Service::Github => github(),
+        Service::Linear => linear(workspace_id),
+        Service::Circleci => settings(CIRCLECI, String::new()),
+        Service::Slack => settings(SLACK, String::new()),
+    }
+}
+
+fn settings(id: &str, model: String) -> AgentSettings {
     AgentSettings {
         id: id.into(),
         model,
@@ -341,12 +447,22 @@ fn service_settings(id: &str, model: String) -> AgentSettings {
     }
 }
 
-fn external(id: &str) -> Option<Service> {
+pub(super) fn external(id: &str) -> Option<Service> {
     match id {
         GITHUB => Some(Service::Github),
         LINEAR => Some(Service::Linear),
+        CIRCLECI => Some(Service::Circleci),
+        SLACK => Some(Service::Slack),
         _ => None,
     }
+}
+
+/// The service that may be out for a reader that failed `failures` times in a row, the last one with
+/// `error`: a refused credential says so at once.
+pub fn out_of(error: &ServiceError, failures: u32) -> Option<Service> {
+    let refused = error.failure == ServiceFailure::Unauthenticated;
+    let lasting = error.is_temporary() && failures >= MAX_PASSING_FAILURES;
+    error.service.filter(|_| refused || lasting)
 }
 
 /// How `error` says its service is out, `None` when it is about something else.
@@ -376,7 +492,7 @@ fn renewal(wait: Duration) -> Option<i64> {
 }
 
 /// An agent that serves several providers names its models `provider/model`.
-fn service_of(agent: &AgentSettings) -> (&str, Option<&str>) {
+pub(super) fn service_of(agent: &AgentSettings) -> (&str, Option<&str>) {
     let provider = agent.model.split_once('/').map(|(provider, _)| provider);
     (&agent.id, provider)
 }

@@ -975,23 +975,43 @@ impl SecretItem for MemoryItem {
 }
 
 #[test]
-fn the_token_is_saved_and_removed_but_never_read_back_by_the_interface() {
+fn the_token_is_saved_once_circleci_accepts_it_and_never_read_back_by_the_interface() {
+    let login = json!({ "login": "ada" }).to_string();
+    let server = serve(vec![
+        (401, json!({ "message": "Invalid token" }).to_string()),
+        (200, login.clone()),
+        (200, login.clone()),
+        (200, login),
+        (401, json!({ "message": "Invalid token" }).to_string()),
+    ]);
     let item = Arc::new(MemoryItem(Mutex::new(Ok(None))));
     let app = mock_builder()
-        .manage(CircleciToken(item.clone()))
+        .manage(CircleciToken::at(item.clone(), &server.url))
         .build(mock_context(noop_assets()))
         .unwrap();
     let state = || app.state::<CircleciToken>();
+    let save =
+        |value: Option<String>| tauri::async_runtime::block_on(circleci_token_save(state(), value));
 
     assert_eq!(circleci_token_saved(state()), Ok(false));
-    circleci_token_save(state(), Some(format!("  {TOKEN}\n"))).unwrap();
+    assert_eq!(
+        save(Some(TOKEN.into())),
+        Err("CircleCI answered 401 Unauthorized: Invalid token".into())
+    );
+    assert_eq!(item.read(), Ok(None));
+    save(Some(format!("  {TOKEN}\n"))).unwrap();
     assert_eq!(item.read(), Ok(Some(TOKEN.to_string())));
     assert_eq!(circleci_token_saved(state()), Ok(true));
-    circleci_token_save(state(), Some("   ".into())).unwrap();
+    assert_eq!(state().check(), Ok(()));
+    save(Some("   ".into())).unwrap();
     assert_eq!(item.read(), Ok(None));
-    circleci_token_save(state(), Some(TOKEN.into())).unwrap();
-    circleci_token_save(state(), None).unwrap();
+    save(Some(TOKEN.into())).unwrap();
+    let revoked = state().check().unwrap_err();
+    assert_eq!(revoked.failure, ServiceFailure::Unauthenticated);
+    save(None).unwrap();
     assert_eq!(circleci_token_saved(state()), Ok(false));
+    let missing = state().check().unwrap_err();
+    assert_eq!(missing.failure, ServiceFailure::Unauthenticated);
 
     *item.0.lock().unwrap() = Ok(Some(" ".into()));
     assert_eq!(state().read(), Ok(None));

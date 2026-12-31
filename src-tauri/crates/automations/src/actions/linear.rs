@@ -61,6 +61,10 @@ impl PolledService for LinearTriggers {
         listening
     }
 
+    fn automation<'a>((definition, _): &'a Enabled<'_>) -> &'a str {
+        &definition.name
+    }
+
     fn credential(&self, workspace_id: &str) -> Option<String> {
         self.linear.key(workspace_id)
     }

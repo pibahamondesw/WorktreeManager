@@ -17,6 +17,7 @@ use super::{
 };
 use crate::wait::{Watch, WatchVerdict, Watcher};
 use wtm_base::github::{current_checks, Check, CheckContext, CheckState, CHECK_CONTEXT_FIELDS};
+use wtm_base::service::ServiceError;
 
 /// The longest review or thread text kept as evidence.
 const MAX_EVIDENCE_TEXT: usize = 2_000;
@@ -143,6 +144,13 @@ impl Watcher for PrChecks {
         WatchParams::of(params)
             .and_then(|params| self.watch(&params, watch))
             .unwrap_or_else(|verdict| verdict)
+    }
+
+    fn unread(&self, params: &Map<String, Value>, watch: &Watch) -> Option<(u32, ServiceError)> {
+        let params = WatchParams::of(params).ok()?;
+        self.polls
+            .polls
+            .failures(&Target::of(watch, &params).ok()?.key())
     }
 
     fn flush(&self) {

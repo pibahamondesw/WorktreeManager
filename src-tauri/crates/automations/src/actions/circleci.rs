@@ -388,6 +388,10 @@ impl PolledService for CircleciTriggers {
         listening
     }
 
+    fn automation<'a>(listener: &'a Listener<'_>) -> &'a str {
+        &listener.definition.name
+    }
+
     fn credential(&self, _slug: &str) -> Option<String> {
         self.reader.token()
     }

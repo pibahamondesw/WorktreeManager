@@ -23,6 +23,7 @@ use super::concurrency::ConcurrencyKeys;
 use super::definition::{self, AutomationDefinition, CatchUp, Completion, Schedule};
 use super::instants::{iana_zone, parse_rfc3339, rfc3339};
 use super::limits;
+use super::outages::Unread;
 use super::routine::is_waiting_routine;
 use super::store::events::{
     awaits_slot, FailureReason, ItemState, ItemStatus, LoggedEvent, MissedSlots, RunEvent,
@@ -110,6 +111,9 @@ pub trait Executor: Send + Sync {
     /// Drives the campaign's retried items awaiting a free slot, then takes new items into the
     /// slots still free.
     fn refill(&self, _automation: &str) {}
+
+    /// Readers keep failing to read a service: tells the owner if the service itself is out.
+    fn service_unread(&self, _unread: Unread) {}
 
     /// The automation's Inbox entries or state changed without any of its runs doing so.
     fn inbox_changed(&self, _automation: &str) {}

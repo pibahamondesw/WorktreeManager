@@ -299,6 +299,10 @@ impl PolledService for GithubTriggers {
         listening
     }
 
+    fn automation<'a>(listener: &'a Listener<'_>) -> &'a str {
+        &listener.definition.name
+    }
+
     /// `gh` keeps its own credential.
     fn credential(&self, _slug: &str) -> Option<String> {
         None

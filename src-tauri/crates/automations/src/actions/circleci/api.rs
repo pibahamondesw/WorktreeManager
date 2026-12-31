@@ -15,7 +15,7 @@ use super::super::github::github_slug;
 use wtm_base::git::git_command;
 use wtm_base::service::{send_for_json, RateLimits, Service, ServiceError, ServiceFailure};
 
-const API: &str = "https://circleci.com/api";
+pub(super) const API: &str = "https://circleci.com/api";
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_PIPELINE_PAGES: usize = 3;
 const MAX_PAGES: usize = 3;

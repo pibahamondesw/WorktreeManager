@@ -43,7 +43,7 @@ use super::definition::{
 };
 use super::instants::rfc3339;
 use super::limits;
-use super::outages::{ServiceOut, MAX_CAUSE_CHARS};
+use super::outages::{ServiceOut, Unread, MAX_CAUSE_CHARS};
 use super::outputs::attempt_result;
 use super::pipeline::{
     drive, Execution, ItemMachine, Pipeline, RunLog, StepExecutor, StepReport, StepRequest,
@@ -69,6 +69,7 @@ use commands::{Item, TaskCommands};
 pub use leases::LeasePools;
 use leases::{item_pools_before, NoLeasePools, Quotas, StepLeases};
 pub use live_turns::LiveTurns;
+pub use outages::TokenChecks;
 use prompt::{Briefing, PriorStep, PromptInput};
 use spending::SpendingCheck;
 pub use spending::{Spending, SpendingScope, COST_BUDGET};
@@ -253,8 +254,11 @@ pub struct RoutineExecutor {
     watchers: Watchers,
     live_turns: LiveTurns,
     takeovers: Takeovers,
-    /// Agents out of service being checked now.
+    /// Agents and services being checked now.
     checking: Arc<Mutex<HashSet<String>>>,
+    /// When each service answered although something kept failing to read it.
+    answered_at_ms: Arc<Mutex<HashMap<String, u64>>>,
+    token_checks: TokenChecks,
     /// Automations whose freed slot a selection pass in flight held back.
     refills_pending: Arc<Mutex<HashSet<String>>>,
 }
@@ -310,6 +314,10 @@ impl Executor for RoutineExecutor {
 
     fn refill(&self, automation: &str) {
         RoutineExecutor::refill(self, automation);
+    }
+
+    fn service_unread(&self, unread: Unread) {
+        self.confirm_unread(unread);
     }
 
     fn inbox_changed(&self, automation: &str) {
@@ -370,6 +378,8 @@ impl RoutineExecutor {
             watchers: watchers::registry(Arc::new(CliWatchForge::default())),
             takeovers: Takeovers::default(),
             checking: Arc::default(),
+            answered_at_ms: Arc::default(),
+            token_checks: TokenChecks::default(),
             refills_pending: Arc::default(),
         }
     }
@@ -395,6 +405,14 @@ impl RoutineExecutor {
     pub fn with_item_sources(self, item_sources: ItemSources) -> Self {
         Self {
             item_sources,
+            ..self
+        }
+    }
+
+    /// How CircleCI and Slack are checked.
+    pub fn with_token_checks(self, token_checks: TokenChecks) -> Self {
+        Self {
+            token_checks,
             ..self
         }
     }

@@ -318,7 +318,16 @@ interface ArmedWait {
   agent_out?: string;
 }
 
-/** An agent, or `github` or `linear`, out of service, which holds back every automation that needs it. */
+/** What cannot read a service: an automation's triggers, or one of its waiting items. */
+interface OutageReader {
+  automation: string;
+  item: string | null;
+}
+
+/**
+ * An agent, or `github`, `linear`, `circleci` or `slack`, out of service, which holds back every
+ * automation that needs it.
+ */
 export interface AgentOutage {
   agent: string;
   agent_label: string;
@@ -332,7 +341,9 @@ export interface AgentOutage {
   next_check_ms: number;
   /** What it holds back, the first one refused first. */
   automations: string[];
-  /** The first run refused, of the first automation. */
+  /** What cannot read the service meanwhile; absent in outages of earlier versions. */
+  readers?: OutageReader[];
+  /** The first run refused; empty when it was a trigger's poll. */
   run_id: string;
 }
 
