@@ -30,6 +30,7 @@ pub fn insert_live_tab_session(
     let mut command = Command::new("/bin/sleep");
     command.arg("60");
     let setup = SessionSetup {
+        agent: agent.into(),
         generation: 7,
         turns: Default::default(),
         remember: std::sync::Arc::new(drop),

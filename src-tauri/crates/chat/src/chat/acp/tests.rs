@@ -1037,6 +1037,7 @@ fn fake_session(
         command,
         Box::new(provider),
         SessionSetup {
+            agent: "opencode".into(),
             generation: 1,
             turns: Default::default(),
             remember: Arc::new(drop),
