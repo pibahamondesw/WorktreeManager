@@ -1,11 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import {
-  EditorPresentationController,
-  followAppThemeInEditor,
-  type EditorPresentation,
-} from "./codeEditor";
+import { followAppThemeInEditor, type EmbeddedSurfaceKind } from "./codeEditor";
+import { PresentationController, type Presentation } from "./nativePresentation";
 import { applyTheme } from "../themes";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -16,9 +13,9 @@ const bounds = { x: 40, y: 80, width: 800, height: 600 };
 describe("editor presentation", () => {
   it("ignores late cleanup and resizing from a previous task", () => {
     const dispatch = vi
-      .fn<(state: EditorPresentation) => Promise<void>>()
+      .fn<(state: Presentation<EmbeddedSurfaceKind>) => Promise<void>>()
       .mockResolvedValue(undefined);
-    const controller = new EditorPresentationController(dispatch);
+    const controller = new PresentationController(dispatch);
     const first = controller.attach("a", "editor", bounds, vi.fn());
     controller.attach("b", "editor", bounds, vi.fn());
     first.release();
@@ -34,9 +31,9 @@ describe("editor presentation", () => {
 
   it("keeps the editor hidden until every modal has closed, including task switches", () => {
     const dispatch = vi
-      .fn<(state: EditorPresentation) => Promise<void>>()
+      .fn<(state: Presentation<EmbeddedSurfaceKind>) => Promise<void>>()
       .mockResolvedValue(undefined);
-    const controller = new EditorPresentationController(dispatch);
+    const controller = new PresentationController(dispatch);
     controller.attach("a", "editor", bounds, vi.fn());
     const closeFirst = controller.suppress();
     const closeSecond = controller.suppress();
@@ -57,9 +54,9 @@ describe("editor presentation", () => {
 
   it("presents the surface the task pane selected", () => {
     const dispatch = vi
-      .fn<(state: EditorPresentation) => Promise<void>>()
+      .fn<(state: Presentation<EmbeddedSurfaceKind>) => Promise<void>>()
       .mockResolvedValue(undefined);
-    const controller = new EditorPresentationController(dispatch);
+    const controller = new PresentationController(dispatch);
     controller.attach("a", "editor", bounds, vi.fn());
     expect(dispatch.mock.calls.at(-1)?.[0]).toMatchObject({ taskId: "a", surface: "editor" });
     controller.reset();
@@ -68,9 +65,9 @@ describe("editor presentation", () => {
 
   it("returning to the list only clears presentation", () => {
     const dispatch = vi
-      .fn<(state: EditorPresentation) => Promise<void>>()
+      .fn<(state: Presentation<EmbeddedSurfaceKind>) => Promise<void>>()
       .mockResolvedValue(undefined);
-    const controller = new EditorPresentationController(dispatch);
+    const controller = new PresentationController(dispatch);
     controller.attach("a", "editor", bounds, vi.fn()).release();
     expect(dispatch.mock.calls.at(-1)?.[0]).toMatchObject({ taskId: null });
     controller.attach("a", "editor", bounds, vi.fn());
