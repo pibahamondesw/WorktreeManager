@@ -1,15 +1,28 @@
 //! Serves chat HTML previews from their own origin so their scripts run under the preview CSP
 //! instead of the app's. Tauri treats every registered scheme as a local origin for IPC, so the
 //! isolation from the app relies on the frame never getting `allow-same-origin` and on the main
-//! window never navigating here: only the main frame receives Tauri's invoke key. WebView2 runs
-//! Tauri's initialization scripts in every frame, so Windows replaces the one that holds the key
-//! with [`MAIN_FRAME_BRIDGE`], which does nothing in subframes.
+//! window never navigating here: only the main frame receives Tauri's invoke key. Tauri runs its
+//! initialization scripts in every webview, web pages included, and WebView2 in every frame, so
+//! [`main_frame_bridge`] replaces the one that holds the key and does nothing outside the app.
 
 use tauri::http::{header, Method, Request, Response, StatusCode};
+use tauri::Url;
 
 pub const SCHEME: &str = "wtm-preview";
 
-pub const MAIN_FRAME_BRIDGE: &str = include_str!("main_frame_bridge.js");
+const MAIN_FRAME_BRIDGE: &str = include_str!("main_frame_bridge.js");
+
+#[cfg(windows)]
+const INSTALLED_ORIGIN: &str = "http://tauri.localhost";
+#[cfg(not(windows))]
+const INSTALLED_ORIGIN: &str = "tauri://localhost";
+
+/// Tauri's bridge, for the pages at the address the app itself loads from.
+pub fn main_frame_bridge(dev_url: Option<&Url>) -> String {
+    let dev_origin = dev_url.map(|url| url.origin().ascii_serialization());
+    let origin = dev_origin.as_deref().unwrap_or(INSTALLED_ORIGIN);
+    MAIN_FRAME_BRIDGE.replace("__APP_ORIGIN__", &format!("{origin:?}"))
+}
 
 const PREVIEW_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'";
 
@@ -150,6 +163,15 @@ mod tests {
 
         assert!(guard < key);
         assert_eq!(MAIN_FRAME_BRIDGE.matches("__INVOKE_KEY__").count(), 1);
+    }
+
+    #[test]
+    fn bridge_runs_only_where_the_app_loads_from() {
+        let dev_url = "http://localhost:5173/index.html".parse().unwrap();
+        assert!(
+            main_frame_bridge(Some(&dev_url)).contains(r#"!== "http://localhost:5173") return"#)
+        );
+        assert!(main_frame_bridge(None).contains(&format!("!== {INSTALLED_ORIGIN:?}) return")));
     }
 
     #[test]

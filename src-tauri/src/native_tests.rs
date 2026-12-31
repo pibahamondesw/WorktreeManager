@@ -2,7 +2,7 @@
 //! copy.
 #![cfg(all(debug_assertions, any(target_os = "macos", windows)))]
 
-pub use crate::html_preview::{MAIN_FRAME_BRIDGE, SCHEME as HTML_PREVIEW_SCHEME};
+pub use crate::html_preview::{main_frame_bridge, SCHEME as HTML_PREVIEW_SCHEME};
 
 #[cfg(target_os = "macos")]
 pub use crate::commands::code_server::{native_test_failed_view_cleanup, native_test_view};
@@ -21,6 +21,6 @@ pub fn context() -> tauri::Context {
     crate::context()
 }
 
-pub fn builder() -> tauri::Builder<tauri::Wry> {
-    crate::builder()
+pub fn builder(context: &tauri::Context) -> tauri::Builder<tauri::Wry> {
+    crate::builder(context)
 }

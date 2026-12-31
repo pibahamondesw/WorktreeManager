@@ -25,22 +25,22 @@ fn context() -> tauri::Context {
     tauri::generate_context!()
 }
 
-fn builder() -> tauri::Builder<tauri::Wry> {
-    let builder = tauri::Builder::default()
+fn builder(context: &tauri::Context) -> tauri::Builder<tauri::Wry> {
+    let dev_url = context.config().build.dev_url.as_ref();
+    tauri::Builder::default()
         .plugin(navigation_guard::plugin())
         .register_uri_scheme_protocol(html_preview::SCHEME, |_context, request| {
             html_preview::respond(&request)
-        });
-    if cfg!(windows) {
-        builder.invoke_system(html_preview::MAIN_FRAME_BRIDGE)
-    } else {
-        builder
-    }
+        })
+        .invoke_system(html_preview::main_frame_bridge(
+            dev_url.filter(|_| tauri::is_dev()),
+        ))
 }
 
 pub fn run() {
     commands::chat::set_app_version(env!("CARGO_PKG_VERSION"));
-    builder()
+    let context = context();
+    builder(&context)
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(
             tauri_plugin_opener::Builder::new()
@@ -285,7 +285,7 @@ pub fn run() {
                 }
             }
         })
-        .build(context())
+        .build(context)
         .expect("error while building tauri application")
         .run(lifecycle::on_run_event);
 }
