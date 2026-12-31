@@ -139,6 +139,10 @@ pub struct CodexProvider {
     fixed_approval: Option<String>,
     /// Every turn runs in the read-only sandbox instead of the workspace one.
     read_only: bool,
+    /// Items started and not completed yet.
+    running_commands: HashSet<String>,
+    /// Threads of subagents with a turn in progress.
+    running_subagents: HashSet<String>,
     /// JSON schema every turn's final message follows.
     output_schema: Option<Value>,
     usage: PlanUsage,
@@ -232,6 +236,8 @@ impl CodexProvider {
             config_sandbox: None,
             fixed_approval: None,
             read_only: false,
+            running_commands: HashSet::new(),
+            running_subagents: HashSet::new(),
             output_schema: None,
             usage: PlanUsage::default(),
         }
@@ -1035,6 +1041,32 @@ impl CodexProvider {
         out.controls(&self.controls);
     }
 
+    /// A command sent to the background completes after its turn does.
+    fn track_command(&mut self, item: &Value, started: bool) {
+        let Some(id) = item["id"].as_str() else {
+            return;
+        };
+        if started {
+            if item["type"] == "commandExecution" {
+                self.running_commands.insert(id.to_string());
+            }
+        } else {
+            self.running_commands.remove(id);
+        }
+    }
+
+    fn track_subagent(&mut self, thread: &str, method: &str) {
+        match method {
+            "turn/started" => {
+                self.running_subagents.insert(thread.to_string());
+            }
+            "turn/completed" => {
+                self.running_subagents.remove(thread);
+            }
+            _ => {}
+        }
+    }
+
     fn handle_notification(
         &mut self,
         method: &str,
@@ -1042,10 +1074,11 @@ impl CodexProvider {
         snapshot: &ChatSnapshot,
         out: &mut ProviderOutput,
     ) {
-        if params["threadId"]
+        let other_thread = params["threadId"]
             .as_str()
-            .is_some_and(|id| Some(id) != self.thread_id.as_deref())
-        {
+            .filter(|id| Some(*id) != self.thread_id.as_deref());
+        if let Some(thread) = other_thread {
+            self.track_subagent(thread, method);
             return;
         }
         self.end_retry_on_response(method, out);
@@ -1093,6 +1126,7 @@ impl CodexProvider {
                 self.run_next_queued(out);
             }
             "item/started" | "item/completed" => {
+                self.track_command(&params["item"], method == "item/started");
                 if let Some(mut item) = map_item(&params["item"]) {
                     if item.kind == ItemKind::Reasoning {
                         item.status = Some(
@@ -1440,6 +1474,10 @@ impl ChatProvider for CodexProvider {
         self.controls.model = selection.model;
         self.controls.effort = selection.effort;
         self.selection_restored = true;
+    }
+
+    fn works_between_turns(&self, _now: std::time::SystemTime) -> bool {
+        !self.running_commands.is_empty() || !self.running_subagents.is_empty()
     }
 
     /// Every turn names both, so Codex itself refuses the first one when it does not offer them.
@@ -2681,6 +2719,35 @@ mod tests {
         assert_eq!(snapshot.items[0].id, "u0");
         assert_eq!(snapshot.status, ChatStatus::Idle);
         assert_eq!(provider.thread_id.as_deref(), Some("th2"));
+    }
+
+    #[test]
+    fn background_commands_and_subagents_go_on_between_turns_until_they_end() {
+        let (mut provider, mut snapshot) = resumed();
+        let mut working_after = |method: &str, thread: &str, detail: Value| {
+            let mut params = detail;
+            params["threadId"] = json!(thread);
+            feed(
+                &mut provider,
+                &mut snapshot,
+                json!({ "method": method, "params": params }),
+            );
+            provider.works_between_turns(std::time::SystemTime::now())
+        };
+        let command =
+            || json!({ "item": { "type": "commandExecution", "id": "c1", "command": "serve" } });
+        let turn = || json!({ "turn": { "id": "t1" } });
+        assert!(working_after("item/started", "th1", command()));
+        assert!(working_after("turn/completed", "th1", turn()));
+        assert!(!working_after("item/completed", "th1", command()));
+
+        assert!(working_after("turn/started", "subagent", turn()));
+        assert!(working_after("item/completed", "subagent", command()));
+        assert!(!working_after("turn/completed", "subagent", turn()));
+        assert!(!working_after("item/completed", "th1", json!({})));
+
+        let cut_off = json!({ "item": { "type": "reasoning", "id": "r1" } });
+        assert!(!working_after("item/started", "th1", cut_off));
     }
 
     #[test]

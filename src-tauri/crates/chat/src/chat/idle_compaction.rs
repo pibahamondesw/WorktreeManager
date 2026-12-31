@@ -31,15 +31,13 @@ pub(super) fn enabled_by<R: Runtime>(app: &AppHandle<R>) -> Enabled {
 
 /// The agent compacts on its own before filling its window, so smaller windows count as large
 /// from half full.
-fn is_large(context: ContextUsage) -> bool {
-    context.used >= LARGE_CONTEXT_TOKENS.min(context.max / 2)
+pub(super) fn is_large(context: Option<ContextUsage>) -> bool {
+    context.is_some_and(|context| context.used >= LARGE_CONTEXT_TOKENS.min(context.max / 2))
 }
 
 /// Within the window just before the cache expires; past it the cache is already gone.
 pub(super) fn due(idle_for: Duration, cache_ttl: Duration, context: Option<ContextUsage>) -> bool {
-    context.is_some_and(is_large)
-        && idle_for >= cache_ttl.saturating_sub(BEFORE_EXPIRY)
-        && idle_for < cache_ttl
+    is_large(context) && idle_for >= cache_ttl.saturating_sub(BEFORE_EXPIRY) && idle_for < cache_ttl
 }
 
 pub(super) fn notice() -> ChatItem {
@@ -72,17 +70,8 @@ mod tests {
 
     #[test]
     fn a_context_is_large_past_200k_tokens_or_half_its_window() {
-        assert!(!is_large(ContextUsage {
-            used: 199_999,
-            max: 1_000_000
-        }));
-        assert!(is_large(ContextUsage {
-            used: 100_000,
-            max: 200_000
-        }));
-        assert!(!is_large(ContextUsage {
-            used: 99_999,
-            max: 200_000
-        }));
+        assert!(!is_large(context(199_999, 1_000_000)));
+        assert!(is_large(context(100_000, 200_000)));
+        assert!(!is_large(context(99_999, 200_000)));
     }
 }

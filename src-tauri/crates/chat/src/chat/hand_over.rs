@@ -134,6 +134,9 @@ impl ChatRegistry {
     ) -> Result<(String, bool), String> {
         check(&Agents::of(app).get(&request.agent)?.descriptor(), request)?;
         let slot = tabs::slot(&request.agent, Some(tab));
+        if request.schema.is_none() {
+            self.wake_locked(app, &request.task_id, &slot)?;
+        }
         let live = {
             let sessions = self.sessions.lock().unwrap();
             if sessions.driven(&request.task_id, &slot) {

@@ -33,6 +33,48 @@ describe("ChatPane session", () => {
     );
   });
 
+  it("shows a suspended chat as it was and sends the message that wakes it", async () => {
+    mocks.invoke.mockImplementation((command: string) =>
+      Promise.resolve(
+        command === "chat_open" ? snapshot({ status: { kind: "suspended" } }) : undefined
+      )
+    );
+    render(<ChatPane taskId="t1" agent="claude" folders={["/wt/a"]} />);
+    await screen.findByText("Fix the bug");
+    const box = screen.getByRole("textbox", { name: "Message Claude Code" });
+    expect(box).not.toHaveAttribute("aria-disabled", "true");
+    typeInto(box, "Go on");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        "chat_send",
+        expect.objectContaining({ text: "Go on" })
+      )
+    );
+  });
+
+  it("shows the message that wakes a chat once, though fewer earlier ones load again", async () => {
+    const said = (id: string, text: string) => ({ id, kind: "user" as const, text });
+    const earlier = [said("u1", "One"), said("u2", "Two"), said("u3", "Three")];
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "chat_open")
+        return Promise.resolve(snapshot({ status: { kind: "suspended" }, items: earlier }));
+      return command === "chat_send" ? new Promise(() => {}) : Promise.resolve(undefined);
+    });
+    render(<ChatPane taskId="t1" agent="claude" folders={["/wt/a"]} />);
+    await screen.findByText("Three");
+    const box = screen.getByRole("textbox", { name: "Message Claude Code" });
+    typeInto(box, "Go on");
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByLabelText("Sending message")).toHaveTextContent("Go on");
+
+    emit(3, { type: "items", items: earlier.slice(2) });
+    expect(screen.getByLabelText("Sending message")).toBeInTheDocument();
+    emit(3, { type: "status", status: { kind: "busy" } });
+    emit(3, { type: "upsert", item: said("u4", "Go on") });
+    expect(screen.queryByLabelText("Sending message")).toBeNull();
+  });
+
   it("offers to retry a conversation that could not resume or to start a new one", async () => {
     const failure = "Could not resume that conversation (its transcript no longer exists)";
     mocks.invoke.mockImplementation((command: string) =>

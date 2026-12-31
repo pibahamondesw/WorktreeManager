@@ -16,16 +16,16 @@ use crate::agents::permission::PermissionPolicy;
 use crate::agents::Agents;
 use wtm_base::agent_session::AutomationItem;
 
-/// A live session with no turn in progress and nothing to answer: stopping it loses nothing.
+/// An open session with no turn in progress and nothing to answer: stopping it loses nothing.
 fn waiting_for_input(session: &ChatSession) -> bool {
     let shared = session.shared.lock().unwrap();
     let snapshot = &shared.snapshot;
-    matches!(snapshot.status, ChatStatus::Starting | ChatStatus::Idle)
+    (snapshot.status.is_idle() || snapshot.status == ChatStatus::Starting)
         && snapshot.pending.is_empty()
         && !snapshot.background_agents
 }
 
-/// A live session nobody has written to yet, whose conversation has nothing to keep.
+/// An open session nobody has written to yet, whose conversation has nothing to keep.
 fn unused(session: &ChatSession) -> bool {
     waiting_for_input(session) && session.shared.lock().unwrap().snapshot.items.is_empty()
 }
@@ -129,7 +129,7 @@ impl ChatRegistry {
         let sessions = self.sessions.lock().unwrap();
         let owned = sessions
             .primary(task_id, slot)
-            .is_some_and(|(_, session)| session.status().is_live());
+            .is_some_and(|(_, session)| session.status().is_open());
         owned || sessions.driven(task_id, slot)
     }
 
@@ -165,8 +165,8 @@ impl ChatRegistry {
         cwd: &str,
     ) -> bool {
         let live_conversation = match self.primary_session(task_id, slot) {
-            Some(session) if session.status().is_live() && !unused(&session) => return true,
-            Some(session) if session.status().is_live() => session.conversation(),
+            Some(session) if session.status().is_open() && !unused(&session) => return true,
+            Some(session) if session.status().is_open() => session.conversation(),
             _ => None,
         };
         let Some(remembered) = conversations.entry(task_id, slot, cwd) else {
@@ -194,8 +194,8 @@ impl ChatRegistry {
         stoppable: fn(&ChatSession) -> bool,
     ) -> bool {
         let stopped = match self.primary_session(task_id, slot) {
-            Some(session) if session.status().is_live() && !stoppable(&session) => return false,
-            Some(session) if session.status().is_live() => {
+            Some(session) if session.status().is_open() && !stoppable(&session) => return false,
+            Some(session) if session.status().is_open() => {
                 let mut sessions = self.sessions.lock().unwrap();
                 let still_primary = sessions.primary(task_id, slot).is_some_and(|(_, primary)| {
                     std::sync::Arc::ptr_eq(&primary.shared, &session.shared)

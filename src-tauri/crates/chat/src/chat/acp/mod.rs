@@ -82,6 +82,12 @@ pub trait AcpHooks: Send {
     fn session_opened(&mut self, _session_id: &str) -> Result<(), String> {
         Ok(())
     }
+    /// Reads a notification that is the agent's own, not part of ACP.
+    fn notified(&mut self, _params: &Value) {}
+    /// Work the agent goes on with between turns, for agents that have any.
+    fn works_between_turns(&self) -> bool {
+        false
+    }
     /// Starts watching `session_id` for requests the agent raises outside ACP, such as approvals
     /// its subagents ask for; `wake` tells the provider to collect them with `requests`.
     fn watch(&mut self, _session_id: &str, _wake: Wake) {}
@@ -300,6 +306,16 @@ impl AcpProvider {
         out.write(
             json!({ "jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params }),
         );
+    }
+
+    /// A replay repeats the notifications of work that ended with an earlier process.
+    fn read_own_notification(&mut self, params: &Value) {
+        if self.replaying || params["sessionId"].as_str() != self.session_id.as_deref() {
+            return;
+        }
+        if let Some(hooks) = &mut self.hooks {
+            hooks.notified(params);
+        }
     }
 
     fn error_item(&mut self, message: impl Into<String>) -> ChatItem {
@@ -889,6 +905,7 @@ impl ChatProvider for AcpProvider {
                     self.handle_response(call, &message, out);
                 }
             }
+            (_, Some(_)) => self.read_own_notification(&message["params"]),
             _ => {}
         }
     }
@@ -1016,6 +1033,12 @@ impl ChatProvider for AcpProvider {
         self.calls
             .values()
             .any(|call| matches!(call, Call::Configure(_)))
+    }
+
+    fn works_between_turns(&self, _now: std::time::SystemTime) -> bool {
+        self.hooks
+            .as_ref()
+            .is_some_and(|hooks| hooks.works_between_turns())
     }
 
     /// The agent's compact command runs as a turn of its own; the summary it streams only shows

@@ -1043,7 +1043,7 @@ fn fake_session(
             notify: Arc::new(|_| {}),
             pending_resolution,
             questions: None,
-            idle_compaction: None,
+            idle: None,
         },
     )
     .unwrap()
@@ -2348,4 +2348,48 @@ fn a_turn_tells_whether_the_provider_refused_it() {
         limited
     );
     assert_eq!(blocked(internal("Model not found")), None);
+}
+
+/// Works between turns once told so by a notification of its own.
+#[derive(Default)]
+struct Backgrounding(bool);
+
+impl AcpHooks for Backgrounding {
+    fn last_user_message_id(&self, _: &str) -> Option<String> {
+        None
+    }
+
+    fn notified(&mut self, params: &Value) {
+        self.0 = params["working"] == true;
+    }
+
+    fn works_between_turns(&self) -> bool {
+        self.0
+    }
+}
+
+#[test]
+fn the_agents_own_notifications_tell_whether_it_works_between_turns() {
+    let working = |session: &str| json!({ "jsonrpc": "2.0", "method": "_agent/work", "params": { "sessionId": session, "working": true } });
+    let now = std::time::SystemTime::now();
+    let provider = AcpProvider::new("/wt".into(), None).with_hooks(Box::<Backgrounding>::default());
+    let (mut provider, mut snapshot) = ready_provider(provider);
+    feed(&mut provider, &mut snapshot, working("another"));
+    assert!(!provider.works_between_turns(now));
+    feed(&mut provider, &mut snapshot, working("ses"));
+    assert!(provider.works_between_turns(now));
+
+    provider.replaying = true;
+    provider.hooks = Some(Box::<Backgrounding>::default());
+    feed(&mut provider, &mut snapshot, working("ses"));
+    assert!(!provider.works_between_turns(now));
+
+    let (mut plain, mut snapshot) = ready();
+    feed(&mut plain, &mut snapshot, working("ses"));
+    assert!(!plain.works_between_turns(now));
+
+    let unaware = AcpProvider::new("/wt".into(), None).with_hooks(Box::new(FixedId("msg_1")));
+    let (mut unaware, mut snapshot) = ready_provider(unaware);
+    feed(&mut unaware, &mut snapshot, working("ses"));
+    assert!(!unaware.works_between_turns(now));
 }

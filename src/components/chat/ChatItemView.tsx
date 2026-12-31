@@ -12,6 +12,7 @@ import {
   ChatInfo,
   ChatItem,
   HistoryAction,
+  isIdle,
   SubagentLaunch,
 } from "../../services/chat";
 import { useTabChat } from "../../hooks/useTabChat";
@@ -248,7 +249,7 @@ function launchStatus(chat: ChatInfo | null): string | undefined {
   if (!chat) return undefined;
   if (chat.waiting) return "waiting";
   if (chat.status.kind === "busy" || chat.status.kind === "starting") return "inProgress";
-  return chat.status.kind === "idle" ? "completed" : undefined;
+  return isIdle(chat.status) ? "completed" : undefined;
 }
 
 /** The reply a launch waited for, from the command's output. */

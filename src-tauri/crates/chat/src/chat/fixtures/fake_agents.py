@@ -34,6 +34,7 @@ MODELS = ["basic", "smart"]
 LOCKED = "locked"
 OFFERED = MODELS + [LOCKED]
 EFFORTS = ["low", "high"]
+MODES = ["default", "plan"]
 REFUSAL = "the provider refused this turn"
 
 
@@ -112,6 +113,7 @@ class Agent:
         self.args = args
         self.conversation = None
         self.model, self.effort = MODELS[0], EFFORTS[0]
+        self.mode = MODES[0]
         self.turn = None
         self.answers = {}
         self.lock = threading.Lock()
@@ -129,7 +131,7 @@ class Agent:
         self.act(text, structured)
 
     def log(self, text, images=0):
-        entry = {"text": text, "images": images, "model": self.model, "effort": self.effort,
+        entry = {"text": text, "images": images, "model": self.model, "effort": self.effort, "mode": self.mode,
                  "during_turn": self.turn is not None}
         with open(os.path.join(HERE, "messages.jsonl"), "a") as file:
             file.write(json.dumps(entry) + "\n")
@@ -233,7 +235,12 @@ class Claude(Agent):
         response, error = {}, None
         subtype = request["subtype"]
         if subtype == "initialize":
-            response = {"models": [{"value": model, "supportedEffortLevels": EFFORTS} for model in OFFERED]}
+            response = {"models": [{"value": model, "supportedEffortLevels": EFFORTS} for model in OFFERED],
+                        "current_permission_mode": self.mode}
+        elif subtype == "set_permission_mode" and request["mode"] not in MODES:
+            error = "that mode is not allowed"
+        elif subtype == "set_permission_mode":
+            self.mode = request["mode"]
         elif subtype == "set_model" and request["model"] not in MODELS:
             error = refusal_of(request["model"])
         elif subtype == "set_model":
@@ -360,6 +367,7 @@ class Codex(Agent):
     def turn_start(self):
         self.model = self.params.get("model", self.model)
         self.effort = self.params.get("effort", self.effort)
+        self.mode = self.params.get("collaborationMode", {}).get("mode", self.mode)
         self.read_only = self.params["sandboxPolicy"]["type"] == "readOnly"
         self.unattended = self.params["approvalPolicy"] == "never"
         if self.model not in MODELS:
@@ -453,7 +461,8 @@ class Acp(Agent):
             return {"id": name, "category": category, "type": "select", "currentValue": current,
                     "options": [{"value": value} for value in values]}
         return {"configOptions": [select("model", "model", self.model, OFFERED),
-                                  select("effort", "thought_level", self.effort, EFFORTS)]}
+                                  select("effort", "thought_level", self.effort, EFFORTS),
+                                  select("mode", "mode", self.mode, MODES)]}
 
     def adopt(self, conversation):
         self.conversation = conversation["id"]

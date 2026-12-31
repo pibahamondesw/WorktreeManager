@@ -36,7 +36,7 @@ pub fn insert_live_tab_session(
         notify: std::sync::Arc::new(drop),
         pending_resolution: None,
         questions: None,
-        idle_compaction: None,
+        idle: None,
     };
     let provider = Box::new(ClaudeProvider::new("conv".into()));
     let session = ChatSession::spawn(command, provider, setup).unwrap();

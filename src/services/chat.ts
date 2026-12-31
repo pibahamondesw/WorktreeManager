@@ -7,6 +7,8 @@ export type ChatStatus =
   | { kind: "starting" }
   | { kind: "idle" }
   | { kind: "busy" }
+  /** Its agent was stopped while idle; the next message starts it again. */
+  | { kind: "suspended" }
   | { kind: "exited"; code: number | null }
   | { kind: "failed"; message: string };
 
@@ -319,6 +321,8 @@ export interface ChatInfo {
 const turnInProgress = (status: ChatStatus) => status.kind === "busy" || status.kind === "starting";
 
 export const isLive = (status: ChatStatus) => status.kind !== "exited" && status.kind !== "failed";
+
+export const isIdle = (status: ChatStatus) => status.kind === "idle" || status.kind === "suspended";
 
 /** Mirror of `ChatSnapshot::apply` in Rust; keep the two in step. */
 export function applyChatEvent(snapshot: ChatSnapshot, event: ChatEvent): ChatSnapshot {

@@ -58,6 +58,7 @@ import {
   ChatStatus,
   PendingRequest,
   HistoryAction,
+  isIdle,
   isLive,
   limitResetsAt,
   QueuedEdit,
@@ -247,9 +248,9 @@ export function ChatPane({
   const [outgoing, setOutgoing] = useState<{
     text: string;
     generation: number;
-    users: number;
     sent: boolean;
   } | null>(null);
+  const [usersBeforeOutgoing, setUsersBeforeOutgoing] = useState(0);
   const { items, pending, controls } = snapshot;
   const status = readOnly?.ended ? CLOSED : snapshot.status;
   const busy = status.kind === "busy";
@@ -263,10 +264,11 @@ export function ChatPane({
   const ends = turnEnds(mainItems, changes);
   const entries = useMemo(() => chatEntries(mainItems), [mainItems]);
   const users = items.filter((item) => item.kind === "user").length;
+  if (outgoing && !outgoing.sent && users < usersBeforeOutgoing) setUsersBeforeOutgoing(users);
   const showOutgoing =
     outgoing !== null &&
     outgoing.generation === snapshot.generation &&
-    users <= outgoing.users &&
+    users <= usersBeforeOutgoing &&
     (!outgoing.sent || busy);
   const conversationFiles = changes?.conversation?.files ?? [];
   const pendingPlans = useMemo(
@@ -300,8 +302,7 @@ export function ChatPane({
   const earlier = snapshot.earlier ?? 0;
   const firstPrompt = useFirstPrompt();
   const [seed, setSeed] = useState<ComposerSeed | null>(null);
-  const startsEmpty =
-    !readOnly && !aside && status.kind === "idle" && items.length === 0 && earlier === 0;
+  const startsEmpty = !readOnly && !aside && isIdle(status) && items.length === 0 && earlier === 0;
   useEffect(() => {
     if (!startsEmpty || seededConversations.has(sessionKey)) return;
     let stale = false;
@@ -316,8 +317,7 @@ export function ChatPane({
       stale = true;
     };
   }, [startsEmpty, sessionKey, taskId, firstPrompt]);
-  const historyDisabled =
-    status.kind !== "idle" || pending.length > 0 || historyPending === chatKey;
+  const historyDisabled = !isIdle(status) || pending.length > 0 || historyPending === chatKey;
   const approvalKey = (id: string) => `${snapshot.generation}:${id}`;
   const approvalDraft = (id: string) => approvalDrafts[approvalKey(id)] ?? {};
   const changeApprovalDraft = (id: string, draft: ApprovalDraft) =>
@@ -451,7 +451,8 @@ export function ChatPane({
 
   const send = async (text: string, images: ChatImage[]) => {
     stickToBottom();
-    const message = { text, generation: snapshot.generation, users, sent: false };
+    const message = { text, generation: snapshot.generation, sent: false };
+    setUsersBeforeOutgoing(users);
     setOutgoing(message);
     try {
       await session.send(text, images);
@@ -772,7 +773,7 @@ export function ChatPane({
             />
           )}
         </div>
-        {!readOnly && (status.kind === "idle" || busy) && !editedId && (
+        {!readOnly && (isIdle(status) || busy) && !editedId && (
           <QuoteSelectionButton
             sectionRef={timeline.sectionRef}
             scrollRef={timeline.scrollRef}
@@ -883,7 +884,7 @@ export function ChatPane({
               key={`${historyItem.generation}:${historyItem.item.id}:${historyItem.action}`}
               item={historyItem.item}
               action={historyItem.action}
-              disabled={status.kind !== "idle" || pending.length > 0}
+              disabled={!isIdle(status) || pending.length > 0}
               onPreview={() => session.previewRewind(historyItem.item.id)}
               onApply={(action, confirmation) =>
                 session.changeHistory(historyItem.item.id, action, confirmation)

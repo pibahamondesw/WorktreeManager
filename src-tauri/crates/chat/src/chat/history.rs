@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, Runtime, State};
 
 use super::super::agents::{AgentAdapter, Agents, ForkLaunch, ForkMethod, ForkRequest};
+use super::idle::wake;
 use super::{
     blocking, checkpoints, conversation_store, handoff_store, has_messages, model, start_session,
     tabs, turns, ChatOwner, ChatRegistry, ChatStatus, Conversation, ConversationFork,
@@ -21,7 +22,7 @@ fn history_item(
     if snapshot.generation != generation {
         return Err("The conversation changed; select the message again".into());
     }
-    if snapshot.status != ChatStatus::Idle || !snapshot.pending.is_empty() || history_busy {
+    if !snapshot.status.is_idle() || !snapshot.pending.is_empty() || history_busy {
         return Err("Wait for the agent and your commands to stop before changing history".into());
     }
     snapshot
@@ -132,6 +133,9 @@ pub async fn chat_history<R: Runtime>(
     let fork_method = adapter.fork_method();
     let tab = tabs::extra_tab(tab.as_deref());
     let slot = tabs::slot(&agent, tab);
+    let item_id =
+        registry.with_session(&task_id, &slot, |session| Ok(session.replayed_id(item_id)))?;
+    wake(app.clone(), task_id.clone(), slot.clone()).await?;
     let key = (task_id.clone(), slot.clone());
     let open_lock = registry.open_lock(&key);
     let _opening = open_lock.lock().await;
@@ -250,7 +254,7 @@ pub async fn chat_history<R: Runtime>(
             let fork_generation = registry.generation.fetch_add(1, Ordering::SeqCst) + 1;
             let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
             let history_timeout = registry.history_timeout;
-            let fork_idle_compaction = super::idle_compaction::enabled_by(&app);
+            let fork_idle = super::idle::IdlePolicy::of(&app);
             let mut extra_dirs = super::peer_dirs(&folders);
             super::pastes::add_task_pastes_dir(&app, &task_id, &mut extra_dirs);
             let fork_adapter = adapter.clone();
@@ -292,7 +296,7 @@ pub async fn chat_history<R: Runtime>(
                             super::questions::QuestionLog::new(&app_data)
                                 .for_task(&fork_owner.task_id),
                         ),
-                        idle_compaction: Some(fork_idle_compaction),
+                        idle: Some(fork_idle),
                     };
                     let session = start_session(&fork_owner, launch, handoff, setup)?;
                     let deadline = Instant::now() + history_timeout;

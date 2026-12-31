@@ -6,6 +6,7 @@
 //! policy names, with its rules.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -187,7 +188,7 @@ impl AgentAdapter for Grok {
         let mut provider = AcpProvider::new(request.cwd.clone(), request.resume)
             .continuing(request.handoff)
             .held_to(request.output_schema.as_ref())?
-            .with_hooks(Box::new(PromptIds));
+            .with_hooks(Box::<GrokExtensions>::default());
         if request.pinned {
             provider = provider.pinned();
         }
@@ -355,10 +356,14 @@ fn session_meta(policy: &UnattendedPolicy) -> Value {
     json!({ "autoMode": policy.mode == UnattendedMode::Auto, "yoloMode": false })
 }
 
-/// Grok names the user message of a turn in its `session/prompt` result.
-struct PromptIds;
+/// Grok names the user message of a turn in its `session/prompt` result, and tells when the
+/// commands and subagents it runs in the background start and end.
+#[derive(Default)]
+struct GrokExtensions {
+    background: HashSet<String>,
+}
 
-impl AcpHooks for PromptIds {
+impl AcpHooks for GrokExtensions {
     fn last_user_message_id(&self, _session_id: &str) -> Option<String> {
         None
     }
@@ -369,6 +374,27 @@ impl AcpHooks for PromptIds {
 
     fn sign_in_hint(&self) -> Option<&'static str> {
         Some(SIGN_IN)
+    }
+
+    fn notified(&mut self, params: &Value) {
+        let update = &params["update"];
+        let (id, started) = match update["sessionUpdate"].as_str() {
+            Some("task_backgrounded") => (&update["task_id"], true),
+            Some("task_completed") => (&update["task_snapshot"]["task_id"], false),
+            Some("subagent_spawned") => (&update["subagent_id"], true),
+            Some("subagent_finished") => (&update["subagent_id"], false),
+            _ => return,
+        };
+        let id = id.as_str().unwrap_or_default();
+        if started {
+            self.background.insert(id.to_string());
+        } else {
+            self.background.remove(id);
+        }
+    }
+
+    fn works_between_turns(&self) -> bool {
+        !self.background.is_empty()
     }
 }
 

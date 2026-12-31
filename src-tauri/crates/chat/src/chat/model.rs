@@ -17,13 +17,29 @@ pub enum ChatStatus {
     Starting,
     Idle,
     Busy,
-    Exited { code: Option<i32> },
-    Failed { message: String },
+    /// Its agent was stopped while idle; the next message runs it again on the same conversation.
+    Suspended,
+    Exited {
+        code: Option<i32>,
+    },
+    Failed {
+        message: String,
+    },
 }
 
 impl ChatStatus {
+    /// Its agent runs.
     pub fn is_live(&self) -> bool {
+        self.is_open() && *self != ChatStatus::Suspended
+    }
+
+    /// The chat goes on, whether its agent runs or is suspended.
+    pub fn is_open(&self) -> bool {
         !matches!(self, ChatStatus::Exited { .. } | ChatStatus::Failed { .. })
+    }
+
+    pub fn is_idle(&self) -> bool {
+        matches!(self, ChatStatus::Idle | ChatStatus::Suspended)
     }
 
     pub fn turn_in_progress(&self) -> bool {
@@ -976,6 +992,9 @@ pub trait ChatProvider: Send {
         instructions: Option<&str>,
         out: &mut ProviderOutput,
     ) -> Result<(), String>;
+    /// Work that lives in the agent's process between turns and isn't shown as background work,
+    /// so stopping the process would lose it.
+    fn works_between_turns(&self, now: std::time::SystemTime) -> bool;
     /// How long the agent's prompt cache outlives the last turn; `None` skips idle compaction.
     fn prompt_cache_ttl(&self) -> Option<std::time::Duration> {
         None

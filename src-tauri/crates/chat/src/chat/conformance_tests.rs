@@ -4,10 +4,12 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicUsize;
 
 use serde_json::{json, Value};
 use tauri::async_runtime::block_on;
 use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
+use tauri_plugin_store::StoreExt;
 
 use super::super::agents::permission::{Grant, PendingDefault, UnattendedMode, UnattendedPolicy};
 use super::super::agents::{
@@ -71,6 +73,8 @@ conformance! {
         a_refused_model_shows_and_the_chat_keeps_the_one_it_had,
         lines_that_are_not_messages_are_skipped,
         a_crash_tells_why_and_the_conversation_reopens,
+        a_chat_suspended_while_idle_goes_on_as_it_was_when_written_to,
+        a_suspended_chat_goes_back_to_a_message,
     ],
     capabilities: {
         fork => forks_before_a_message,
@@ -254,15 +258,14 @@ impl Chat {
     }
 
     fn send_with(&self, text: &str, images: Vec<ChatImage>) -> Result<(), String> {
-        chat_send(
+        block_on(chat_send(
             self.handle(),
-            self.registry(),
             TASK.into(),
             self.agent(),
             text.into(),
             Some(images),
             None,
-        )
+        ))
     }
 
     fn wait_for_reply(&self, reply: &str) {
@@ -303,6 +306,25 @@ impl Chat {
             setting,
             None,
         ))
+    }
+
+    fn session(&self) -> ChatSession {
+        self.registry().primary_session(TASK, self.agent).unwrap()
+    }
+
+    /// Lets the chat idle until its agent is suspended.
+    fn suspend(&self) {
+        let session = self.session();
+        thread::spawn(move || {
+            let at_once = idle::IdlePolicy {
+                compacts: Arc::new(|| false),
+                suspends_after: Arc::new(|| Some(Duration::ZERO)),
+            };
+            idle::watch(&session, &at_once, Duration::from_millis(5))
+        });
+        self.wait_until("the agent was suspended", |chat| {
+            chat.status == ChatStatus::Suspended
+        });
     }
 
     fn session_id(&self) -> String {
@@ -536,6 +558,62 @@ fn resumes_a_conversation_with_its_history(chat: Chat) {
     );
 }
 
+fn a_chat_suspended_while_idle_goes_on_as_it_was_when_written_to(chat: Chat) {
+    chat.open();
+    for setting in [
+        ChatSetting::Model("smart".into()),
+        ChatSetting::Effort("high".into()),
+        ChatSetting::Mode("plan".into()),
+    ] {
+        chat.configure(setting).unwrap();
+        chat.wait_until("the agent took the setting", |_| {
+            !chat.session().shared.lock().unwrap().provider.configuring()
+        });
+    }
+    chat.turn("first");
+    let (running, conversation, id) = (chat.snapshot(), chat.conversation(), chat.session_id());
+
+    chat.suspend();
+    chat.session().wait_stopped();
+    assert!(chat.session().process.lock().unwrap().is_none());
+    assert_eq!(
+        chat.try_open(OpenMode::Attach, None),
+        Ok(ChatStatus::Suspended),
+        "showing the conversation does not wake its agent"
+    );
+    assert!(chat.snapshot().items == running.items);
+    let other_chats = model::ChatControls {
+        model: Some("basic".into()),
+        effort: Some("low".into()),
+        ..Default::default()
+    };
+    preferences::save(chat.app.handle(), chat.agent, &other_chats).unwrap();
+
+    chat.turn("second");
+    assert_eq!(chat.user_messages(), ["first", "second"]);
+    assert_eq!(chat.conversation(), conversation);
+    assert_eq!(chat.session_id(), id);
+    assert_eq!(chat.snapshot().generation, running.generation);
+    let session = chat.session();
+    assert!(session.shared.lock().unwrap().sink.is_attached());
+    let received = chat.received();
+    let settings = |message: &Value| ["model", "effort", "mode"].map(|key| message[key].clone());
+    assert_eq!(settings(&received[1]), ["smart", "high", "plan"]);
+    assert_eq!(settings(&received[0]), settings(&received[1]));
+}
+
+fn a_suspended_chat_goes_back_to_a_message(chat: Chat) {
+    chat.open();
+    chat.turn("first");
+    chat.turn("second");
+    chat.suspend();
+    chat.fork_before("second").unwrap();
+    chat.wait_until("the fork is ready", |chat| chat.status == ChatStatus::Idle);
+    assert_eq!(chat.user_messages(), ["first"]);
+    chat.turn("third");
+    assert_eq!(kept_texts(&chat, &chat.conversation()), ["first", "third"]);
+}
+
 fn a_picked_conversation_that_cannot_resume_fails(chat: Chat) {
     let opened = chat.try_open(OpenMode::Restart, Some("gone"));
     let live = opened.as_ref().is_ok_and(ChatStatus::is_live);
@@ -678,14 +756,13 @@ fn kept_texts(chat: &Chat, conversation: &str) -> Vec<String> {
 
 fn reviews(chat: Chat) {
     chat.open();
-    let asked = chat_review(
+    let asked = block_on(chat_review(
         chat.handle(),
-        chat.registry(),
         TASK.into(),
         chat.agent(),
         ReviewTarget::UncommittedChanges,
         None,
-    );
+    ));
     if chat.took(chat.capabilities().review, asked).is_some() {
         chat.wait_until("the review shows", |chat| {
             chat.status == ChatStatus::Idle && text_of(chat, ItemKind::Review) == Some("did review")
@@ -811,14 +888,13 @@ fn steers_the_turn(chat: Chat) {
 fn compacts(chat: Chat) {
     chat.open();
     chat.turn("hello");
-    let compacted = chat_compact(
+    let compacted = block_on(chat_compact(
         chat.handle(),
-        chat.registry(),
         TASK.into(),
         chat.agent(),
         None,
         None,
-    );
+    ));
     if chat.took(chat.capabilities().compact, compacted).is_some() {
         chat.wait_until("the compaction shows", |chat| {
             chat.status == ChatStatus::Idle
@@ -920,4 +996,162 @@ fn replies_with_the_required_schema(chat: Chat) {
         let reply: Value = serde_json::from_str(&chat.reply(&session, "judge")).unwrap();
         assert_eq!(reply, json!({ "verdict": "fine" }));
     }
+}
+
+#[test]
+fn a_suspended_chat_that_cannot_resume_says_so_and_can_be_retried() {
+    let chat = Chat::with("codex");
+    chat.open();
+    chat.turn("first");
+    chat.suspend();
+    chat.lose_conversations();
+    let why = chat.send_with("second", Vec::new()).unwrap_err();
+    assert!(why.contains("Could not resume that conversation"), "{why}");
+    chat.find_conversations();
+    assert_eq!(chat.try_open(OpenMode::Restart, None), Ok(ChatStatus::Idle));
+    chat.turn("second");
+    assert_eq!(chat.received_texts(), ["first", "second"]);
+}
+
+/// Changes the permission mode the suspended chat goes back to.
+fn suspend_in_mode(chat: &Chat, mode: &str) {
+    chat.open();
+    chat.turn("first");
+    chat.suspend();
+    let session = chat.session();
+    session.shared.lock().unwrap().snapshot.controls.mode = Some(mode.into());
+}
+
+#[test]
+fn a_message_waits_while_the_agent_does_not_take_back_its_permission_mode() {
+    for refused in ["bypassPermissions", "a mode the agent no longer has"] {
+        let chat = Chat::with("claude");
+        suspend_in_mode(&chat, refused);
+        let why = chat.send_with("second", Vec::new()).unwrap_err();
+        assert!(why.contains("other permissions"), "{why}");
+        assert!(chat.send_with("again", Vec::new()).is_err());
+        assert_eq!(chat.received_texts(), ["first"]);
+        assert_eq!(chat.snapshot().controls.mode.as_deref(), Some("default"));
+        chat.configure(ChatSetting::Mode("default".into())).unwrap();
+        chat.turn("second");
+    }
+}
+
+#[test]
+fn a_suspended_chat_wakes_in_the_mode_the_user_chooses() {
+    let chat = Chat::with("claude");
+    suspend_in_mode(&chat, "a mode the agent no longer has");
+    chat.configure(ChatSetting::Mode("plan".into())).unwrap();
+    assert_eq!(chat.snapshot().controls.mode.as_deref(), Some("plan"));
+    chat.turn("second");
+}
+
+#[test]
+fn a_chat_is_suspended_after_the_time_the_user_set() {
+    let chat = Chat::with("claude");
+    let store = chat.app.handle().store("store.json").unwrap();
+    store.set("suspendIdleChatsAfterMinutes", 5);
+    let policy = idle::IdlePolicy::of(chat.app.handle());
+    assert_eq!((policy.suspends_after)(), Some(Duration::from_secs(5 * 60)));
+}
+
+#[test]
+fn a_chat_keeps_its_agent_while_its_folders_are_restored() {
+    let chat = Chat::with("claude");
+    chat.open();
+    chat.turn("first");
+    let session = chat.session();
+    session.shared.lock().unwrap().history_busy = true;
+    let checks = Arc::new(AtomicUsize::new(0));
+    let policy = idle::IdlePolicy {
+        compacts: Arc::new(|| false),
+        suspends_after: Arc::new({
+            let checks = checks.clone();
+            move || {
+                checks.fetch_add(1, Ordering::SeqCst);
+                Some(Duration::ZERO)
+            }
+        }),
+    };
+    let watched = session.clone();
+    thread::spawn(move || idle::watch(&watched, &policy, Duration::from_millis(5)));
+    chat.wait_until("the watcher checked twice", |_| {
+        checks.load(Ordering::SeqCst) > 1
+    });
+    assert_eq!(chat.snapshot().status, ChatStatus::Idle);
+    session.shared.lock().unwrap().history_busy = false;
+    chat.wait_until("the agent was suspended", |chat| {
+        chat.status == ChatStatus::Suspended
+    });
+}
+
+#[test]
+fn a_suspended_chat_stays_so_while_its_folders_are_restored() {
+    let chat = Chat::with("claude");
+    chat.open();
+    chat.turn("first");
+    chat.suspend();
+    let busy = |busy| chat.session().shared.lock().unwrap().history_busy = busy;
+    busy(true);
+    assert!(chat.send_with("second", Vec::new()).is_err());
+    assert_eq!(chat.snapshot().status, ChatStatus::Suspended);
+    busy(false);
+    chat.turn("second");
+}
+
+#[test]
+fn a_chat_still_starting_again_settles_before_it_takes_a_message() {
+    let chat = Chat::with("claude");
+    chat.open();
+    chat.session().shared.lock().unwrap().resuming = Some(idle::Resuming {
+        mode: Some("plan".into()),
+    });
+    chat.turn("first");
+    assert_eq!(chat.received()[0]["mode"], "plan");
+    assert!(!chat.session().shared.lock().unwrap().resuming());
+}
+
+#[test]
+fn a_scheduled_resume_and_a_handed_over_message_wake_a_suspended_chat() {
+    let chat = Chat::with("claude");
+    chat.open();
+    chat.turn("first");
+    chat.suspend();
+    let resume = resume::ScheduledResume {
+        task_id: TASK.into(),
+        agent: chat.agent(),
+        tab: None,
+        folders: chat.folders(),
+        conversation_id: chat.conversation(),
+        resume_at: 1,
+    };
+    let app_data = chat.app.path().app_data_dir().unwrap();
+    resume::ResumeStore::new(&app_data)
+        .schedule(resume)
+        .unwrap();
+    resume::resume_due(chat.app.handle(), 1);
+    chat.wait_for_reply(&format!("did {}", resume::RESUME_MESSAGE));
+
+    chat.suspend();
+    let handed = hand_over::HandOver {
+        task_id: TASK.into(),
+        agent: chat.agent(),
+        folders: chat.folders(),
+        model: None,
+        effort: None,
+        name: None,
+        message: "third".into(),
+        schema: None,
+        tab: Some(tabs::MAIN_TAB.into()),
+        main_agent: Some(chat.agent()),
+        parent: None,
+    };
+    block_on(hand_over::chat_hand_over(
+        chat.handle(),
+        chat.registry(),
+        handed,
+    ))
+    .unwrap();
+    chat.wait_for_reply("did third");
+    assert_eq!(chat.user_messages().len(), 3);
 }

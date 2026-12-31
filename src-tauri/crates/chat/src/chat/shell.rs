@@ -9,8 +9,9 @@ use std::sync::mpsc;
 use std::thread;
 
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, Runtime, State};
 
+use super::idle::wake;
 use super::model::{ChatEvent, ChatItem, DeltaField, ItemKind, ProviderOutput};
 use super::{blocking, tabs, ChatRegistry, ChatSession, Shared};
 use wtm_base::login_shell::LoginShell;
@@ -298,7 +299,8 @@ impl ChatSession {
 }
 
 #[tauri::command]
-pub async fn chat_shell(
+pub async fn chat_shell<R: Runtime>(
+    app: AppHandle<R>,
     registry: State<'_, ChatRegistry>,
     task_id: String,
     agent: String,
@@ -307,6 +309,7 @@ pub async fn chat_shell(
     wait: Option<bool>,
 ) -> Result<ShellRun, String> {
     let slot = tabs::slot(&agent, tab.as_deref());
+    wake(app, task_id.clone(), slot.clone()).await?;
     run_in(
         &registry,
         &task_id,
@@ -656,6 +659,7 @@ mod tests {
         stop(&started.id).unwrap();
         assert!(stop(&started.id).is_err());
         let missing = chat_shell(
+            app.handle().clone(),
             app.state(),
             "t9".into(),
             "claude".into(),

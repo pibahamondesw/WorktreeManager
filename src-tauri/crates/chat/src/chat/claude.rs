@@ -7,13 +7,14 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
 
 use super::mcp;
 use super::model::*;
 use super::preferences::{ModelSelection, StartKind, StartSelection, StartSetting};
+use super::scheduled_wakes::ScheduledWakes;
 use super::sent_images;
 use super::shell;
 use crate::agents::permission::PendingDefault;
@@ -74,6 +75,7 @@ pub struct ClaudeProvider {
     background_agents: bool,
     /// Other background work, such as commands, still runs, per the last `background_tasks_changed`.
     background_work: bool,
+    scheduled_wakes: ScheduledWakes,
     /// The summary closing the last message's work; the turns Claude starts on its own add to it.
     work_summary: Option<ChatItem>,
     /// The Agent tool call that launched each subagent task, by task id.
@@ -206,6 +208,7 @@ impl ClaudeProvider {
             blocked: None,
             background_agents: false,
             background_work: false,
+            scheduled_wakes: ScheduledWakes::default(),
             work_summary: None,
             agent_calls: HashMap::new(),
             context: Vec::new(),
@@ -222,6 +225,11 @@ impl ClaudeProvider {
 
     pub fn resuming(mut self, resumed: bool) -> Self {
         self.resumed = resumed;
+        self
+    }
+
+    pub fn with_wakes(mut self, scheduled: ScheduledWakes) -> Self {
+        self.scheduled_wakes = scheduled;
         self
     }
 
@@ -1051,6 +1059,7 @@ impl ChatProvider for ClaudeProvider {
             Some("control_response") => self.handle_control_response(&message["response"], out),
             Some("user") => {
                 let launch = &message["tool_use_result"];
+                self.scheduled_wakes.track(launch, SystemTime::now());
                 for block in message["message"]["content"]
                     .as_array()
                     .into_iter()
@@ -1273,7 +1282,11 @@ impl ChatProvider for ClaudeProvider {
     fn configuring(&self) -> bool {
         self.calls
             .values()
-            .any(|call| matches!(call, Control::Select(..)))
+            .any(|call| matches!(call, Control::Select(..) | Control::Mode(_)))
+    }
+
+    fn works_between_turns(&self, now: SystemTime) -> bool {
+        self.scheduled_wakes.any(now)
     }
 
     fn compact(
@@ -2000,6 +2013,13 @@ fn session_file(home: &Path, cwd: &str, session_id: &str) -> Option<PathBuf> {
 pub fn session_exists(home: Option<&Path>, cwd: &str, session_id: &str) -> bool {
     home.and_then(|home| session_file(home, cwd, session_id))
         .is_some()
+}
+
+pub(crate) fn scheduled_wakes(home: Option<&Path>, cwd: &str, session_id: &str) -> ScheduledWakes {
+    let transcript = home
+        .and_then(|home| session_file(home, cwd, session_id))
+        .and_then(|path| fs::read_to_string(path).ok());
+    ScheduledWakes::restored(&transcript.unwrap_or_default())
 }
 
 pub fn history(home: Option<&Path>, cwd: &str, session_id: &str) -> Vec<ChatItem> {
@@ -3109,6 +3129,20 @@ mod tests {
         let before = snapshot.items.len();
         feed(&mut provider, &mut snapshot, plain);
         assert_eq!(snapshot.items.len(), before);
+    }
+
+    #[test]
+    fn a_wake_up_claude_scheduled_keeps_it_working_between_turns() {
+        let (mut provider, mut snapshot) = started();
+        let now = SystemTime::now();
+        assert!(!provider.works_between_turns(now));
+        let created = json!({ "id": "job", "recurring": true, "maxAgeMs": 60_000 });
+        feed(
+            &mut provider,
+            &mut snapshot,
+            json!({ "type": "user", "message": { "content": [] }, "tool_use_result": created }),
+        );
+        assert!(provider.works_between_turns(now));
     }
 
     #[test]
