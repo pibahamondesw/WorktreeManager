@@ -75,7 +75,4 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Media_A
 windows = { version = "0.61", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
 
 [profile.dev]
-debug = "line-tables-only"
-
-[profile.dev.package."*"]
 debug = false
